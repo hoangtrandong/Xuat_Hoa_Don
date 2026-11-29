@@ -98,7 +98,13 @@ class WarehouseLocationCreate(BaseModel):
 
 
 class WarehouseLocationStatusUpdate(BaseModel):
-    is_active: bool
+    code: Optional[str] = Field(default=None, min_length=1, max_length=40)
+    name: Optional[str] = Field(default=None, max_length=120)
+    is_active: Optional[bool] = None
+
+
+class BulkDeleteLocationsRequest(BaseModel):
+    location_ids: List[int] = Field(min_length=1)
 
 
 class InventoryLot(BaseModel):

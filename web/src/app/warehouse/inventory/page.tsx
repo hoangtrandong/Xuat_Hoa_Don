@@ -1,7 +1,7 @@
 "use client";
 // src/app/warehouse/inventory/page.tsx
 import { useEffect, useRef, useState } from "react";
-import { Boxes, CircleDollarSign, TriangleAlert, ArrowDownUp, Warehouse as WarehouseIcon, SlidersHorizontal, Download, Package, Upload, Trash2, CheckCircle2, AlertTriangle, Loader2, X, Plus, MapPin } from "lucide-react";
+import { Boxes, CircleDollarSign, TriangleAlert, ArrowDownUp, Warehouse as WarehouseIcon, SlidersHorizontal, Download, Package, Upload, Trash2, CheckCircle2, AlertTriangle, Loader2, X, Plus, MapPin, Pencil } from "lucide-react";
 import PageHeader from "@/components/ui/PageHeader";
 import StatCard from "@/components/ui/StatCard";
 import DataTable, { Column } from "@/components/ui/DataTable";
@@ -159,6 +159,13 @@ export default function WarehouseInventoryPage() {
   const [locationUpdatingId, setLocationUpdatingId] = useState<number | null>(null);
   const [warehouseManageError, setWarehouseManageError] = useState("");
   const [warehouseManageSuccess, setWarehouseManageSuccess] = useState("");
+  const [editingLocationId, setEditingLocationId] = useState<number | null>(null);
+  const [editingLocationCode, setEditingLocationCode] = useState("");
+  const [editingLocationName, setEditingLocationName] = useState("");
+  const [selectedLocationIds, setSelectedLocationIds] = useState<Set<number>>(new Set());
+  const [bulkDeletingLocations, setBulkDeletingLocations] = useState(false);
+  const [locationUploading, setLocationUploading] = useState(false);
+  const locationUploadRef = useRef<HTMLInputElement>(null);
 
   // Điều chỉnh form
   const [adjProduct, setAdjProduct] = useState("");
@@ -359,6 +366,183 @@ export default function WarehouseInventoryPage() {
     } finally {
       setLocationUpdatingId(null);
     }
+  }
+
+  function startEditLocation(location: ApiLocation) {
+    setWarehouseManageError("");
+    setWarehouseManageSuccess("");
+    setEditingLocationId(location.id);
+    setEditingLocationCode(location.code);
+    setEditingLocationName(location.name ?? "");
+  }
+
+  async function saveEditLocation(location: ApiLocation) {
+    const cleanCode = editingLocationCode.trim();
+    if (!cleanCode) {
+      setWarehouseManageError("Mã vị trí không được để trống.");
+      return;
+    }
+    setWarehouseManageError("");
+    setWarehouseManageSuccess("");
+    setLocationUpdatingId(location.id);
+    try {
+      const response = await apiFetch(`${API_URL}/inventory/locations/${location.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: cleanCode,
+          name: editingLocationName.trim(),
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as ApiLocation & { detail?: string };
+      if (!response.ok) throw new Error(data.detail || "Không thể cập nhật vị trí kho.");
+      setEditingLocationId(null);
+      setWarehouseManageSuccess(`Đã cập nhật vị trí ${data.code}.`);
+      setVersion((current) => current + 1);
+    } catch (error) {
+      setWarehouseManageError(error instanceof Error ? error.message : "Lỗi cập nhật vị trí kho.");
+    } finally {
+      setLocationUpdatingId(null);
+    }
+  }
+
+  async function deleteWarehouseLocation(location: ApiLocation) {
+    if (!window.confirm(`Xóa vị trí kho "${location.code}"${location.name ? ` (${location.name})` : ""}?`)) {
+      return;
+    }
+    setWarehouseManageError("");
+    setWarehouseManageSuccess("");
+    setLocationUpdatingId(location.id);
+    try {
+      const response = await apiFetch(`${API_URL}/inventory/locations/${location.id}`, {
+        method: "DELETE",
+      });
+      const data = (await response.json().catch(() => ({}))) as { detail?: string };
+      if (!response.ok) throw new Error(data.detail || "Không thể xóa vị trí kho.");
+      setSelectedLocationIds((prev) => {
+        const next = new Set(prev);
+        next.delete(location.id);
+        return next;
+      });
+      if (editingLocationId === location.id) setEditingLocationId(null);
+      setWarehouseManageSuccess(`Đã xóa vị trí ${location.code}.`);
+      setVersion((current) => current + 1);
+    } catch (error) {
+      setWarehouseManageError(error instanceof Error ? error.message : "Lỗi xóa vị trí kho.");
+    } finally {
+      setLocationUpdatingId(null);
+    }
+  }
+
+  async function bulkDeleteSelectedLocations() {
+    const ids = Array.from(selectedLocationIds);
+    if (ids.length === 0) return;
+    if (!window.confirm(`Xóa ${ids.length} vị trí kho đã chọn? Các vị trí đã phát sinh tồn/lịch sử sẽ được bỏ qua.`)) {
+      return;
+    }
+    setWarehouseManageError("");
+    setWarehouseManageSuccess("");
+    setBulkDeletingLocations(true);
+    try {
+      const response = await apiFetch(`${API_URL}/inventory/locations/bulk-delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ location_ids: ids }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        deleted?: number;
+        skipped?: Array<{ code: string; reason: string }>;
+        detail?: string;
+      };
+      if (!response.ok) throw new Error(data.detail || "Không thể xóa hàng loạt vị trí kho.");
+      setSelectedLocationIds(new Set());
+      const skipped = data.skipped ?? [];
+      if (skipped.length > 0) {
+        setWarehouseManageSuccess(`Đã xóa ${data.deleted ?? 0} vị trí kho.`);
+        setWarehouseManageError(
+          `Bỏ qua ${skipped.length} vị trí: ${skipped.map((s) => `${s.code} (${s.reason})`).join(", ")}.`,
+        );
+      } else {
+        setWarehouseManageSuccess(`Đã xóa thành công ${data.deleted ?? ids.length} vị trí kho.`);
+      }
+      setVersion((current) => current + 1);
+    } catch (error) {
+      setWarehouseManageError(error instanceof Error ? error.message : "Lỗi xóa hàng loạt vị trí kho.");
+    } finally {
+      setBulkDeletingLocations(false);
+    }
+  }
+
+  async function handleDownloadLocationsTemplate() {
+    setWarehouseManageError("");
+    try {
+      const res = await apiFetch(`${API_URL}/inventory/locations/template`);
+      if (!res.ok) throw new Error("Không thể tải file mẫu vị trí kho.");
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "mau-vi-tri-kho.xlsx";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (error) {
+      setWarehouseManageError(error instanceof Error ? error.message : "Lỗi tải file mẫu vị trí kho.");
+    }
+  }
+
+  async function handleUploadLocationsFile(file: File | null) {
+    if (!file) return;
+    const targetWarehouseId = layoutWarehouseId || warehouseOptions[0]?.id;
+    if (!targetWarehouseId) {
+      setWarehouseManageError("Vui lòng chọn kho trước khi upload vị trí.");
+      return;
+    }
+    setWarehouseManageError("");
+    setWarehouseManageSuccess("");
+    setLocationUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await apiFetch(`${API_URL}/inventory/locations/upload?warehouse_id=${targetWarehouseId}`, {
+        method: "POST",
+        body: formData,
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        imported?: number;
+        created?: number;
+        updated?: number;
+        skipped?: string[];
+        detail?: string;
+      };
+      if (!res.ok) throw new Error(data.detail || "Không thể upload danh sách vị trí kho.");
+      setWarehouseManageSuccess(
+        `Đã nhập ${data.imported ?? 0} vị trí (Thêm mới: ${data.created ?? 0}, Cập nhật: ${data.updated ?? 0}).`,
+      );
+      if (data.skipped && data.skipped.length > 0) {
+        setWarehouseManageError(`Bỏ qua: ${data.skipped.join("; ")}`);
+      }
+      setVersion((current) => current + 1);
+    } catch (error) {
+      setWarehouseManageError(error instanceof Error ? error.message : "Lỗi upload file Excel vị trí kho.");
+    } finally {
+      setLocationUploading(false);
+      if (locationUploadRef.current) locationUploadRef.current.value = "";
+    }
+  }
+
+  function handleExportLocations() {
+    const wh = warehouseOptions.find((w) => w.id === selectedLayoutWarehouseId);
+    downloadExcel(
+      selectedLayoutLocations.map((loc) => ({
+        "Mã vị trí": loc.code,
+        "Tên / Mô tả": loc.name ?? "",
+        "Trạng thái": loc.is_active ? "active" : "inactive",
+      })),
+      `vi-tri-kho-${wh?.code ?? "all"}-${new Date().toISOString().slice(0, 10)}`,
+      "Vị trí kho",
+    );
   }
 
   const selectedLayoutWarehouseId = layoutWarehouseId || warehouseOptions[0]?.id || "";
@@ -894,16 +1078,66 @@ export default function WarehouseInventoryPage() {
           </section>
 
           <section className="overflow-hidden border border-slate-300 bg-white">
-            <h3 className="border-b border-sky-100 bg-sky-50/60 px-3 py-2 text-[11px] font-bold uppercase text-sky-800">
-              2. Bố trí vị trí trong kho
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-100 bg-sky-50/60 px-3 py-2">
+              <h3 className="text-[11px] font-bold uppercase text-sky-800">
+                2. Bố trí vị trí trong kho ({selectedLayoutLocations.length})
+              </h3>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  ref={locationUploadRef}
+                  type="file"
+                  accept=".xlsx,.xlsm"
+                  className="hidden"
+                  onChange={(e) => void handleUploadLocationsFile(e.target.files?.[0] ?? null)}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadLocationsTemplate()}
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Download size={12} /> Tải mẫu Excel
+                </button>
+                <button
+                  type="button"
+                  disabled={locationUploading || !selectedLayoutWarehouseId}
+                  onClick={() => locationUploadRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+                >
+                  {locationUploading ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
+                  {locationUploading ? "Đang upload..." : "Upload Excel nhiều vị trí"}
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedLayoutLocations.length === 0}
+                  onClick={handleExportLocations}
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Download size={12} /> Xuất Excel
+                </button>
+                {selectedLocationIds.size > 0 && (
+                  <button
+                    type="button"
+                    disabled={bulkDeletingLocations}
+                    onClick={() => void bulkDeleteSelectedLocations()}
+                    className="inline-flex items-center gap-1 rounded bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:bg-slate-300"
+                  >
+                    {bulkDeletingLocations ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+                    Xóa đã chọn ({selectedLocationIds.size})
+                  </button>
+                )}
+              </div>
+            </div>
             <div className="grid gap-x-3 gap-y-2 border-b border-slate-200 p-3 sm:grid-cols-2">
               <label>
                 <span className="mb-0.5 block text-[10px] font-semibold text-slate-600">Kho *</span>
                 <select
                   required
                   value={selectedLayoutWarehouseId}
-                  onChange={(event) => setLayoutWarehouseId(event.target.value ? Number(event.target.value) : "")}
+                  onChange={(event) => {
+                    setLayoutWarehouseId(event.target.value ? Number(event.target.value) : "");
+                    setSelectedLocationIds(new Set());
+                    setEditingLocationId(null);
+                  }}
                   className={inputCls}
                 >
                   <option value="">-- Chọn kho --</option>
@@ -956,13 +1190,30 @@ export default function WarehouseInventoryPage() {
               </p>
             ) : selectedLayoutLocations.length === 0 ? (
               <p className="px-3 py-5 text-center text-xs text-slate-500">
-                Kho này chưa có vị trí. Có thể đặt mã theo cấu trúc khu vực-kệ-tầng-ô, ví dụ A-01-02-03.
+                Kho này chưa có vị trí. Bạn có thể thêm trực tiếp hoặc bấm <strong>Upload Excel nhiều vị trí</strong> ở góc trên.
               </p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left">
                   <thead className="bg-slate-100 text-[10px] font-semibold uppercase text-slate-600">
                     <tr>
+                      <th className="w-8 px-3 py-2 text-center">
+                        <input
+                          type="checkbox"
+                          checked={
+                            selectedLayoutLocations.length > 0 &&
+                            selectedLayoutLocations.every((loc) => selectedLocationIds.has(loc.id))
+                          }
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedLocationIds(new Set(selectedLayoutLocations.map((loc) => loc.id)));
+                            } else {
+                              setSelectedLocationIds(new Set());
+                            }
+                          }}
+                          className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600"
+                        />
+                      </th>
                       <th className="px-3 py-2">Mã vị trí</th>
                       <th className="px-3 py-2">Tên / mô tả</th>
                       <th className="px-3 py-2">Trạng thái</th>
@@ -970,36 +1221,150 @@ export default function WarehouseInventoryPage() {
                     </tr>
                   </thead>
                   <tbody className="text-xs">
-                    {selectedLayoutLocations.map((location) => (
-                      <tr key={location.id} className="border-b border-slate-100 even:bg-amber-50/40">
-                        <td className="px-3 py-2 font-mono font-semibold text-slate-800">{location.code}</td>
-                        <td className="px-3 py-2 text-slate-700">{location.name || "—"}</td>
-                        <td className="px-3 py-2">
-                          <Badge variant={location.is_active ? "success" : "default"}>
-                            {location.is_active ? "Đang dùng" : "Ngưng dùng"}
-                          </Badge>
-                        </td>
-                        <td className="px-3 py-2 text-right">
-                          <button
-                            type="button"
-                            disabled={locationUpdatingId === location.id}
-                            onClick={() => void toggleWarehouseLocation(location)}
-                            className={cn(
-                              "rounded px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                              location.is_active
-                                ? "bg-amber-100 text-amber-800 hover:bg-amber-200"
-                                : "bg-emerald-100 text-emerald-800 hover:bg-emerald-200",
+                    {selectedLayoutLocations.map((location) => {
+                      const isEditing = editingLocationId === location.id;
+                      const isBusy = locationUpdatingId === location.id;
+                      const isChecked = selectedLocationIds.has(location.id);
+                      return (
+                        <tr
+                          key={location.id}
+                          className={`border-b border-slate-100 ${
+                            isChecked ? "bg-sky-50" : "even:bg-amber-50/40 hover:bg-sky-50/50"
+                          }`}
+                        >
+                          <td className="px-3 py-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() =>
+                                setSelectedLocationIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(location.id)) next.delete(location.id);
+                                  else next.add(location.id);
+                                  return next;
+                                })
+                              }
+                              className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600"
+                            />
+                          </td>
+                          <td className="px-3 py-2">
+                            {isEditing ? (
+                              <input
+                                type="text"
+                                maxLength={40}
+                                value={editingLocationCode}
+                                disabled={isBusy}
+                                onChange={(e) => setEditingLocationCode(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    void saveEditLocation(location);
+                                  } else if (e.key === "Escape") {
+                                    setEditingLocationId(null);
+                                  }
+                                }}
+                                className={inputCls}
+                              />
+                            ) : (
+                              <span className="font-mono font-semibold text-slate-800">{location.code}</span>
                             )}
-                          >
-                            {locationUpdatingId === location.id
-                              ? "Đang lưu..."
-                              : location.is_active
-                                ? "Ngưng sử dụng"
-                                : "Kích hoạt"}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td className="px-3 py-2">
+                            {isEditing ? (
+                              <input
+                                type="text"
+                                maxLength={120}
+                                value={editingLocationName}
+                                disabled={isBusy}
+                                onChange={(e) => setEditingLocationName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    void saveEditLocation(location);
+                                  } else if (e.key === "Escape") {
+                                    setEditingLocationId(null);
+                                  }
+                                }}
+                                placeholder="Tên / mô tả vị trí"
+                                className={inputCls}
+                              />
+                            ) : (
+                              <span className="text-slate-700">{location.name || "—"}</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2">
+                            <Badge variant={location.is_active ? "success" : "default"}>
+                              {location.is_active ? "Đang dùng" : "Ngưng dùng"}
+                            </Badge>
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {isEditing ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void saveEditLocation(location)}
+                                    className="inline-flex items-center gap-1 rounded bg-sky-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-sky-700 disabled:bg-slate-300"
+                                  >
+                                    {isBusy ? <Loader2 size={11} className="animate-spin" /> : <CheckCircle2 size={11} />}
+                                    Lưu
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setEditingLocationId(null)}
+                                    className="rounded bg-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-300"
+                                  >
+                                    Hủy
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => startEditLocation(location)}
+                                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                    title="Sửa mã / tên vị trí"
+                                  >
+                                    <Pencil size={11} />
+                                    Sửa
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void toggleWarehouseLocation(location)}
+                                    className={cn(
+                                      "rounded px-2 py-1 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                                      location.is_active
+                                        ? "bg-amber-100 text-amber-800 hover:bg-amber-200"
+                                        : "bg-emerald-100 text-emerald-800 hover:bg-emerald-200",
+                                    )}
+                                  >
+                                    {isBusy
+                                      ? "Đang lưu..."
+                                      : location.is_active
+                                        ? "Ngưng"
+                                        : "Kích hoạt"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void deleteWarehouseLocation(location)}
+                                    className="inline-flex items-center gap-1 rounded bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                                    title="Xóa vị trí"
+                                  >
+                                    <Trash2 size={11} />
+                                    Xóa
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

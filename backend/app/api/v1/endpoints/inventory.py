@@ -20,7 +20,7 @@ from app.schemas.inventory import (
     SupplierGoodsDiscrepancyResponse, SupplierGoodsDiscrepancyHistory,
     SupplierGoodsDiscrepancySuggestion, SupplierGoodsDiscrepancyOffsetConfirm,
     SupplierGoodsDiscrepancyOffsetResponse, WarehouseCreate, WarehouseLocationCreate,
-    WarehouseLocationStatusUpdate,
+    WarehouseLocationStatusUpdate, BulkDeleteLocationsRequest,
 )
 from app.models.inventory import (
     InventoryLot as LotModel, InventoryTransaction as TransactionModel,
@@ -909,6 +909,208 @@ def create_warehouse_location(
     return location
 
 
+LOCATION_HEADER_ALIASES = {
+    "mã vị trí": "code",
+    "ma vi tri": "code",
+    "mã": "code",
+    "code": "code",
+    "location_code": "code",
+    "vị trí": "code",
+    "tên / mô tả": "name",
+    "tên / mo ta": "name",
+    "tên vị trí": "name",
+    "ten vi tri": "name",
+    "mô tả": "name",
+    "mo ta": "name",
+    "name": "name",
+    "trạng thái": "status",
+    "trang thai": "status",
+    "status": "status",
+    "is_active": "status",
+}
+
+
+@router.get("/locations/template")
+def download_warehouse_locations_template():
+    from app.core.excel_templates import create_smart_template
+
+    output = create_smart_template(
+        sheet_title="Vị trí kho",
+        headers=["Mã vị trí", "Tên / Mô tả", "Trạng thái"],
+        sub_guides=[
+            "Bắt buộc. VD: A-01-01 (Không trùng trong cùng 1 kho)",
+            "Tùy chọn. VD: Khu A - Kệ 01 - Tầng 01",
+            "Tùy chọn. Chọn: active / inactive (mặc định active)",
+        ],
+        sample_rows=[
+            ["A-01-01", "Khu A · Kệ 01 · Tầng 01", "active"],
+            ["A-01-02", "Khu A · Kệ 01 · Tầng 02", "active"],
+            ["B-01-01", "Khu B · Kệ 01 · Tầng 01", "active"],
+        ],
+        col_widths=[22, 38, 18],
+        guide_title="HƯỚNG DẪN UPLOAD DANH SÁCH VỊ TRÍ KHO",
+        guide_sections=[
+            ("1. Quy tắc nhập liệu:", [
+                "• Dòng 1: Tiêu đề cột. Dòng 2: Hướng dẫn mờ. Dữ liệu bắt đầu từ dòng 3.",
+                "• Nếu Mã vị trí đã tồn tại trong kho đang chọn, hệ thống sẽ tự động cập nhật Tên / Mô tả và Trạng thái.",
+                "• Nếu Mã vị trí chưa có, hệ thống sẽ tạo mới vị trí kho.",
+            ]),
+        ],
+        validations=[("C3:C500", '"active,inactive"', "Chọn trạng thái", "Chỉ chọn active hoặc inactive")],
+    )
+    return Response(
+        content=output.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="mau-vi-tri-kho.xlsx"'},
+    )
+
+
+@router.post("/locations/upload")
+def upload_warehouse_locations(
+    warehouse_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _require_warehouse_admin(current_user)
+    warehouse = db.get(WarehouseModel, warehouse_id)
+    if warehouse is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy kho.")
+    if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
+        raise HTTPException(status_code=400, detail="Vui lòng tải lên file Excel .xlsx hoặc .xlsm.")
+
+    try:
+        workbook = load_workbook(BytesIO(file.file.read()), read_only=True, data_only=True)
+        rows = list(workbook.active.iter_rows(values_only=True))
+        if not rows:
+            raise HTTPException(status_code=400, detail="File Excel không có dữ liệu.")
+        headers = [LOCATION_HEADER_ALIASES.get(_header(val), _header(val)) for val in rows[0]]
+        if "code" not in headers:
+            raise HTTPException(status_code=400, detail="Thiếu cột bắt buộc: Mã vị trí.")
+
+        existing_locations = db.scalars(
+            select(LocationModel).where(LocationModel.warehouse_id == warehouse_id)
+        ).all()
+        existing_by_code = {loc.code.strip().upper(): loc for loc in existing_locations if loc.code}
+
+        seen_in_file: set[str] = set()
+        created = 0
+        updated = 0
+        skipped: list[str] = []
+
+        for row_number, values in enumerate(rows[1:], start=2):
+            if not any(v is not None and str(v).strip() for v in values):
+                continue
+            data = dict(zip(headers, values))
+            raw_code = str(data.get("code") or "").strip()
+            if not raw_code:
+                continue
+            if "bắt buộc" in raw_code.lower() or "vd:" in raw_code.lower():
+                continue
+
+            code = raw_code.upper()
+            if len(code) > 40:
+                raise HTTPException(status_code=400, detail=f"Dòng {row_number}: Mã vị trí '{code}' vượt quá 40 ký tự.")
+            if code in seen_in_file:
+                raise HTTPException(status_code=409, detail=f"Dòng {row_number}: Mã vị trí '{code}' bị lặp trong file.")
+            seen_in_file.add(code)
+
+            raw_name = str(data.get("name") or "").strip()
+            name = raw_name[:120] if raw_name else None
+
+            raw_status = str(data.get("status") or "").strip().lower()
+            is_active: bool | None = None
+            if raw_status:
+                if raw_status in ("inactive", "ngưng", "ngung", "ngưng dùng", "ngưng sử dụng", "0", "false", "no"):
+                    is_active = False
+                elif raw_status in ("active", "đang dùng", "dang dung", "hoạt động", "1", "true", "yes"):
+                    is_active = True
+
+            existing = existing_by_code.get(code)
+            if existing is not None:
+                if name is not None:
+                    existing.name = name
+                if is_active is not None:
+                    if not is_active and existing.is_active:
+                        has_stock = db.scalar(
+                            select(LotModel.id)
+                            .where(LotModel.location_id == existing.id, LotModel.quantity_on_hand > 0)
+                            .limit(1)
+                        )
+                        if has_stock is not None:
+                            skipped.append(f"{code} (đang còn tồn kho, không thể ngưng)")
+                            continue
+                    existing.is_active = is_active
+                updated += 1
+            else:
+                loc = LocationModel(
+                    warehouse_id=warehouse_id,
+                    code=code,
+                    name=name,
+                    is_active=True if is_active is None else is_active,
+                )
+                db.add(loc)
+                existing_by_code[code] = loc
+                created += 1
+
+        db.commit()
+        return {
+            "ok": True,
+            "imported": created + updated,
+            "created": created,
+            "updated": updated,
+            "skipped": skipped,
+        }
+    except HTTPException:
+        db.rollback()
+        raise
+    except (InvalidFileException, BadZipFile, OSError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=f"Không thể đọc file Excel: {exc}") from exc
+
+
+@router.post("/locations/bulk-delete")
+def bulk_delete_warehouse_locations(
+    payload: BulkDeleteLocationsRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _require_warehouse_admin(current_user)
+    unique_ids = list(dict.fromkeys(payload.location_ids))
+    locations = db.scalars(select(LocationModel).where(LocationModel.id.in_(unique_ids))).all()
+    deleted_ids: list[int] = []
+    skipped: list[dict[str, object]] = []
+    for loc in locations:
+        has_stock = db.scalar(
+            select(LotModel.id)
+            .where(LotModel.location_id == loc.id, LotModel.quantity_on_hand > 0)
+            .limit(1)
+        )
+        if has_stock is not None:
+            skipped.append({"id": loc.id, "code": loc.code, "reason": "Đang còn tồn kho"})
+            continue
+        has_lot = db.scalar(select(LotModel.id).where(LotModel.location_id == loc.id).limit(1))
+        has_tx = db.scalar(select(TransactionModel.id).where(TransactionModel.location_id == loc.id).limit(1))
+        has_alloc = db.scalar(select(DeliveryAllocation.id).where(DeliveryAllocation.location_id == loc.id).limit(1))
+        if has_lot is not None or has_tx is not None or has_alloc is not None:
+            skipped.append({"id": loc.id, "code": loc.code, "reason": "Đã phát sinh lịch sử kho (hãy chọn Ngưng sử dụng)"})
+            continue
+        try:
+            with db.begin_nested():
+                db.delete(loc)
+                db.flush()
+            deleted_ids.append(loc.id)
+        except IntegrityError:
+            skipped.append({"id": loc.id, "code": loc.code, "reason": "Đang được liên kết trong dữ liệu kho"})
+    db.commit()
+    return {
+        "ok": True,
+        "deleted": len(deleted_ids),
+        "deleted_ids": deleted_ids,
+        "skipped": skipped,
+    }
+
+
 @router.patch("/locations/{location_id}", response_model=WarehouseLocation)
 def update_warehouse_location_status(
     location_id: int,
@@ -920,21 +1122,83 @@ def update_warehouse_location_status(
     location = db.get(LocationModel, location_id)
     if location is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy vị trí kho.")
-    if not payload.is_active and location.is_active:
-        has_stock = db.scalar(
-            select(LotModel.id)
-            .where(LotModel.location_id == location_id, LotModel.quantity_on_hand > 0)
-            .limit(1)
-        )
-        if has_stock is not None:
-            raise HTTPException(
-                status_code=409,
-                detail="Không thể ngưng vị trí còn tồn kho. Hãy chuyển hết tồn trước.",
+
+    if payload.code is not None:
+        new_code = payload.code.strip().upper()
+        if not new_code:
+            raise HTTPException(status_code=422, detail="Mã vị trí không được để trống.")
+        if new_code.lower() != (location.code or "").lower():
+            dup = db.scalar(
+                select(LocationModel.id).where(
+                    LocationModel.warehouse_id == location.warehouse_id,
+                    func.lower(LocationModel.code) == new_code.lower(),
+                    LocationModel.id != location.id,
+                )
             )
-    location.is_active = payload.is_active
+            if dup is not None:
+                raise HTTPException(status_code=409, detail="Mã vị trí đã tồn tại trong kho này.")
+            location.code = new_code
+
+    if payload.name is not None:
+        location.name = payload.name.strip() or None
+
+    if payload.is_active is not None:
+        if not payload.is_active and location.is_active:
+            has_stock = db.scalar(
+                select(LotModel.id)
+                .where(LotModel.location_id == location_id, LotModel.quantity_on_hand > 0)
+                .limit(1)
+            )
+            if has_stock is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Không thể ngưng vị trí còn tồn kho. Hãy chuyển hết tồn trước.",
+                )
+        location.is_active = payload.is_active
+
     db.commit()
     db.refresh(location)
     return location
+
+
+@router.delete("/locations/{location_id}")
+def delete_warehouse_location(
+    location_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _require_warehouse_admin(current_user)
+    location = db.get(LocationModel, location_id)
+    if location is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy vị trí kho.")
+    has_stock = db.scalar(
+        select(LotModel.id)
+        .where(LotModel.location_id == location_id, LotModel.quantity_on_hand > 0)
+        .limit(1)
+    )
+    if has_stock is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Không thể xóa vị trí còn tồn kho. Hãy chuyển hết tồn trước.",
+        )
+    has_lot = db.scalar(select(LotModel.id).where(LotModel.location_id == location_id).limit(1))
+    has_tx = db.scalar(select(TransactionModel.id).where(TransactionModel.location_id == location_id).limit(1))
+    has_alloc = db.scalar(select(DeliveryAllocation.id).where(DeliveryAllocation.location_id == location_id).limit(1))
+    if has_lot is not None or has_tx is not None or has_alloc is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Vị trí này đã phát sinh lịch sử nhập/xuất kho, không thể xóa vĩnh viễn. Hãy bấm 'Ngưng sử dụng'.",
+        )
+    try:
+        db.delete(location)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Vị trí đang được liên kết dữ liệu kho, không thể xóa. Hãy bấm 'Ngưng sử dụng'.",
+        )
+    return {"ok": True, "deleted_id": location_id}
 
 
 @router.get("/lots/", response_model=List[InventoryLot])

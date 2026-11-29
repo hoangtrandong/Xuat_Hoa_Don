@@ -275,7 +275,7 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
                       Lẻ (H)
                     </th>
                     <th className="py-2 px-2 border-r border-gray-300 w-20 text-right">Tổng hộp</th>
-                    <th className="py-2 px-2 border-r border-gray-300 w-44">Vị trí / Lô / HSD</th>
+                    <th className="py-2 px-2 border-r border-gray-300 w-44">Vị trí : T/H : HSD</th>
                     <th className="py-2 px-2 w-16 text-center">Ký nhận</th>
                   </tr>
                 </thead>
@@ -316,19 +316,25 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
                         </td>
                         <td className="py-2 px-2 border-r border-gray-300 text-gray-700 text-[11px] leading-snug">
                           {rawPicks.length > 0 ? (
-                            <div className="space-y-1">
+                            <div className="space-y-0.5">
                               {rawPicks.map((p, pIdx) => {
                                 const loc =
                                   p.location_code ||
                                   (p.location_id && locationCodes?.[p.location_id]) ||
                                   (p.location_id ? `Vị trí #${p.location_id}` : "Kho chính");
-                                const hsd = p.expiry_date ? formatDate(p.expiry_date) : null;
+                                const { cartons: pCartons, looseBoxes: pLoose } = splitCartons(p.qty, item.boxes_per_carton);
+                                let hsd: string | null = null;
+                                if (p.expiry_date) {
+                                  const d = new Date(p.expiry_date);
+                                  hsd = Number.isNaN(d.getTime())
+                                    ? formatDate(p.expiry_date)
+                                    : `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`;
+                                }
                                 return (
-                                  <div key={pIdx} className="flex flex-wrap items-center gap-x-1.5">
-                                    <span className="font-mono font-bold text-gray-900">{loc}</span>
-                                    {p.lot_number && <span>· Lô: <strong>{p.lot_number}</strong></span>}
-                                    {hsd && <span>· HSD: <strong>{hsd}</strong></span>}
-                                    {rawPicks.length > 1 && <span className="text-gray-500">({formatNumber(p.qty)} H)</span>}
+                                  <div key={pIdx} className="font-mono whitespace-nowrap">
+                                    <span className="font-bold text-gray-900">{loc}</span>
+                                    <span>: {pCartons}/{pLoose}</span>
+                                    {hsd && <span> : {hsd}</span>}
                                   </div>
                                 );
                               })}

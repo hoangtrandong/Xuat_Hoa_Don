@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
@@ -22,7 +22,7 @@ from app.models.inventory import (
     DeliveryRequestOrder,
 )
 from app.models.product import Product
-from app.models.vinamilk import VinamilkOrderSnapshot
+from app.models.vinamilk import VinamilkOrderReplacement, VinamilkOrderSnapshot
 from app.schemas.delivery_request import (
     DeliveryRequestCreate,
     DeliveryRequestEmployeeSummaryCreate,
@@ -251,6 +251,7 @@ def create_dos_from_orders(
     planned_date: date | None = None,
     note: str | None = None,
     created_by: str | None = None,
+    commit: bool = True,
 ) -> list[DeliveryOrder]:
     """Tạo Lệnh Giao Hàng (DO) từ danh sách số đơn DMS (tùy chọn tự gộp thành DO Tổng theo Cửa hàng)."""
     clean_nums = list(dict.fromkeys(n.strip() for n in order_numbers if n and n.strip()))
@@ -436,7 +437,10 @@ def create_dos_from_orders(
                 ))
         created_ids.append(do_obj.id)
 
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return [_get_do(db, did) for did in created_ids]
 
 
@@ -952,3 +956,174 @@ def update_delivery_order_status(
 
     db.commit()
     return _get_do(db, do_obj.id)
+
+
+def auto_create_dos_for_orders(
+    db: Session,
+    order_numbers: list[str],
+    only_recent_days: int | None = 2,
+    performed_by: str = "Hệ thống",
+    commit: bool = True,
+) -> list[DeliveryOrder]:
+    """Tự động tạo DO lẻ (DRAFT) cho các đơn hàng mới đồng bộ hoặc đơn tự tạo TC-.
+
+    Áp dụng đầy đủ 6 quy tắc an toàn:
+    1. Bỏ qua đơn đã có DO hiệu lực (idempotent).
+    2. Chỉ tạo DO cho đơn trong `only_recent_days` ngày gần nhất (tránh đẻ DO rác khi sync lịch sử).
+    3. Bỏ qua đơn đã nằm trong Phiếu xuất kho (DeliveryRequest), đơn đã trả, hoặc đơn đã hủy/tách/gộp/thay thế.
+    4. Bỏ qua mềm từng đơn nếu thiếu mã SKU (không làm lỗi luồng đồng bộ).
+    """
+    clean_nums = list(dict.fromkeys(n.strip() for n in order_numbers if n and n.strip()))
+    if not clean_nums:
+        return []
+
+    upper_nums = [n.upper() for n in clean_nums]
+
+    # 1. Đơn đã có DO hiệu lực
+    existing_do_orders = {
+        (num or "").strip().upper()
+        for num in db.scalars(
+            select(DeliveryOrderSource.order_number)
+            .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderSource.delivery_order_id)
+            .where(
+                func.upper(DeliveryOrderSource.order_number).in_(upper_nums),
+                DeliveryOrder.status != "CANCELLED",
+            )
+        ).all()
+        if num
+    }
+
+    # 2. Đơn đã nằm trong DeliveryRequest hiệu lực
+    exported_orders = {
+        (num or "").strip().upper()
+        for num in db.scalars(
+            select(DeliveryRequestOrder.order_number)
+            .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestOrder.delivery_request_id)
+            .where(
+                func.upper(DeliveryRequestOrder.order_number).in_(upper_nums),
+                DeliveryRequest.status != "CANCELLED",
+            )
+        ).all()
+        if num
+    }
+
+    # 3. Đơn thay thế PARTIAL_RETURN hoặc đơn gốc SPLIT/MERGE
+    excluded_replacement_orders: set[str] = set()
+    for rep in db.scalars(select(VinamilkOrderReplacement)).all():
+        rtype = (getattr(rep, "replacement_type", None) or "MANUAL").upper()
+        if rtype == "PARTIAL_RETURN" and rep.new_order_number:
+            excluded_replacement_orders.add(rep.new_order_number.strip().upper())
+        if rtype in ("SPLIT", "MERGE"):
+            for old_part in (rep.replaced_order_number or "").split(","):
+                if old_part.strip():
+                    excluded_replacement_orders.add(old_part.strip().upper())
+
+    skip_set = existing_do_orders | exported_orders | excluded_replacement_orders
+    candidates = [n for n in clean_nums if n.upper() not in skip_set]
+    if not candidates:
+        return []
+
+    cutoff_date = (
+        date.today() - timedelta(days=only_recent_days)
+        if only_recent_days is not None
+        else None
+    )
+
+    snaps = db.scalars(
+        select(VinamilkOrderSnapshot).where(
+            func.upper(VinamilkOrderSnapshot.order_number).in_([n.upper() for n in candidates])
+        )
+    ).all()
+    snaps_by_order: dict[str, list[VinamilkOrderSnapshot]] = defaultdict(list)
+    for s in snaps:
+        if s.order_number:
+            snaps_by_order[s.order_number.strip().upper()].append(s)
+
+    eligible_nums: list[str] = []
+    for num in candidates:
+        order_snaps = snaps_by_order.get(num.upper(), [])
+        if not order_snaps:
+            continue
+        if any(s.returned is True for s in order_snaps):
+            continue
+        if any((s.status or "").strip().lower() in ("đã hủy", "hủy", "cancelled", "canceled") for s in order_snaps):
+            continue
+        if cutoff_date is not None:
+            created_d = order_snaps[0].order_created_date
+            if created_d is not None and created_d < cutoff_date:
+                continue
+        eligible_nums.append(num)
+
+    created: list[DeliveryOrder] = []
+    for num in eligible_nums:
+        try:
+            with db.begin_nested():
+                dos = create_dos_from_orders(
+                    db,
+                    order_numbers=[num],
+                    auto_merge_by_store=False,
+                    planned_date=date.today(),
+                    note="Tự động tạo từ đơn hàng mới",
+                    created_by=performed_by,
+                    commit=False,
+                )
+                created.extend(dos)
+        except Exception:
+            # Bỏ qua mềm nếu đơn thiếu map SKU hoặc dữ liệu chưa đủ, không làm lỗi luồng sync
+            continue
+
+    if commit and created:
+        db.commit()
+    return created
+
+
+def cancel_draft_dos_for_order(
+    db: Session,
+    order_number: str,
+    reason: str = "Hủy DO nháp tự động",
+    performed_by: str | None = None,
+    commit: bool = False,
+) -> int:
+    """Tự động hủy các DO ở trạng thái DRAFT chứa đơn hàng (khi xóa đơn TC- hoặc gán đơn thay thế giao 1 phần)."""
+    target = (order_number or "").strip().upper()
+    if not target:
+        return 0
+    matching_dos = db.scalars(
+        _eager_do_query()
+        .join(DeliveryOrderSource, DeliveryOrderSource.delivery_order_id == DeliveryOrder.id)
+        .where(
+            func.upper(DeliveryOrderSource.order_number) == target,
+            DeliveryOrder.status == "DRAFT",
+        )
+    ).all()
+    cancelled_count = 0
+    now = datetime.utcnow()
+    for d in matching_dos:
+        if len(d.sources) <= 1:
+            d.status = "CANCELLED"
+            d.note = reason
+            d.updated_at = now
+            cancelled_count += 1
+    if commit and cancelled_count:
+        db.commit()
+    return cancelled_count
+
+
+def merge_all_suggestions(
+    db: Session,
+    performed_by: str | None = None,
+) -> list[DeliveryOrder]:
+    """Gộp toàn bộ các nhóm gợi ý (cửa hàng có >= 2 DO lẻ) thành các DO Tổng trong 1 thao tác."""
+    suggestions = list_merge_suggestions(db)
+    merged: list[DeliveryOrder] = []
+    for sg in suggestions:
+        try:
+            master = merge_delivery_orders(
+                db,
+                delivery_order_ids=sg["delivery_order_ids"],
+                performed_by=performed_by,
+            )
+            merged.append(master)
+        except ValueError:
+            continue
+    return merged

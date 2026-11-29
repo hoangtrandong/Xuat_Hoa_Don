@@ -91,6 +91,14 @@ def merge_delivery_orders(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.post("/merge-all-suggestions", response_model=List[DeliveryOrderOut])
+def merge_all_suggested_dos(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return service.merge_all_suggestions(db, performed_by=current_user.username)
+
+
 @router.post("/{do_id}/unmerge", response_model=List[DeliveryOrderOut])
 def unmerge_delivery_order(
     do_id: int,

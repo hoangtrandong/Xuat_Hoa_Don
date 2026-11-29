@@ -663,6 +663,19 @@ def create_replacement_return(
     # Chuyển đơn cũ sang trạng thái Giao 1 phần ngay khi xác nhận thay thế
     locked_old.delivery_status = "PARTIAL_DELIVERED"
 
+    # Tự động hủy DO nháp (DRAFT) của đơn mới thay thế (nếu đã tự sinh khi đồng bộ) để tránh xuất trùng kho
+    try:
+        from app.services.delivery_order_service import cancel_draft_dos_for_order
+        cancel_draft_dos_for_order(
+            db,
+            canonical_new_num,
+            reason=f"Đơn thay thế giao 1 phần cho {old_order_num} (hàng đã xuất ở đơn cũ)",
+            performed_by=created_by,
+            commit=False,
+        )
+    except Exception:
+        pass
+
     # 2. Chuẩn bị danh sách hàng chênh lệch trả về kho
     return_items_payload = []
     for ln in preview["comparison_lines"]:

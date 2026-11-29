@@ -1565,9 +1565,18 @@ def _save_snapshot(
                     c.staff_name = sn
         from app.crud.customer import sync_customers_from_snapshots
         from app.crud.product import sync_products_from_system_data
+        from app.services.delivery_order_service import auto_create_dos_for_orders
         db.flush()
         sync_customers_from_snapshots(db, commit=False)
         sync_products_from_system_data(db, commit=False)
+        if new_order_numbers:
+            auto_create_dos_for_orders(
+                db,
+                list(new_order_numbers),
+                only_recent_days=2,
+                performed_by="Hệ thống",
+                commit=False,
+            )
     except Exception:
         pass
     return saved, new_order_numbers
@@ -3676,6 +3685,17 @@ def _create_manual_order(
     )
     db.add_all(snapshots)
     db.commit()
+    try:
+        from app.services.delivery_order_service import auto_create_dos_for_orders
+        auto_create_dos_for_orders(
+            db,
+            [order_number],
+            only_recent_days=None,
+            performed_by=performed_by or "Hệ thống",
+            commit=True,
+        )
+    except Exception:
+        pass
     return summary
 
 
@@ -3787,6 +3807,17 @@ def _update_manual_order(
     )
     db.add_all(snapshots)
     db.commit()
+    try:
+        from app.services.delivery_order_service import auto_create_dos_for_orders
+        auto_create_dos_for_orders(
+            db,
+            [order_number],
+            only_recent_days=None,
+            performed_by=performed_by or "Hệ thống",
+            commit=True,
+        )
+    except Exception:
+        pass
     return summary
 
 
@@ -3965,7 +3996,19 @@ def delete_manual_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return _delete_manual_order(db, order_number)
+    result = _delete_manual_order(db, order_number)
+    try:
+        from app.services.delivery_order_service import cancel_draft_dos_for_order
+        cancel_draft_dos_for_order(
+            db,
+            order_number,
+            reason=f"Đơn tự tạo {order_number} đã bị xóa",
+            performed_by=getattr(current_user, "username", None),
+            commit=True,
+        )
+    except Exception:
+        pass
+    return result
 
 
 @router.get("/vinamilk-orders/allocations/template")

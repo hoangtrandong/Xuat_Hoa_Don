@@ -16,9 +16,12 @@ from app.models.inventory import (
 from app.models.product import Product, ProductCategory, ProductGroup, ProductGroupItem, ProductUnit
 from app.models.vinamilk import VinamilkOrderSnapshot
 from app.services.delivery_order_service import (
+    auto_create_dos_for_orders,
+    cancel_draft_dos_for_order,
     create_dos_from_orders,
     dispatch_dos_to_delivery_request,
     list_merge_suggestions,
+    merge_all_suggestions,
     merge_delivery_orders,
     split_delivery_order,
     unmerge_delivery_order,
@@ -172,3 +175,68 @@ def test_create_merge_unmerge_split_and_dispatch_delivery_orders(db):
     done = update_delivery_order_status(session, do2.id, status="DELIVERED", performed_by="nv_gh1")
     assert done.status == "DELIVERED"
     assert done.delivered_at is not None
+
+
+def test_auto_create_do_guardrails_merge_all_and_cancel_draft(db):
+    session, _ = db
+    old_day = date.today() - timedelta(days=10)
+
+    # Thêm 1 đơn lịch sử cũ (10 ngày trước) và 1 đơn có mã SKU chưa map
+    session.add_all([
+        VinamilkOrderSnapshot(
+            remote_key="so-old-hist",
+            order_number="SO-HIST-999",
+            customer_code="KH01",
+            customer_name="Tap Hoa Minh Anh",
+            product_code="SP01",
+            product_name="Sua Tuoi 1L",
+            order_created_date=old_day,
+            synced_from=old_day,
+            synced_to=old_day,
+            raw_payload={"Số lượng": 5, "Giá trị": 50000},
+        ),
+        VinamilkOrderSnapshot(
+            remote_key="so-bad-sku",
+            order_number="SO-UNKNOWN-SKU",
+            customer_code="KH01",
+            customer_name="Tap Hoa Minh Anh",
+            product_code="SKU-KHONG-TON-TAI",
+            product_name="SP La",
+            order_created_date=date.today(),
+            synced_from=date.today(),
+            synced_to=date.today(),
+            raw_payload={"Số lượng": 2, "Giá trị": 20000},
+        ),
+    ])
+    session.commit()
+
+    # 1. Auto-create chỉ tạo cho 2 đơn hôm nay hợp lệ, bỏ qua đơn lịch sử 10 ngày trước & bỏ qua mềm đơn thiếu SKU
+    created = auto_create_dos_for_orders(
+        session,
+        order_numbers=["SO-001", "SO-002", "SO-HIST-999", "SO-UNKNOWN-SKU"],
+        only_recent_days=2,
+        performed_by="Hệ thống",
+        commit=True,
+    )
+    assert len(created) == 2
+
+    # 2. Chạy lại lần 2 -> idempotent (0 DO trùng)
+    created_again = auto_create_dos_for_orders(
+        session,
+        order_numbers=["SO-001", "SO-002"],
+        only_recent_days=2,
+        performed_by="Hệ thống",
+        commit=True,
+    )
+    assert len(created_again) == 0
+
+    # 3. Hủy DO nháp của SO-002 (khi gán thay thế hoặc xóa đơn TC-)
+    cancelled = cancel_draft_dos_for_order(session, "SO-002", reason="Test huy", commit=True)
+    assert cancelled == 1
+
+    # 4. Tạo lại DO cho SO-002 rồi test Gộp tất cả gợi ý 1-click
+    create_dos_from_orders(session, ["SO-002"], auto_merge_by_store=False, created_by="admin")
+    merged_list = merge_all_suggestions(session, performed_by="admin")
+    assert len(merged_list) == 1
+    assert merged_list[0].is_master is True
+    assert merged_list[0].order_count == 2

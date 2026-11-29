@@ -172,6 +172,25 @@ export default function DeliveryOrdersPage() {
     }
   }
 
+  async function handleMergeAllSuggestions() {
+    setMerging(true);
+    setError("");
+    try {
+      const res = await apiFetch(`${API_URL}/delivery-orders/merge-all-suggestions`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail ?? "Không thể gộp tất cả gợi ý.");
+      const count = Array.isArray(data) ? data.length : 0;
+      setToast(`Đã gộp tự động thành công ${count} DO Tổng cho các Cửa hàng có nhiều đơn!`);
+      await loadData();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Lỗi gộp tất cả gợi ý.");
+    } finally {
+      setMerging(false);
+    }
+  }
+
   function renderStatusBadge(status: string) {
     switch (status) {
       case "DRAFT":
@@ -255,9 +274,20 @@ export default function DeliveryOrdersPage() {
       {/* Smart Merge Suggestions Banner */}
       {suggestions.length > 0 && (
         <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3">
-          <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-amber-900">
-            <Sparkles size={14} className="text-amber-600" />
-            Gợi ý gộp nhanh: Phát hiện {suggestions.length} Cửa hàng đang có nhiều Lệnh Giao Hàng lẻ có thể gộp thành DO Tổng
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
+              <Sparkles size={14} className="text-amber-600" />
+              Gợi ý gộp nhanh: Phát hiện {suggestions.length} Cửa hàng đang có nhiều Lệnh Giao Hàng lẻ có thể gộp thành DO Tổng
+            </div>
+            <button
+              type="button"
+              disabled={merging}
+              onClick={() => void handleMergeAllSuggestions()}
+              className="inline-flex items-center gap-1 rounded bg-amber-700 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm hover:bg-amber-800 disabled:opacity-50"
+            >
+              {merging ? <Loader2 size={12} className="animate-spin" /> : <Merge size={12} />}
+              Gộp tất cả gợi ý ({suggestions.length} cửa hàng)
+            </button>
           </div>
           <div className="flex flex-wrap gap-2">
             {suggestions.map((sg) => (

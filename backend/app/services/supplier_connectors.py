@@ -1020,8 +1020,17 @@ def persist_canonical_orders_to_snapshots(
         try:
             from app.crud.customer import sync_customers_from_snapshots
             from app.crud.product import sync_products_from_system_data
+            from app.services.delivery_order_service import auto_create_dos_for_orders
             sync_customers_from_snapshots(db, commit=True)
             sync_products_from_system_data(db, commit=True)
+            if new_orders:
+                auto_create_dos_for_orders(
+                    db,
+                    sorted(new_orders),
+                    only_recent_days=2,
+                    performed_by="Hệ thống",
+                    commit=True,
+                )
         except Exception:
             db.rollback()
 

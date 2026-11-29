@@ -1136,7 +1136,7 @@ def test_supplier_connection(
                     af_cookie = asiafoods_login_and_get_cookie(af_user, secret, af_origin)
                 else:
                     af_cookie = _normalize_asiafoods_cookie(
-                        str(headers.get("Cookie") or session_cookie or secret or "")
+                        str(headers.get("Cookie") or payload.session_cookie or secret or "")
                     )
                 if not af_cookie:
                     message = "Thiếu Tài khoản/Mật khẩu hoặc Cookie JSESSIONID cho nguồn Gấu Đỏ (AsiaFoods)."
@@ -1196,11 +1196,15 @@ def test_supplier_connection(
                                         sample_rows = [{**first_ord, **ln} for ln in lots[:5]]
                             message = f"Kết nối Gấu Đỏ (AsiaFoods) thành công! Tìm thấy {total_found} đơn hàng (Shop {shop_id}, 14 ngày gần nhất)."
                         else:
-                            message = f"Kết nối Gấu Đỏ thất bại (HTTP {r_af.status_code}): JSESSIONID có thể đã hết hạn."
+                            location = r_af.headers.get("location") or ""
+                            if r_af.status_code in (301, 302, 303, 307) and "/login" in location.lower():
+                                message = "Phiên đăng nhập Gấu Đỏ không hợp lệ hoặc đã hết hạn (bị chuyển hướng về trang /login)."
+                            else:
+                                message = f"Kết nối Gấu Đỏ thất bại (HTTP {r_af.status_code}, Content-Type: {r_af.headers.get('content-type') or 'unknown'}): vui lòng kiểm tra tài khoản/mật khẩu hoặc mã Shop (lstShopId)."
             except Exception as af_err:
                 message = f"Kết nối Gấu Đỏ (AsiaFoods): {af_err}."
 
-        if not sample_row:
+        if not sample_row and not is_asiafoods:
             try:
                 with httpx.Client(timeout=15.0, follow_redirects=True) as client:
                     resp = client.get(url, headers=headers)

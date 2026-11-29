@@ -53,23 +53,21 @@ def download_store_template():
 
     output = create_smart_template(
         sheet_title="Cửa hàng",
-        headers=["Mã cửa hàng", "Tên cửa hàng", "Điện thoại", "Chủ hộ", "Địa chỉ", "Quận/Huyện", "Tỉnh/TP", "Tuyến", "Trạng thái"],
+        headers=["Mã cửa hàng", "Tên cửa hàng", "Điện thoại", "Chủ hộ", "Địa chỉ", "Tuyến", "Trạng thái"],
         sub_guides=[
             "Bắt buộc. VD: CH-0001 (Không trùng lặp)",
             "Bắt buộc. Tên cửa hàng / điểm bán",
             "Tùy chọn. Số điện thoại liên hệ",
             "Tùy chọn. Họ tên người đứng tên / chủ hộ",
-            "Tùy chọn. Địa chỉ chi tiết điểm bán",
-            "Tùy chọn. Quận / Huyện",
-            "Tùy chọn. Tỉnh / Thành phố",
+            "Tùy chọn. Địa chỉ đầy đủ điểm bán",
             "Tùy chọn. Tuyến bán hàng / giao hàng",
             "Chọn: active / inactive",
         ],
         sample_rows=[
-            ["CH-0001", "Tạp Hóa Mai Linh", "0912345678", "Nguyễn Thị Mai", "123 Đường 3/2", "Quận Ninh Kiều", "Cần Thơ", "Tuyến 1", "active"],
-            ["CH-0002", "Đại Lý Sữa Hưng Thịnh", "0987654321", "Trần Văn Hưng", "45 Nguyễn Trãi", "TP Vinh", "Nghệ An", "Tuyến 2", "active"],
+            ["CH-0001", "Tạp Hóa Mai Linh", "0912345678", "Nguyễn Thị Mai", "123 Đường 3/2, Quận Ninh Kiều, Cần Thơ", "Tuyến 1", "active"],
+            ["CH-0002", "Đại Lý Sữa Hưng Thịnh", "0987654321", "Trần Văn Hưng", "45 Nguyễn Trãi, TP Vinh, Nghệ An", "Tuyến 2", "active"],
         ],
-        col_widths=[18, 28, 18, 22, 32, 20, 20, 20, 16],
+        col_widths=[18, 28, 18, 22, 40, 20, 16],
         guide_title="HƯỚNG DẪN NHẬP DANH SÁCH CỬA HÀNG / ĐIỂM BÁN",
         guide_sections=[
             ("1. Quy tắc chung:", [
@@ -82,7 +80,7 @@ def download_store_template():
                 "• Một cửa hàng có thể có nhiều Khách hàng (mã hóa đơn) gắn kèm theo.",
             ]),
         ],
-        validations=[("I3:I500", '"active,inactive"', "Chọn trạng thái", "Chỉ chọn active hoặc inactive")],
+        validations=[("G3:G500", '"active,inactive"', "Chọn trạng thái", "Chỉ chọn active hoặc inactive")],
     )
     return Response(
         content=output.getvalue(),

@@ -1391,7 +1391,7 @@ def cancel_draft_dos_for_order(
     performed_by: str | None = None,
     commit: bool = False,
 ) -> int:
-    """Tự động hủy các DO ở trạng thái DRAFT chứa đơn hàng (khi xóa đơn TC- hoặc gán đơn thay thế giao 1 phần)."""
+    """Tự động hủy hoặc gỡ đơn khỏi các DO ở trạng thái DRAFT (khi xóa, tách, gộp hoặc thay thế đơn)."""
     target = (order_number or "").strip().upper()
     if not target:
         return 0
@@ -1411,9 +1411,259 @@ def cancel_draft_dos_for_order(
             d.note = reason
             d.updated_at = now
             cancelled_count += 1
+        else:
+            # DO Tổng đang ở trạng thái DRAFT: gỡ riêng đơn nguồn này và các dòng hàng của nó
+            for src in list(d.sources):
+                if (src.order_number or "").strip().upper() == target:
+                    db.delete(src)
+            for it in list(d.items):
+                if (it.source_order_number or "").strip().upper() == target:
+                    db.delete(it)
+            db.flush()
+            remaining_sources = [s for s in d.sources if (s.order_number or "").strip().upper() != target]
+            remaining_items = [it for it in d.items if (it.source_order_number or "").strip().upper() != target]
+            if not remaining_sources or not remaining_items:
+                d.status = "CANCELLED"
+                d.note = reason
+            else:
+                d.order_count = len(remaining_sources)
+                d.is_master = d.order_count >= 2
+                d.total_qty = sum(int(it.quantity or 0) for it in remaining_items)
+                d.total_amount = round(sum(float(it.amount or 0) for it in remaining_items), 2)
+                d.note = f"{d.note} | {reason}".strip(" |") if d.note else reason
+            d.updated_at = now
+            cancelled_count += 1
     if commit and cancelled_count:
         db.commit()
     return cancelled_count
+
+
+def ensure_orders_not_dispatched_in_do(
+    db: Session,
+    order_numbers: list[str],
+    action_label: str = "thao tác",
+) -> None:
+    """Chặn tách/gộp/hoàn tác nếu đơn đã nằm trong DO đã điều phối/gửi kho (khác DRAFT và CANCELLED)."""
+    upper_nums = list(dict.fromkeys(n.strip().upper() for n in order_numbers if n and n.strip()))
+    if not upper_nums:
+        return
+    rows = db.execute(
+        select(DeliveryOrderSource.order_number, DeliveryOrder.code, DeliveryOrder.status)
+        .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderSource.delivery_order_id)
+        .where(
+            func.upper(DeliveryOrderSource.order_number).in_(upper_nums),
+            DeliveryOrder.status.notin_(("DRAFT", "CANCELLED")),
+        )
+    ).all()
+    if rows:
+        locked_orders = sorted({str(r[0]) for r in rows if r[0]})
+        locked_dos = sorted({f"{r[1]} ({r[2]})" for r in rows if r[1]})
+        raise ValueError(
+            f"Không thể {action_label} vì đơn {', '.join(locked_orders)} đã được điều phối/gửi kho "
+            f"trong Lệnh Giao Hàng: {', '.join(locked_dos)}. Vui lòng hủy phiếu xuất kho / hoàn tác DO trước."
+        )
+
+
+def sync_draft_dos_from_snapshots(
+    db: Session,
+    order_numbers: list[str],
+    performed_by: str = "Hệ thống",
+    commit: bool = False,
+) -> dict[str, int]:
+    """Đồng bộ lại các Lệnh Giao Hàng (DO) khi đơn DMS thay đổi sau khi re-sync hoặc sửa đơn thủ công:
+    - DO ở trạng thái DRAFT: tự cập nhật lại dòng hàng/số lượng/tổng tiền (hoặc hủy nếu đơn DMS đã hủy).
+    - DO đã điều phối (ASSIGNED/IN_TRANSIT/DELIVERED): giữ nguyên không sửa ngầm, chỉ gắn cảnh báo vào note.
+    """
+    clean_upper = list(dict.fromkeys(n.strip().upper() for n in order_numbers if n and n.strip()))
+    if not clean_upper:
+        return {"updated": 0, "cancelled": 0, "warned": 0}
+
+    affected_dos = db.scalars(
+        _eager_do_query()
+        .join(DeliveryOrderSource, DeliveryOrderSource.delivery_order_id == DeliveryOrder.id)
+        .where(
+            func.upper(DeliveryOrderSource.order_number).in_(clean_upper),
+            DeliveryOrder.status != "CANCELLED",
+        )
+    ).unique().all()
+    if not affected_dos:
+        return {"updated": 0, "cancelled": 0, "warned": 0}
+
+    snaps = db.scalars(
+        select(VinamilkOrderSnapshot).where(
+            func.upper(VinamilkOrderSnapshot.order_number).in_(clean_upper)
+        )
+    ).all()
+    snaps_by_order: dict[str, list[VinamilkOrderSnapshot]] = defaultdict(list)
+    for s in snaps:
+        if s.order_number:
+            snaps_by_order[s.order_number.strip().upper()].append(s)
+
+    product_lookup = _build_product_lookup(db)
+    target_set = set(clean_upper)
+    updated_count = 0
+    cancelled_count = 0
+    warned_count = 0
+    now = datetime.utcnow()
+    warn_tag = "[Cảnh báo: Đơn DMS thay đổi sau khi điều phối]"
+
+    for do_obj in affected_dos:
+        if do_obj.status != "DRAFT":
+            # Không tự sửa ngầm DO đã gửi kho / đang giao; chỉ gắn cảnh báo nếu phát hiện lệch
+            changed = False
+            for src in do_obj.sources:
+                key = (src.order_number or "").strip().upper()
+                if key not in target_set:
+                    continue
+                o_snaps = snaps_by_order.get(key, [])
+                if not o_snaps:
+                    changed = True
+                    break
+                if any(s.returned is True for s in o_snaps) or any(
+                    (s.status or "").strip().lower() in ("đã hủy", "hủy", "cancelled", "canceled")
+                    for s in o_snaps
+                ):
+                    changed = True
+                    break
+                new_qty = sum(_snapshot_line_metrics(s)[2] for s in o_snaps)
+                if new_qty != int(src.total_qty or 0):
+                    changed = True
+                    break
+            if changed and warn_tag not in (do_obj.note or ""):
+                do_obj.note = f"{do_obj.note} | {warn_tag}".strip(" |") if do_obj.note else warn_tag
+                do_obj.updated_at = now
+                warned_count += 1
+            continue
+
+        # DO ở trạng thái DRAFT: đồng bộ lại chính xác các nguồn bị thay đổi
+        do_modified = False
+        removed_source_keys: set[str] = set()
+        for src in list(do_obj.sources):
+            key = (src.order_number or "").strip().upper()
+            if key not in target_set:
+                continue
+            o_snaps = snaps_by_order.get(key, [])
+            is_cancelled_order = (
+                not o_snaps
+                or any(s.returned is True for s in o_snaps)
+                or any(
+                    (s.status or "").strip().lower() in ("đã hủy", "hủy", "cancelled", "canceled")
+                    for s in o_snaps
+                )
+            )
+            if is_cancelled_order:
+                removed_source_keys.add(key)
+                db.delete(src)
+                for it in list(do_obj.items):
+                    if (it.source_order_number or "").strip().upper() == key:
+                        db.delete(it)
+                do_modified = True
+                continue
+
+            rebuilt_items: list[dict[str, Any]] = []
+            new_total_qty = 0
+            new_total_amt = 0.0
+            canonical_num = o_snaps[0].order_number or src.order_number
+            for snap in o_snaps:
+                sale_qty, promo_qty, qty, gross_amt, disc_amt, net_amt = _snapshot_line_metrics(snap)
+                if qty <= 0:
+                    continue
+                code = (snap.product_code or "").strip().upper()
+                prod = product_lookup.get(code)
+                if not prod:
+                    continue
+                dms_sku = (snap.product_code or prod.sku or "").strip()
+                dms_name = (snap.product_name or prod.name or "").strip()
+                bpc = max(1, int(prod.boxes_per_carton or 1))
+                disc_f = round(float(disc_amt), 2)
+                net_f = round(float(net_amt), 2)
+                gross_f = round(float(gross_amt), 2)
+                unit_price = (
+                    round(gross_f / sale_qty, 2)
+                    if sale_qty > 0
+                    else (round(net_f / qty, 2) if qty > 0 else 0.0)
+                )
+                rebuilt_items.append({
+                    "source_order_number": canonical_num,
+                    "product_id": prod.id,
+                    "sku": dms_sku,
+                    "product_name": dms_name,
+                    "boxes_per_carton": bpc,
+                    "sale_qty": sale_qty,
+                    "promo_qty": promo_qty,
+                    "quantity": qty,
+                    "unit_price": unit_price,
+                    "discount_amount": disc_f,
+                    "amount": net_f,
+                })
+                new_total_qty += qty
+                new_total_amt = round(new_total_amt + net_f, 2)
+
+            if not rebuilt_items:
+                removed_source_keys.add(key)
+                db.delete(src)
+                for it in list(do_obj.items):
+                    if (it.source_order_number or "").strip().upper() == key:
+                        db.delete(it)
+                do_modified = True
+                continue
+
+            # Xóa dòng cũ của đơn này và ghi lại dòng mới
+            for it in list(do_obj.items):
+                if (it.source_order_number or "").strip().upper() == key:
+                    db.delete(it)
+            db.flush()
+            for item_data in rebuilt_items:
+                db.add(DeliveryOrderItem(delivery_order_id=do_obj.id, **item_data))
+            src.total_qty = new_total_qty
+            src.amount = new_total_amt
+            do_modified = True
+
+        if do_modified:
+            db.flush()
+            db.refresh(do_obj)
+            if not do_obj.sources or not do_obj.items:
+                do_obj.status = "CANCELLED"
+                do_obj.note = "Tự động hủy DO nháp do đơn DMS đã hủy/không còn dòng hàng"
+                do_obj.updated_at = now
+                cancelled_count += 1
+            else:
+                do_obj.order_count = len(do_obj.sources)
+                do_obj.is_master = do_obj.order_count >= 2
+                do_obj.total_qty = sum(int(it.quantity or 0) for it in do_obj.items)
+                do_obj.total_amount = round(sum(float(it.amount or 0) for it in do_obj.items), 2)
+                do_obj.updated_at = now
+                updated_count += 1
+
+    if commit and (updated_count or cancelled_count or warned_count):
+        db.commit()
+    return {"updated": updated_count, "cancelled": cancelled_count, "warned": warned_count}
+
+
+def sync_dos_after_split_or_merge(
+    db: Session,
+    old_order_numbers: list[str],
+    new_order_numbers: list[str],
+    reason: str = "Cập nhật DO theo thao tác Tách/Gộp đơn",
+    performed_by: str = "Hệ thống",
+    commit: bool = True,
+) -> dict[str, int]:
+    """Hủy/gỡ các DO nháp của đơn cũ và tự tạo DO nháp cho các đơn mới sau khi Tách, Gộp hoặc Hoàn tác."""
+    cancelled_old = 0
+    for old_num in old_order_numbers:
+        cancelled_old += cancel_draft_dos_for_order(
+            db, old_num, reason=reason, performed_by=performed_by, commit=False
+        )
+    created_dos = auto_create_dos_for_orders(
+        db,
+        new_order_numbers,
+        only_recent_days=None,
+        performed_by=performed_by,
+        commit=False,
+    )
+    if commit:
+        db.commit()
+    return {"cancelled_old": cancelled_old, "created_new": len(created_dos)}
 
 
 def merge_all_suggestions(

@@ -435,6 +435,11 @@ def _check_orders_available_for_split_merge(
                 "Vui lòng duyệt hoặc từ chối/hủy yêu cầu trước khi thực hiện lại."
             ),
         )
+    try:
+        from app.services.delivery_order_service import ensure_orders_not_dispatched_in_do
+        ensure_orders_not_dispatched_in_do(db, order_numbers, action_label="tách/gộp đơn")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _prepare_split_vinamilk_order(
@@ -990,6 +995,18 @@ def _split_vinamilk_order(
         ))
 
     db.commit()
+    try:
+        from app.services.delivery_order_service import sync_dos_after_split_or_merge
+        sync_dos_after_split_or_merge(
+            db,
+            old_order_numbers=[source_order_number],
+            new_order_numbers=new_order_numbers,
+            reason=f"Đơn {source_order_number} đã tách thành {', '.join(new_order_numbers)}",
+            performed_by=actor,
+            commit=True,
+        )
+    except Exception:
+        db.rollback()
     return {
         "source_order_number": source_order_number,
         "replaced_order_number": source_order_number,
@@ -1328,6 +1345,18 @@ def _merge_vinamilk_orders(
         updated_at=now,
     ))
     db.commit()
+    try:
+        from app.services.delivery_order_service import sync_dos_after_split_or_merge
+        sync_dos_after_split_or_merge(
+            db,
+            old_order_numbers=order_nums,
+            new_order_numbers=[new_order_num],
+            reason=f"Các đơn đã gộp thành {new_order_num}",
+            performed_by=actor,
+            commit=True,
+        )
+    except Exception:
+        db.rollback()
     return {
         "new_order_number": new_order_num,
         "source_order_numbers": order_nums,
@@ -1385,6 +1414,12 @@ def _revert_split_or_merge_order(
         ).all()
         _enforce_today_only_for_non_admin(involved_rows, is_admin=False, action_label="hoàn tác tách/gộp")
 
+    try:
+        from app.services.delivery_order_service import ensure_orders_not_dispatched_in_do
+        ensure_orders_not_dispatched_in_do(db, synthetic_orders, action_label="hoàn tác tách/gộp")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     for item in matched_replacements:
         db.delete(item)
 
@@ -1396,6 +1431,18 @@ def _revert_split_or_merge_order(
             )
         )
     db.commit()
+    try:
+        from app.services.delivery_order_service import sync_dos_after_split_or_merge
+        sync_dos_after_split_or_merge(
+            db,
+            old_order_numbers=synthetic_orders,
+            new_order_numbers=restored_orders,
+            reason=f"Hoàn tác tách/gộp đơn {', '.join(synthetic_orders)}",
+            performed_by="Hệ thống",
+            commit=True,
+        )
+    except Exception:
+        db.rollback()
     return {
         "reverted_orders": synthetic_orders,
         "deleted_synthetic_orders": synthetic_orders,
@@ -1565,10 +1612,27 @@ def _save_snapshot(
                     c.staff_name = sn
         from app.crud.customer import sync_customers_from_snapshots
         from app.crud.product import sync_products_from_system_data
-        from app.services.delivery_order_service import auto_create_dos_for_orders
+        from app.services.delivery_order_service import (
+            auto_create_dos_for_orders,
+            sync_draft_dos_from_snapshots,
+        )
         db.flush()
         sync_customers_from_snapshots(db, commit=False)
         sync_products_from_system_data(db, commit=False)
+        touched_order_numbers = sorted(
+            {
+                (_field(row, ("orderNumber", "saleOrderNumber", "saleOrderCode", "orderCode", "Số đơn hàng")) or "").strip()
+                for row in rows
+            }
+            - {""}
+        )
+        if touched_order_numbers:
+            sync_draft_dos_from_snapshots(
+                db,
+                touched_order_numbers,
+                performed_by="Hệ thống",
+                commit=False,
+            )
         if new_order_numbers:
             auto_create_dos_for_orders(
                 db,
@@ -3847,7 +3911,16 @@ def _update_manual_order(
     db.add_all(snapshots)
     db.commit()
     try:
-        from app.services.delivery_order_service import auto_create_dos_for_orders
+        from app.services.delivery_order_service import (
+            auto_create_dos_for_orders,
+            sync_draft_dos_from_snapshots,
+        )
+        sync_draft_dos_from_snapshots(
+            db,
+            [target],
+            performed_by=performed_by or "Hệ thống",
+            commit=True,
+        )
         auto_create_dos_for_orders(
             db,
             [order_number],

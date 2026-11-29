@@ -3046,9 +3046,9 @@ return Array.from(map.values());
     if (!response.ok || !Array.isArray(payload)) {
       throw new Error(!Array.isArray(payload) ? payload.detail ?? "Không tải được danh sách nhân viên." : "Không tải được danh sách nhân viên.");
     }
-    return payload.filter((employee) =>
-      employee.status?.toLowerCase() === "active" && employee.code?.trim().toUpperCase().startsWith("NV")
-    );
+    const active = payload.filter((employee) => employee.status?.toLowerCase() === "active");
+    const nvPrefixed = active.filter((employee) => employee.code?.trim().toUpperCase().startsWith("NV"));
+    return nvPrefixed.length > 0 ? nvPrefixed : active;
   }
 
   async function openSplitDrawer() {
@@ -3061,7 +3061,7 @@ return Array.from(map.values());
       const [employees, orders] = await Promise.all([loadDeliveryEmployees(), loadOrderLines()]);
       setWorkflowOrders(orders);
       setDeliveryEmployees(employees);
-      if (!employees.length) setDeliveryEmployeeError("Không tìm thấy nhân viên đang hoạt động có mã bắt đầu bằng NV.");
+      if (!employees.length) setDeliveryEmployeeError("Không tìm thấy nhân viên đang hoạt động.");
     } catch (error) {
       setDeliveryEmployeeError(error instanceof Error ? error.message : "Không tải được danh sách NVGH.");
     } finally {
@@ -3079,7 +3079,7 @@ return Array.from(map.values());
       const [employees, orders] = await Promise.all([loadDeliveryEmployees(), loadOrderLines()]);
       setWorkflowOrders(orders);
       setDeliveryEmployees(employees);
-      if (!employees.length) setDeliveryEmployeeError("Không tìm thấy nhân viên đang hoạt động có mã bắt đầu bằng NV.");
+      if (!employees.length) setDeliveryEmployeeError("Không tìm thấy nhân viên đang hoạt động.");
     } catch (error) {
       setDeliveryEmployeeError(error instanceof Error ? error.message : "Không tải được danh sách NVGH.");
     } finally {
@@ -4663,158 +4663,205 @@ return Array.from(map.values());
       <OrderActionModal
         open={isSplitDrawerOpen}
         onClose={() => { if (!isSubmittingSplit) setIsSplitDrawerOpen(false); }}
-        title="Tách đơn"
-        subtitle="Phân bổ sản phẩm từ đơn gốc"
-        footer={
-          <div className="space-y-2">
-            {splitError && <div role="alert" className="max-h-20 overflow-y-auto text-[10px] text-red-700">{splitError}</div>}
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <p className="text-[10px] text-amber-800">Đơn tách chờ Kế toán duyệt.</p>
-              <div className="flex gap-2">
-                <button type="button" onClick={() => setIsSplitDrawerOpen(false)} disabled={isSubmittingSplit} className="rounded bg-red-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
-                <button type="button" onClick={() => void submitSplitOrder()} disabled={isSubmittingSplit || !selectedSplitOrderGroup} className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300">
-                  {isSubmittingSplit ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
-                  {isSubmittingSplit ? "Đang gửi..." : "Gửi Kế toán duyệt"}
-                </button>
+        title={selectedSplitOrderGroup ? `Tách đơn · ${selectedSplitOrderGroup.orderNumber}` : "Tách đơn hàng"}
+        subtitle={
+          selectedSplitOrderGroup
+            ? `${selectedSplitOrderGroup.customerName || selectedSplitOrderGroup.customerCode} · ${selectedSplitOrderGroup.lines.length} SP · ${formatVNDFull(selectedSplitOrderGroup.totalValue)}`
+            : "Phân bổ sản phẩm từ đơn gốc"
+        }
+        footer={(() => {
+          const totalAllocQty = splitFinancials.splitTotals.reduce((s, t) => s + t.totalQty, 0);
+          const totalAllocPromo = splitFinancials.splitTotals.reduce((s, t) => s + t.totalPromoQty, 0);
+          const remTotalQty = selectedSplitOrderGroup ? Number((selectedSplitOrderGroup.totalQty - totalAllocQty).toFixed(4)) : 0;
+          const remTotalPromo = selectedSplitOrderGroup ? Number((selectedSplitOrderGroup.totalPromoQty - totalAllocPromo).toFixed(4)) : 0;
+          const isExactBalanced = Boolean(selectedSplitOrderGroup) && Math.abs(remTotalQty) <= 1e-4 && Math.abs(remTotalPromo) <= 1e-4;
+          return (
+            <div className="space-y-1.5">
+              {splitError && <div role="alert" className="max-h-20 overflow-y-auto text-[11px] font-medium text-red-600">{splitError}</div>}
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  {selectedSplitOrderGroup ? (
+                    isExactBalanced ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
+                        ✓ Đã phân bổ đủ {selectedSplitOrderGroup.totalQty} SP{selectedSplitOrderGroup.totalPromoQty > 0 ? ` + ${selectedSplitOrderGroup.totalPromoQty} KM` : ""}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
+                        Còn lại chưa tách: {remTotalQty} SP{remTotalPromo !== 0 ? ` · ${remTotalPromo} KM` : ""}
+                      </span>
+                    )
+                  ) : null}
+                  <span className="text-[10px] text-slate-500">Đơn tách sẽ chuyển Kế toán duyệt.</span>
+                </div>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => setIsSplitDrawerOpen(false)} disabled={isSubmittingSplit} className="rounded bg-red-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
+                  <button type="button" onClick={() => void submitSplitOrder()} disabled={isSubmittingSplit || !selectedSplitOrderGroup} className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300">
+                    {isSubmittingSplit ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+                    {isSubmittingSplit ? "Đang gửi..." : "Gửi Kế toán duyệt"}
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
-        }
+          );
+        })()}
       >
-        <div className="min-w-0 space-y-5 p-3 sm:p-5">
-
+        <div className="min-w-0 space-y-2.5 p-3">
           {!effectiveIsAdmin && (
-            <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-800">
-              <Clock3 size={15} className="shrink-0" />
-              <span>
-                Chỉ được tách đơn ngày <strong>{toVinamilkDate(todayInputStr)}</strong>. Đơn ngày cũ cần Admin xử lý.
-              </span>
+            <div className="flex items-center gap-2 rounded border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
+              <Clock3 size={13} className="shrink-0" />
+              <span>Chỉ được tách đơn ngày <strong>{toVinamilkDate(todayInputStr)}</strong>. Đơn ngày cũ cần Admin xử lý.</span>
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <label className="block text-sm text-gray-700">
-              1. Tìm đơn
+          {/* Thanh chọn đơn gốc & Segmented Control số đơn tách (1 dòng gọn) */}
+          <div className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2 md:grid-cols-[180px_1fr_auto] md:items-end">
+            <label className="block text-[10px] font-semibold text-slate-600">
+              Tìm đơn gốc
               <input
                 value={splitOrderSearch}
                 onChange={(e) => setSplitOrderSearch(e.target.value)}
-                placeholder="Tìm mã đơn, tên KH, NVBH..."
-                className="mt-1 block w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
+                placeholder="Mã đơn, KH, NVBH..."
+                className="mt-0.5 block w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none"
               />
             </label>
-            <label className="block text-sm text-gray-700">
-              2. Đơn gốc ({filteredSplitOrderOptions.length})
+            <label className="block text-[10px] font-semibold text-slate-600">
+              Đơn gốc ({filteredSplitOrderOptions.length})
               <select
                 value={selectedSplitOrderNumber}
                 onChange={(e) => handleSelectSplitOrder(e.target.value)}
-                className="mt-1 block w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
+                className="mt-0.5 block w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-sky-500 focus:outline-none"
               >
-                <option value="">-- Chọn đơn --</option>
+                <option value="">-- Chọn đơn hàng cần tách --</option>
                 {filteredSplitOrderOptions.map((group) => (
                   <option key={group.orderNumber} value={group.orderNumber}>
-                    {group.orderNumber} — {group.customerName || group.customerCode} ({group.lines.length} SP, {formatVND(group.totalValue)})
+                    {group.orderNumber} — {group.customerName || group.customerCode} ({group.lines.length} SP · {formatVNDFull(group.totalValue)})
                   </option>
                 ))}
               </select>
             </label>
-            <label className="block text-sm text-gray-700">
-              3. Số đơn tách (chọn 1 để đổi KH)
-              <input
-                type="number"
-                min={1}
-                max={10}
-                value={splitCount}
-                onChange={(e) => handleChangeSplitCount(Number(e.target.value))}
-                className="mt-1 block w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
-              />
-            </label>
+            <div>
+              <span className="mb-0.5 block text-[10px] font-semibold text-slate-600">Số đơn tách</span>
+              <div className="inline-flex items-center gap-1">
+                {[1, 2, 3, 4].map((cnt) => (
+                  <button
+                    key={cnt}
+                    type="button"
+                    onClick={() => handleChangeSplitCount(cnt)}
+                    className={`rounded border px-2 py-1 text-xs font-semibold transition-colors ${
+                      splitCount === cnt
+                        ? "border-sky-600 bg-sky-600 text-white"
+                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                    }`}
+                    title={cnt === 1 ? "Đổi khách hàng (chỉ tạo 1 đơn)" : `Tách thành ${cnt} đơn`}
+                  >
+                    {cnt === 1 ? "1 (Đổi KH)" : cnt}
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  aria-label="Số đơn tách tùy chỉnh"
+                  value={splitCount}
+                  onChange={(e) => handleChangeSplitCount(Number(e.target.value))}
+                  className="w-12 rounded border border-slate-300 bg-white px-1.5 py-1 text-center text-xs font-semibold text-slate-800"
+                />
+              </div>
+            </div>
           </div>
 
-          {selectedSplitOrderGroup ? (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-purple-100 bg-purple-50/50 p-3.5 text-xs text-gray-700">
-                <div className="space-y-1">
-                  <div>
-                    <strong>Đơn gốc:</strong> <span className="font-mono text-purple-700">{selectedSplitOrderGroup.orderNumber}</span>
-                    {" | "}
-                    <strong>KH:</strong> {selectedSplitOrderGroup.customerName} ({selectedSplitOrderGroup.customerCode})
-                    {" | "}
-                    <strong>NVBH:</strong> {selectedSplitOrderGroup.staffName}
-                  </div>
-                  <div>
-                    <strong>Tổng:</strong>{" "}
-                    SL: <strong>{selectedSplitOrderGroup.totalQty}</strong>
-                    {" | "}
-                    SL KM: <strong className="text-amber-700">{selectedSplitOrderGroup.totalPromoQty}</strong>
-                    {" | "}
-                    Giá trị: <strong className="text-emerald-700">{formatVND(selectedSplitOrderGroup.totalValue)}</strong>
-                    {" | "}
-                    CK: <strong className="text-rose-700">{formatVND(selectedSplitOrderGroup.totalDiscount)}</strong>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleChangeSplitCount(1)}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                      splitCount === 1
-                        ? "border-sky-600 bg-sky-600 text-white"
-                        : "border-sky-200 bg-white text-sky-700 hover:bg-sky-50"
-                    }`}
-                    title="Chuyển toàn bộ đơn hàng sang 1 khách hàng khác (chỉ tạo 1 đơn tách)"
-                  >
-                    Đổi KH (1 đơn)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={resetSplitDiscountsToAuto}
-                    className="rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
-                    title="Tính lại Giá trị & Số tiền CK tự động theo tỷ lệ Số lượng"
-                  >
-                    Tính lại giá trị & CK
-                  </button>
-                  {splitCount >= 2 && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={distributeEvenlyAcrossSplits}
-                        className="rounded-lg border border-purple-200 bg-white px-3 py-1.5 text-xs font-medium text-purple-700 hover:bg-purple-50"
-                      >
-                        Chia đều tự động
-                      </button>
-                      <button
-                        type="button"
-                        onClick={fillRemainderToLastSplit}
-                        className="rounded-lg border border-purple-300 bg-purple-50 px-3 py-1.5 text-xs font-medium text-purple-800 hover:bg-purple-100"
-                      >
-                        Điền phần còn lại vào đơn {splitCount}
-                      </button>
-                    </>
-                  )}
-                  <label className="flex flex-wrap items-center gap-2 text-xs font-medium text-gray-700">
-                    NVGH nhận phần thiếu
-                    <select aria-label="NVGH nhận phần thiếu" value={remainderDeliveryEmployee} onChange={(event) => setRemainderDeliveryEmployee(event.target.value)} disabled={isLoadingDeliveryEmployees || !!deliveryEmployeeError} className="min-h-10 max-w-full rounded border border-gray-300 bg-white px-2 py-1">
-                      <option value="">Chọn NVGH</option>
-                      {deliveryEmployees.map((employee) => <option key={employee.code} value={employee.code}>{employee.code} - {employee.name}</option>)}
-                    </select>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={assignRemainderToStaffSplit}
-                    className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700"
-                    title="Tự động gom phần thiếu vào đơn tách gắn cho NVGH đã chọn"
-                  >
-                    Tách phần thiếu cho NVGH
-                  </button>
-                </div>
-              </div>
+          {selectedSplitOrderGroup ? (() => {
+            const totalAllocQty = splitFinancials.splitTotals.reduce((s, t) => s + t.totalQty, 0);
+            const totalOrigQty = Math.max(selectedSplitOrderGroup.totalQty, 0);
+            const pct = totalOrigQty > 0 ? Math.min(100, Math.round((totalAllocQty / totalOrigQty) * 100)) : 100;
+            const remTotalQty = Number((selectedSplitOrderGroup.totalQty - totalAllocQty).toFixed(4));
+            const isOver = remTotalQty < -1e-4;
+            const isDone = Math.abs(remTotalQty) <= 1e-4;
 
-              {/* Chọn Mã KH và xem Tổng hợp Giá trị / Số tiền CK cho từng đơn tách */}
-              <div className="space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-600">
-                  4. Người nhận & tổng đơn tách
-                </h3>
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            return (
+              <div className="space-y-2.5">
+                {/* Thanh Tiến độ Cân đối + Tác vụ nhanh (1 dòng gọn) */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div>
+                      <span className="text-[10px] font-semibold uppercase text-slate-500">Tiến độ phân bổ:</span>{" "}
+                      <strong className={isOver ? "text-rose-600" : isDone ? "text-emerald-700" : "text-amber-700"}>
+                        {totalAllocQty}/{selectedSplitOrderGroup.totalQty} SP ({pct}%)
+                      </strong>
+                      {!isDone && (
+                        <span className={`ml-1.5 rounded px-1.5 py-0.5 text-[10px] font-bold ${isOver ? "bg-rose-100 text-rose-700" : "bg-amber-100 text-amber-800"}`}>
+                          {isOver ? `Vượt ${Math.abs(remTotalQty)} SP` : `Còn ${remTotalQty} SP`}
+                        </span>
+                      )}
+                    </div>
+                    <div className="hidden h-2 w-28 overflow-hidden rounded-full bg-slate-200 sm:block">
+                      <div
+                        className={`h-full transition-all ${isOver ? "bg-rose-500" : isDone ? "bg-emerald-500" : "bg-amber-500"}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <span className="text-[11px] text-slate-600">
+                      Giá trị gốc: <strong className="text-emerald-700">{formatVNDFull(selectedSplitOrderGroup.totalValue)}</strong>
+                      {selectedSplitOrderGroup.totalDiscount > 0 && (
+                        <> · CK: <strong className="text-rose-700">{formatVNDFull(selectedSplitOrderGroup.totalDiscount)}</strong></>
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {splitCount >= 2 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={distributeEvenlyAcrossSplits}
+                          className="rounded border border-purple-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-purple-700 hover:bg-purple-50"
+                        >
+                          Chia đều
+                        </button>
+                        <button
+                          type="button"
+                          onClick={fillRemainderToLastSplit}
+                          className="rounded border border-purple-300 bg-purple-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-purple-700"
+                        >
+                          Dồn còn lại → Đơn {splitCount}
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={resetSplitDiscountsToAuto}
+                      className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                      title="Đặt lại Giá trị & CK tự động theo tỷ lệ Số lượng"
+                    >
+                      Đặt lại GT/CK
+                    </button>
+                    <div className="flex items-center gap-1 border-l border-slate-300 pl-2">
+                      <select
+                        aria-label="NVGH nhận phần thiếu"
+                        value={remainderDeliveryEmployee}
+                        onChange={(event) => setRemainderDeliveryEmployee(event.target.value)}
+                        disabled={isLoadingDeliveryEmployees || !!deliveryEmployeeError}
+                        className="max-w-[140px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-800"
+                      >
+                        <option value="">Chọn NVGH</option>
+                        {deliveryEmployees.map((employee) => (
+                          <option key={employee.code} value={employee.code}>{employee.code} - {employee.name}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={assignRemainderToStaffSplit}
+                        className="rounded bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+                        title="Tự động gom phần thiếu vào đơn tách gắn cho NVGH đã chọn"
+                      >
+                        Tách thiếu → NVGH
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Dải Card Người nhận siêu gọn */}
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                   {Array.from({ length: splitCount }, (_, splitIdx) => {
                     const splitOrderCode = `TD-${selectedSplitOrderGroup.orderNumber}-${String(splitIdx + 1).padStart(2, "0")}`;
                     const selectedCust = splitCustomers[splitIdx] ?? {
@@ -4850,77 +4897,59 @@ return Array.from(map.values());
                     return (
                       <div
                         key={splitIdx}
-                        className={`rounded-xl border p-3 shadow-sm space-y-2.5 text-xs ${
+                        className={`rounded-lg border p-2 text-xs space-y-1.5 ${
                           isStaffDebt
-                            ? "border-amber-300 bg-amber-50/30"
-                            : "border-purple-200 bg-white"
+                            ? "border-amber-300 bg-amber-50"
+                            : "border-slate-200 bg-white"
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2 border-b border-gray-100 pb-2">
-                          <div className="flex items-center gap-1.5">
-                            <span className={`font-semibold ${isStaffDebt ? "text-amber-800" : "text-purple-700"}`}>
-                              Đơn tách {splitIdx + 1}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className={`font-bold ${isStaffDebt ? "text-amber-800" : "text-sky-800"}`}>
+                              Đơn {splitIdx + 1}
                             </span>
-                            <span className="font-mono text-[11px] text-gray-500">{splitOrderCode}</span>
-                            {isStaffDebt && (
-                              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 border border-amber-300">
-                                Nhận NVGH
-                              </span>
+                            <span className="truncate font-mono text-[10px] text-slate-500">{splitOrderCode}</span>
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                              {totals.lineCount} SP
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {!isStaffDebt ? (
+                              <button
+                                type="button"
+                                onClick={() => handleSetSplitToStaffDebt(splitIdx)}
+                                className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100"
+                              >
+                                Gán NVGH
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleSelectSplitCustomer(splitIdx, selectedSplitOrderGroup.customerCode)}
+                                className="rounded border border-sky-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 hover:bg-sky-50"
+                              >
+                                Chọn KH
+                              </button>
+                            )}
+                            {!isStaffDebt && selectedCust.customer_code !== selectedSplitOrderGroup.customerCode && (
+                              <button
+                                type="button"
+                                onClick={() => handleSelectSplitCustomer(splitIdx, selectedSplitOrderGroup.customerCode)}
+                                className="text-[10px] text-sky-600 hover:underline"
+                              >
+                                KH gốc
+                              </button>
                             )}
                           </div>
-                          <span className="rounded-full bg-purple-50 px-2 py-0.5 text-[11px] font-medium text-purple-700">
-                            {totals.lineCount} dòng SP
-                          </span>
                         </div>
 
-                        <div className="space-y-1.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-medium text-gray-700">
-                              Người nhận:
-                            </span>
-                            <div className="flex items-center gap-2">
-                              {!isStaffDebt ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleSetSplitToStaffDebt(splitIdx)}
-                                  className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
-                                >
-                                  Gắn cho NVGH
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleSelectSplitCustomer(splitIdx, selectedSplitOrderGroup.customerCode)
-                                  }
-                                  className="rounded border border-purple-200 bg-white px-2 py-0.5 text-[11px] font-medium text-purple-700 hover:bg-purple-50"
-                                >
-                                  Chọn khách hàng
-                                </button>
-                              )}
-                              {!isStaffDebt && selectedCust.customer_code !== selectedSplitOrderGroup.customerCode && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleSelectSplitCustomer(splitIdx, selectedSplitOrderGroup.customerCode)
-                                  }
-                                  className="text-[11px] text-purple-600 hover:underline"
-                                >
-                                  Đặt lại KH gốc
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
+                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[1fr_140px]">
                           {isStaffDebt ? (
-                            <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900 space-y-1">
-                              <div className="font-semibold">
-                                NVGH nhận phần thiếu:{" "}
-                                {deliveryEmployees.find((employee) => employee.code === splitDeliveryEmployees[splitIdx])?.name || "Chưa chọn NVGH"}
-                              </div>
+                            <div className="flex items-center rounded border border-amber-200 bg-amber-100/60 px-2 py-1 text-[11px] font-semibold text-amber-900">
+                              NVGH nhận thiếu: {deliveryEmployees.find((e) => e.code === splitDeliveryEmployees[splitIdx])?.name || "Chưa chọn"}
                             </div>
                           ) : (
-                            <>
+                            <div className="flex items-center gap-1 min-w-0">
                               <input
                                 type="text"
                                 value={splitCustomerSearches[splitIdx] ?? ""}
@@ -4932,13 +4961,13 @@ return Array.from(map.values());
                                     return next;
                                   });
                                 }}
-                                placeholder="Tìm Mã KH, Tên KH, Cửa hàng..."
-                                className="block w-full rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs focus:border-purple-500 focus:outline-none"
+                                placeholder="Lọc KH..."
+                                className="w-20 shrink-0 rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] text-slate-800 focus:border-sky-500 focus:outline-none"
                               />
                               <select
                                 value={selectedCust.customer_code}
                                 onChange={(e) => handleSelectSplitCustomer(splitIdx, e.target.value)}
-                                className="block w-full rounded-lg border border-gray-200 bg-gray-50/70 px-2.5 py-1.5 text-xs font-medium text-gray-800 focus:border-purple-500 focus:outline-none"
+                                className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-medium text-slate-800 focus:border-sky-500 focus:outline-none"
                               >
                                 {!hasSelectedInFiltered && selectedCust.customer_code && (
                                   <option value={selectedCust.customer_code} title={selectedCust.customer_code}>
@@ -4952,12 +4981,9 @@ return Array.from(map.values());
                                   </option>
                                 ))}
                               </select>
-                            </>
+                            </div>
                           )}
-                        </div>
 
-                        <label className="block font-medium text-gray-700">
-                          NVGH đơn tách {splitIdx + 1}
                           <select
                             aria-label={`NVGH đơn tách ${splitIdx + 1}`}
                             value={splitDeliveryEmployees[splitIdx] ?? ""}
@@ -4967,55 +4993,46 @@ return Array.from(map.values());
                               return next;
                             })}
                             disabled={isLoadingDeliveryEmployees || !!deliveryEmployeeError}
-                            className="mt-1 block w-full rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs"
+                            className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] text-slate-800"
                           >
-                            <option value="">Chưa chọn NVGH</option>
-                            {deliveryEmployees.map((employee) => <option key={employee.code} value={employee.code}>{employee.code} - {employee.name}</option>)}
+                            <option value="">-- NVGH --</option>
+                            {deliveryEmployees.map((employee) => (
+                              <option key={employee.code} value={employee.code}>{employee.code} - {employee.name}</option>
+                            ))}
                           </select>
-                          {deliveryEmployeeError && <span className="mt-1 block text-red-600">{deliveryEmployeeError}</span>}
-                        </label>
+                        </div>
 
-                        <div className="grid grid-cols-2 gap-2 rounded-lg bg-gray-50 p-2 text-[11px]">
-                          <div className="flex items-center justify-between pr-2 border-r border-gray-200/70">
-                            <span className="text-gray-500">Số lượng:</span>
-                            <strong className="text-gray-900">{totals.totalQty}</strong>
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-slate-50 px-2 py-1 text-[11px]">
+                          <div className="flex items-center gap-2">
+                            <span className="text-slate-600">SL: <strong className="text-slate-900">{totals.totalQty}</strong></span>
+                            <span className="text-amber-700">KM: <strong>{totals.totalPromoQty}</strong></span>
                           </div>
-                          <div className="flex items-center justify-between pl-1">
-                            <span className="text-amber-700 font-medium">Số lượng KM:</span>
-                            <strong className="text-amber-700">{totals.totalPromoQty}</strong>
-                          </div>
-                          <div className="flex items-center justify-between gap-1.5 pr-2 border-t border-r border-gray-200/70 pt-1">
-                            <span className="font-medium text-gray-600">Tổng giá trị:</span>
-                            <input
-                              type="number"
-                              inputMode="decimal"
-                              aria-label={`Tổng giá trị đơn tách ${splitIdx + 1}`}
-                              min={0}
-                              step={1}
-                              value={totals.totalValue}
-                              onChange={(e) =>
-                                updateSplitOrderTotalValue(splitIdx, Number(e.target.value))
-                              }
-                              title="Có thể chỉnh sửa Tổng giá trị của đơn tách này"
-                              className="w-28 rounded border border-emerald-200 bg-white px-2 py-0.5 text-right text-xs font-semibold text-emerald-700 focus:border-emerald-500 focus:outline-none"
-                            />
-                          </div>
-                          <div className="flex items-center justify-between gap-1.5 border-t border-gray-200/70 pt-1 pl-1">
-                            <span className="text-gray-500">Số tiền CK:</span>
-                            {selectedSplitOrderGroup.totalDiscount > 0 ? (
+                          <div className="flex items-center gap-2">
+                            <label className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                              <span>GT:</span>
                               <input
                                 type="number"
+                                inputMode="decimal"
+                                aria-label={`Tổng giá trị đơn tách ${splitIdx + 1}`}
                                 min={0}
                                 step={1}
-                                value={totals.totalDiscount}
-                                onChange={(e) =>
-                                  updateSplitOrderTotalDiscount(splitIdx, Number(e.target.value))
-                                }
-                                title="Có thể chỉnh sửa tổng Số tiền CK của đơn tách này"
-                                className="w-24 rounded border border-rose-200 bg-white px-2 py-0.5 text-right text-xs font-semibold text-rose-700 focus:border-rose-500 focus:outline-none"
+                                value={totals.totalValue}
+                                onChange={(e) => updateSplitOrderTotalValue(splitIdx, Number(e.target.value))}
+                                className="w-24 rounded border border-emerald-300 bg-white px-1.5 py-0.5 text-right text-[11px] font-bold text-emerald-700 focus:border-emerald-500 focus:outline-none"
                               />
-                            ) : (
-                              <strong className="text-rose-700">{formatVND(totals.totalDiscount)}</strong>
+                            </label>
+                            {selectedSplitOrderGroup.totalDiscount > 0 && (
+                              <label className="inline-flex items-center gap-1 text-rose-700 font-semibold">
+                                <span>CK:</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={1}
+                                  value={totals.totalDiscount}
+                                  onChange={(e) => updateSplitOrderTotalDiscount(splitIdx, Number(e.target.value))}
+                                  className="w-20 rounded border border-rose-300 bg-white px-1.5 py-0.5 text-right text-[11px] font-bold text-rose-700 focus:border-rose-500 focus:outline-none"
+                                />
+                              </label>
                             )}
                           </div>
                         </div>
@@ -5023,151 +5040,115 @@ return Array.from(map.values());
                     );
                   })}
                 </div>
-              </div>
 
-              <p className="text-xs text-gray-500">Vuốt ngang để xem các đơn tách.</p>
-              <div role="region" aria-label="Bảng phân bổ đơn tách, cuộn ngang để xem thêm" tabIndex={0} className="max-w-full overflow-x-auto rounded-xl border border-gray-200">
-                <table className="min-w-max w-full divide-y divide-gray-200 text-xs">
-                  <thead className="bg-gray-50">
-                    <tr>
-                      <th rowSpan={2} className="sticky left-0 z-10 w-28 min-w-28 max-w-28 border-r border-gray-200 bg-gray-50 px-3 py-2.5 text-left font-semibold text-gray-700 sm:w-48 sm:min-w-48 sm:max-w-48">
-                        Sản phẩm
-                      </th>
-                      <th rowSpan={2} className="px-2 py-2.5 text-center font-semibold text-gray-700 border-r border-gray-200">
-                        ĐVT
-                      </th>
-                      <th colSpan={2} className="px-2.5 py-1.5 text-center font-semibold text-gray-700 border-b border-r border-gray-200 bg-gray-100/70">
-                        Đơn gốc
-                      </th>
-                      {Array.from({ length: splitCount }, (_, idx) => {
-                        const cust = splitCustomers[idx];
-                        const isStaffDebt = Boolean(cust?.is_staff_debt);
-                        return (
-                          <th
-                            key={idx}
-                            colSpan={2}
-                            className={`px-2.5 py-1.5 text-center font-semibold border-b border-r border-gray-200 ${
-                              isStaffDebt
-                                ? "text-amber-800 bg-amber-50/70"
-                                : "text-purple-700 bg-purple-50/40"
-                            }`}
-                          >
-                            <div>
-                              Đơn tách {idx + 1} {isStaffDebt ? "(NVGH nhận)" : ""}
-                            </div>
-                            <div className="text-[10px] font-normal text-gray-500">
-                              TD-{selectedSplitOrderGroup.orderNumber}-{String(idx + 1).padStart(2, "0")}
-                            </div>
-                            {(cust?.customer_code || isStaffDebt) && (
-                              <div
-                                className={`text-[10px] font-medium truncate max-w-[180px] mx-auto ${
-                                  isStaffDebt ? "text-amber-700" : "text-purple-600"
-                                }`}
-                                title={`${cust.customer_code} - ${cust.customer_name}`}
-                              >
+                {/* Bảng Phân bổ Sản phẩm — khu vực làm việc chính */}
+                <div role="region" aria-label="Bảng phân bổ đơn tách, cuộn ngang để xem thêm" tabIndex={0} className="max-h-[48vh] max-w-full overflow-auto rounded-lg border border-slate-300">
+                  <table className="min-w-max w-full border-collapse text-xs">
+                    <thead className="sticky top-0 z-20 bg-slate-100 shadow-sm">
+                      <tr>
+                        <th rowSpan={2} className="sticky left-0 z-30 w-44 min-w-44 max-w-48 border-b border-r border-slate-300 bg-slate-100 px-2.5 py-1.5 text-left text-[11px] font-bold text-slate-700">
+                          Sản phẩm
+                        </th>
+                        <th rowSpan={2} className="border-b border-r border-slate-300 px-2 py-1.5 text-center text-[11px] font-bold text-slate-700">
+                          ĐVT
+                        </th>
+                        <th colSpan={2} className="border-b border-r border-slate-300 bg-slate-100 px-2 py-1 text-center text-[11px] font-bold text-slate-700">
+                          Đơn gốc
+                        </th>
+                        {Array.from({ length: splitCount }, (_, idx) => {
+                          const cust = splitCustomers[idx];
+                          const isStaffDebt = Boolean(cust?.is_staff_debt);
+                          return (
+                            <th
+                              key={idx}
+                              colSpan={2}
+                              className={`border-b border-r border-slate-300 px-2 py-1 text-center text-[11px] font-bold ${
+                                isStaffDebt ? "bg-amber-100/70 text-amber-900" : "bg-sky-50 text-sky-900"
+                              }`}
+                            >
+                              <div>Đơn tách {idx + 1} {isStaffDebt ? "(NVGH)" : ""}</div>
+                              <div className="mx-auto max-w-[170px] truncate text-[10px] font-normal text-slate-600">
                                 {isStaffDebt
                                   ? `NVGH: ${splitDeliveryEmployees[idx] || "Chưa chọn"}`
-                                  : `KH: ${formatCustomerCode(cust.customer_code)} — ${cust.customer_name}`}
+                                  : `${formatCustomerCode(cust?.customer_code || "")} — ${cust?.customer_name || ""}`}
                               </div>
-                            )}
-                          </th>
-                        );
-                      })}
-                      <th colSpan={2} className="px-2.5 py-1.5 text-center font-semibold text-gray-700 border-b border-gray-200 bg-gray-100/70">
-                        Còn lại (Chưa tách)
-                      </th>
-                    </tr>
-                    <tr className="bg-gray-50/90 text-[11px]">
-                      <th className="px-2 py-1.5 text-right font-semibold text-gray-700 border-r border-gray-200">
-                        SL (Thùng / Hộp)
-                      </th>
-                      <th className="px-2 py-1.5 text-right font-semibold text-amber-700 border-r border-gray-200 bg-amber-50/30">
-                        KM (Thùng / Hộp)
-                      </th>
-                      {Array.from({ length: splitCount }, (_, idx) => (
-                        <Fragment key={`sub-${idx}`}>
-                          <th className="px-2 py-1.5 text-right font-semibold text-gray-700 border-r border-gray-100">
-                            SL (Thùng / Hộp)
-                          </th>
-                          <th className="px-2 py-1.5 text-right font-semibold text-amber-700 border-r border-gray-200 bg-amber-50/20">
-                            KM (Thùng / Hộp)
-                          </th>
-                        </Fragment>
-                      ))}
-                      <th className="px-2 py-1.5 text-right font-semibold text-gray-700 border-r border-gray-100">
-                        Số lượng
-                      </th>
-                      <th className="px-2 py-1.5 text-right font-semibold text-amber-700 bg-amber-50/30">
-                        Số lượng KM
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100 bg-white">
-                    {selectedSplitOrderGroup.lines.map((line) => {
-                      const localId = Number(line["_local_id"]);
-                      const prodCode = displayRemoteValue(line["Mã sản phẩm"]);
-                      const prodName = displayRemoteValue(line["Sản phẩm"]);
-                      const promoCode = displayRemoteValue(line["Mã CTKM"]);
-                      const unit = displayRemoteValue(line["ĐVT"]);
-                      const rawBoxesPerCarton = line["_boxes_per_carton"];
-                      const boxesPerCarton = typeof rawBoxesPerCarton === "number" && Number.isInteger(rawBoxesPerCarton) && rawBoxesPerCarton > 0
-                        ? rawBoxesPerCarton : null;
-                      const origQty = numericValue(line["Số lượng"]);
-                      const origPromo = numericValue(line["Số lượng KM"]);
-                      const origVal = numericValue(line["Giá trị"]);
-                      const origDisc = numericValue(line["Số tiền CK"]);
-                      const allocs = splitAllocs[localId] ?? [];
-                      const finRow = splitFinancials.lineBreakdown[localId] ?? [];
-                      const sumQty = allocs.reduce((s, a) => s + a.quantity, 0);
-                      const sumPromo = allocs.reduce((s, a) => s + a.promoQuantity, 0);
-                      const sumVal = finRow.reduce((s, f) => s + f.value, 0);
-                      const sumDisc = finRow.reduce((s, f) => s + f.discount, 0);
-                      const remQty = Number((origQty - sumQty).toFixed(4));
-                      const remPromo = Number((origPromo - sumPromo).toFixed(4));
-                      const remVal = Math.round(origVal - sumVal);
-                      const remDisc = Math.round(origDisc - sumDisc);
+                            </th>
+                          );
+                        })}
+                        <th colSpan={2} className="border-b border-slate-300 bg-slate-100 px-2 py-1 text-center text-[11px] font-bold text-slate-700">
+                          Còn lại
+                        </th>
+                      </tr>
+                      <tr className="bg-slate-100 text-[10px]">
+                        <th className="border-b border-r border-slate-300 px-2 py-1 text-right font-semibold text-slate-600">SL (T/H)</th>
+                        <th className="border-b border-r border-slate-300 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">KM</th>
+                        {Array.from({ length: splitCount }, (_, idx) => (
+                          <Fragment key={`sub-${idx}`}>
+                            <th className="border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">SL (T/H)</th>
+                            <th className="border-b border-r border-slate-300 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">KM</th>
+                          </Fragment>
+                        ))}
+                        <th className="border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">SL</th>
+                        <th className="border-b border-slate-300 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">KM</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 bg-white">
+                      {selectedSplitOrderGroup.lines.map((line) => {
+                        const localId = Number(line["_local_id"]);
+                        const prodCode = displayRemoteValue(line["Mã sản phẩm"]);
+                        const prodName = displayRemoteValue(line["Sản phẩm"]);
+                        const promoCode = displayRemoteValue(line["Mã CTKM"]);
+                        const unit = displayRemoteValue(line["ĐVT"]);
+                        const rawBoxesPerCarton = line["_boxes_per_carton"];
+                        const boxesPerCarton = typeof rawBoxesPerCarton === "number" && Number.isInteger(rawBoxesPerCarton) && rawBoxesPerCarton > 0
+                          ? rawBoxesPerCarton : null;
+                        const origQty = numericValue(line["Số lượng"]);
+                        const origPromo = numericValue(line["Số lượng KM"]);
+                        const origVal = numericValue(line["Giá trị"]);
+                        const origDisc = numericValue(line["Số tiền CK"]);
+                        const allocs = splitAllocs[localId] ?? [];
+                        const finRow = splitFinancials.lineBreakdown[localId] ?? [];
+                        const sumQty = allocs.reduce((s, a) => s + a.quantity, 0);
+                        const sumPromo = allocs.reduce((s, a) => s + a.promoQuantity, 0);
+                        const remQty = Number((origQty - sumQty).toFixed(4));
+                        const remPromo = Number((origPromo - sumPromo).toFixed(4));
 
-                      return (
-                        <tr key={localId} className="hover:bg-gray-50/60">
-                          <td className="sticky left-0 z-10 w-28 min-w-28 max-w-28 border-r border-gray-200 bg-white px-3 py-2 align-top sm:w-48 sm:min-w-48 sm:max-w-48">
-                            <div className="break-words font-medium text-gray-900">{prodCode} — {prodName}</div>
-                            {promoCode && <div className="text-[11px] text-gray-500">CTKM: {promoCode}</div>}
-                            {!boxesPerCarton && (
-                              <div className="text-[11px] text-gray-500">Chưa có quy cách; nhập theo ĐVT gốc</div>
-                            )}
-                            <div className="text-[11px] text-emerald-700">
-                              Giá trị gốc: {formatVND(origVal)}
-                              {origDisc > 0 ? ` | CK gốc: ${formatVND(origDisc)}` : ""}
-                            </div>
-                          </td>
-                          <td className="px-2 py-2 text-center align-middle text-gray-600 border-r border-gray-100">
-                            {unit}
-                          </td>
-                          <td className="px-2.5 py-2 text-right align-middle font-semibold text-gray-900 border-r border-gray-100">
-                            <SplitOriginalQuantity quantity={origQty} boxesPerCarton={boxesPerCarton} />
-                          </td>
-                          <td className="px-2.5 py-2 text-right align-middle font-semibold text-amber-700 border-r border-gray-200 bg-amber-50/20">
-                            <SplitOriginalQuantity quantity={origPromo} boxesPerCarton={boxesPerCarton} />
-                          </td>
-                          {Array.from({ length: splitCount }, (_, splitIdx) => {
-                            const cell = allocs[splitIdx] ?? { quantity: 0, promoQuantity: 0 };
-                            const cellFin = finRow[splitIdx] ?? { value: 0, discount: 0, autoDiscount: 0 };
-                            const isStaffDebt = Boolean(splitCustomers[splitIdx]?.is_staff_debt);
-                            return (
-                              <Fragment key={splitIdx}>
-                                <td
-                                  className={`px-2 py-2 align-top border-r border-gray-100 ${
-                                    isStaffDebt ? "bg-amber-50/20" : "bg-purple-50/10"
-                                  }`}
-                                >
-                                  <div className="flex flex-col items-end gap-1">
-                                    <SplitQuantityInput quantity={cell.quantity} boxesPerCarton={boxesPerCarton}
-                                      label={`số lượng ${prodCode}, đơn tách ${splitIdx + 1}`}
-                                      onChange={(value) => updateSplitCell(localId, splitIdx, "quantity", value)} />
-                                    {(cell.quantity > 0 || cell.promoQuantity > 0) && (
-                                      <div className="w-full rounded bg-white/90 px-1.5 py-1 text-[10px] leading-tight border border-purple-100 space-y-1">
-                                        <label className="flex items-center justify-between gap-1 text-emerald-700 font-medium">
-                                          <span>GT:</span>
+                        return (
+                          <tr key={localId} className="even:bg-slate-50/60 hover:bg-sky-50/40">
+                            <td className="sticky left-0 z-10 w-44 min-w-44 max-w-48 border-r border-slate-200 bg-white px-2.5 py-1.5 align-top">
+                              <div className="break-words text-[11px] font-semibold text-slate-900">{prodCode} — {prodName}</div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-slate-500">
+                                {boxesPerCarton && <span>1T={boxesPerCarton}H</span>}
+                                <span className="font-medium text-emerald-700">{formatVNDFull(origVal)}</span>
+                                {origDisc > 0 && <span className="text-rose-700">CK: {formatVNDFull(origDisc)}</span>}
+                                {promoCode && <span>CTKM: {promoCode}</span>}
+                              </div>
+                            </td>
+                            <td className="border-r border-slate-200 px-2 py-1.5 text-center align-top text-[11px] text-slate-700">
+                              {unit || "—"}
+                            </td>
+                            <td className="border-r border-slate-200 px-2 py-1.5 text-right align-top font-semibold text-slate-900">
+                              <SplitOriginalQuantity quantity={origQty} boxesPerCarton={boxesPerCarton} />
+                            </td>
+                            <td className="border-r border-slate-300 bg-amber-50/30 px-2 py-1.5 text-right align-top font-semibold text-amber-800">
+                              <SplitOriginalQuantity quantity={origPromo} boxesPerCarton={boxesPerCarton} />
+                            </td>
+                            {Array.from({ length: splitCount }, (_, splitIdx) => {
+                              const cell = allocs[splitIdx] ?? { quantity: 0, promoQuantity: 0 };
+                              const cellFin = finRow[splitIdx] ?? { value: 0, discount: 0, autoDiscount: 0 };
+                              const isStaffDebt = Boolean(splitCustomers[splitIdx]?.is_staff_debt);
+                              return (
+                                <Fragment key={splitIdx}>
+                                  <td className={`border-r border-slate-200 px-2 py-1.5 align-top ${isStaffDebt ? "bg-amber-50/30" : ""}`}>
+                                    <div className="flex flex-col items-end gap-1">
+                                      <SplitQuantityInput
+                                        quantity={cell.quantity}
+                                        boxesPerCarton={boxesPerCarton}
+                                        label={`số lượng ${prodCode}, đơn tách ${splitIdx + 1}`}
+                                        onChange={(value) => updateSplitCell(localId, splitIdx, "quantity", value)}
+                                      />
+                                      {cell.quantity > 0 && (origVal > 0 || selectedSplitOrderGroup.totalDiscount > 0) && (
+                                        <div className="flex items-center gap-1 text-[10px]">
                                           <input
                                             type="number"
                                             inputMode="decimal"
@@ -5175,20 +5156,11 @@ return Array.from(map.values());
                                             min={0}
                                             step={1}
                                             value={cellFin.value}
-                                            onChange={(e) =>
-                                              updateSplitCellValue(
-                                                localId,
-                                                splitIdx,
-                                                Number(e.target.value)
-                                              )
-                                            }
-                                            title="Chỉnh sửa Giá trị của dòng sản phẩm này"
-                                            className="min-h-10 w-20 rounded border border-emerald-200 bg-emerald-50/20 px-1 py-0.5 text-right text-xs font-semibold text-emerald-800 focus:border-emerald-500 focus:outline-none"
+                                            onChange={(e) => updateSplitCellValue(localId, splitIdx, Number(e.target.value))}
+                                            title="Giá trị dòng này"
+                                            className="h-6 w-20 rounded border border-emerald-300 bg-white px-1 text-right text-[10px] font-semibold text-emerald-700 focus:border-emerald-500 focus:outline-none"
                                           />
-                                        </label>
-                                        {selectedSplitOrderGroup.totalDiscount > 0 && (
-                                          <label className="flex items-center justify-between gap-1 text-rose-700">
-                                            <span>CK:</span>
+                                          {selectedSplitOrderGroup.totalDiscount > 0 && (
                                             <input
                                               type="number"
                                               inputMode="decimal"
@@ -5196,162 +5168,128 @@ return Array.from(map.values());
                                               min={0}
                                               step={1}
                                               value={cellFin.discount}
-                                              onChange={(e) =>
-                                                updateSplitCellDiscount(
-                                                  localId,
-                                                  splitIdx,
-                                                  Number(e.target.value)
-                                                )
-                                              }
-                                              className="min-h-10 w-20 rounded border border-rose-200 bg-rose-50/20 px-1 py-0.5 text-right text-xs font-medium text-rose-800 focus:border-rose-500 focus:outline-none"
+                                              onChange={(e) => updateSplitCellDiscount(localId, splitIdx, Number(e.target.value))}
+                                              title="Chiết khấu dòng này"
+                                              className="h-6 w-16 rounded border border-rose-300 bg-white px-1 text-right text-[10px] font-semibold text-rose-700 focus:border-rose-500 focus:outline-none"
                                             />
-                                          </label>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                </td>
-                                <td
-                                  className={`px-2 py-2 align-top border-r border-gray-200 ${
-                                    isStaffDebt ? "bg-amber-50/30" : "bg-amber-50/15"
-                                  }`}
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className={`border-r border-slate-300 px-2 py-1.5 align-top ${isStaffDebt ? "bg-amber-50/40" : "bg-amber-50/20"}`}>
+                                    <div className="flex flex-col items-end">
+                                      <SplitQuantityInput
+                                        quantity={cell.promoQuantity}
+                                        boxesPerCarton={boxesPerCarton}
+                                        label={`số lượng khuyến mại ${prodCode}, đơn tách ${splitIdx + 1}`}
+                                        onChange={(value) => updateSplitCell(localId, splitIdx, "promoQuantity", value)}
+                                      />
+                                    </div>
+                                  </td>
+                                </Fragment>
+                              );
+                            })}
+                            <td className="border-r border-slate-200 px-2 py-1.5 text-right align-top">
+                              <span
+                                className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-bold ${
+                                  Math.abs(remQty) <= 1e-4
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : remQty > 0
+                                      ? "bg-amber-100 text-amber-800"
+                                      : "bg-rose-100 text-rose-700"
+                                }`}
+                              >
+                                {Math.abs(remQty) <= 1e-4 ? "✓ 0" : remQty}
+                              </span>
+                              {splitCount >= 2 && (remQty > 1e-4 || remPromo > 1e-4) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const targetIdx = splitCount - 1;
+                                    const cur = allocs[targetIdx] ?? { quantity: 0, promoQuantity: 0 };
+                                    if (remQty > 1e-4) {
+                                      updateSplitCell(localId, targetIdx, "quantity", Number((cur.quantity + remQty).toFixed(4)));
+                                    }
+                                    if (remPromo > 1e-4) {
+                                      updateSplitCell(localId, targetIdx, "promoQuantity", Number((cur.promoQuantity + remPromo).toFixed(4)));
+                                    }
+                                  }}
+                                  className="mt-1 block w-full rounded border border-sky-300 bg-sky-50 px-1 py-0.5 text-[10px] font-semibold text-sky-700 hover:bg-sky-100"
+                                  title={`Đẩy nhanh phần còn lại vào Đơn tách ${splitCount}`}
                                 >
-                                  <div className="flex flex-col items-end">
-                                    <SplitQuantityInput quantity={cell.promoQuantity} boxesPerCarton={boxesPerCarton}
-                                      label={`số lượng khuyến mại ${prodCode}, đơn tách ${splitIdx + 1}`}
-                                      onChange={(value) => updateSplitCell(localId, splitIdx, "promoQuantity", value)} />
-                                  </div>
-                                </td>
-                              </Fragment>
-                            );
-                          })}
-                          <td className="px-2 py-2 text-right align-middle border-r border-gray-100">
-                            <span
-                              className={`inline-block rounded px-2 py-0.5 text-xs font-semibold ${
-                                Math.abs(remQty) <= 1e-4
-                                  ? "bg-emerald-50 text-emerald-700"
-                                  : remQty > 0
-                                    ? "bg-amber-50 text-amber-800"
-                                    : "bg-rose-50 text-rose-700"
-                              }`}
-                            >
-                              {remQty}
-                            </span>
-                            {Math.abs(remVal) > 1 && (
-                              <div className="mt-1 text-[10px] font-medium text-emerald-700">
-                                GT: {formatVND(remVal)}
-                              </div>
-                            )}
-                            {Math.abs(remDisc) > 1 && (
-                              <div className="mt-0.5 text-[10px] font-medium text-rose-700">
-                                CK: {formatVND(remDisc)}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-2 py-2 text-right align-middle bg-amber-50/20">
-                            <span
-                              className={`inline-block rounded px-2 py-0.5 text-xs font-semibold ${
-                                Math.abs(remPromo) <= 1e-4
-                                  ? "bg-emerald-50 text-emerald-700"
-                                  : remPromo > 0
-                                    ? "bg-amber-100 text-amber-800"
-                                    : "bg-rose-50 text-rose-700"
-                              }`}
-                            >
-                              {remPromo}
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                  <tfoot className="bg-gray-50 font-semibold text-gray-900 border-t border-gray-200">
-                    <tr>
-                      <td className="sticky left-0 z-10 w-28 min-w-28 max-w-28 border-r border-gray-200 bg-gray-50 px-3 py-2.5 text-right align-top sm:w-48 sm:min-w-48 sm:max-w-48">
-                        <div>Tổng cộng:</div>
-                        <div className="text-[11px] font-normal text-emerald-700">
-                          GT gốc: {formatVND(selectedSplitOrderGroup.totalValue)}
-                        </div>
-                        <div className="text-[11px] font-normal text-rose-700">
-                          CK gốc: {formatVND(selectedSplitOrderGroup.totalDiscount)}
-                        </div>
-                        <div className="mt-1 text-[11px] text-indigo-800">
-                          Tổng thành tiền: {formatVNDFull(selectedSplitOrderGroup.totalValue - selectedSplitOrderGroup.totalDiscount)}
-                        </div>
-                      </td>
-                      <td className="border-r border-gray-200 bg-gray-50" />
-                      <td className="px-2.5 py-2.5 text-right align-top border-r border-gray-200">
-                        <span title="Tổng theo ĐVT gốc">{selectedSplitOrderGroup.totalQty} <span className="text-[10px] font-normal text-gray-500">ĐVT gốc</span></span>
-                      </td>
-                      <td className="px-2.5 py-2.5 text-right align-top text-amber-700 border-r border-gray-200 bg-amber-50/30">
-                        <span title="Tổng theo ĐVT gốc">{selectedSplitOrderGroup.totalPromoQty} <span className="text-[10px] font-normal text-gray-500">ĐVT gốc</span></span>
-                      </td>
-                      {Array.from({ length: splitCount }, (_, splitIdx) => {
-                        const totals = splitFinancials.splitTotals[splitIdx] ?? {
-                          totalQty: 0,
-                          totalPromoQty: 0,
-                          totalValue: 0,
-                          totalDiscount: 0,
-                        };
-                        return (
-                          <Fragment key={`foot-${splitIdx}`}>
-                            <td className="px-2 py-2.5 text-right align-top bg-purple-50/30 border-r border-gray-100">
-                              <div className="text-gray-900">{totals.totalQty} <span className="text-[10px] font-normal text-gray-500">ĐVT gốc</span></div>
-                              <div className="text-[11px] text-emerald-700">
-                                GT: {formatVND(totals.totalValue)}
-                              </div>
-                              <div className="text-[11px] text-rose-700">
-                                CK: {formatVND(totals.totalDiscount)}
-                              </div>
-                              <div className="mt-1 text-[11px] text-indigo-800">
-                                Thành tiền: {formatVNDFull(totals.totalValue - totals.totalDiscount)}
-                              </div>
+                                  → Đ{splitCount}
+                                </button>
+                              )}
                             </td>
-                            <td className="px-2 py-2.5 text-right align-top text-amber-700 bg-amber-50/25 border-r border-gray-200">
-                              {totals.totalPromoQty} <span className="text-[10px] font-normal text-gray-500">ĐVT gốc</span>
+                            <td className="bg-amber-50/30 px-2 py-1.5 text-right align-top">
+                              <span
+                                className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-bold ${
+                                  Math.abs(remPromo) <= 1e-4
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : remPromo > 0
+                                      ? "bg-amber-100 text-amber-800"
+                                      : "bg-rose-100 text-rose-700"
+                                }`}
+                              >
+                                {Math.abs(remPromo) <= 1e-4 ? "✓ 0" : remPromo}
+                              </span>
                             </td>
-                          </Fragment>
+                          </tr>
                         );
                       })}
-                      <td className="px-2 py-2.5 text-right align-top border-r border-gray-100">
-                        <div>
-                          {Number(
-                            (
-                              selectedSplitOrderGroup.totalQty -
-                              splitFinancials.splitTotals.reduce((s, t) => s + t.totalQty, 0)
-                            ).toFixed(4)
-                          )}
-                        </div>
-                        <div className="text-[11px] text-emerald-700">
-                          ∑GT: {formatVND(splitFinancials.splitTotals.reduce((s, t) => s + t.totalValue, 0))}
-                        </div>
-                        <div className="text-[11px] text-rose-700">
-                          ∑CK: {formatVND(splitFinancials.splitTotals.reduce((s, t) => s + t.totalDiscount, 0))}
-                        </div>
-                        <div className="mt-1 text-[11px] text-indigo-800">
-                          Còn: {formatVNDFull(
-                            selectedSplitOrderGroup.totalValue - selectedSplitOrderGroup.totalDiscount
-                            - splitFinancials.splitTotals.reduce((sum, totals) => sum + totals.totalValue - totals.totalDiscount, 0)
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-2 py-2.5 text-right align-top text-amber-700 bg-amber-50/30">
-                        {Number(
-                          (
-                            selectedSplitOrderGroup.totalPromoQty -
-                            splitFinancials.splitTotals.reduce((s, t) => s + t.totalPromoQty, 0)
-                          ).toFixed(4)
-                        )}
-                      </td>
-                    </tr>
-                  </tfoot>
-                </table>
+                    </tbody>
+                    <tfoot className="sticky bottom-0 z-20 border-t-2 border-slate-300 bg-slate-100 font-semibold text-slate-900">
+                      <tr>
+                        <td className="sticky left-0 z-30 border-r border-slate-300 bg-slate-100 px-2.5 py-1.5 text-right text-[11px]">
+                          <div>Tổng cộng</div>
+                          <div className="text-[10px] font-normal text-indigo-800">
+                            Thực thu: {formatVNDFull(selectedSplitOrderGroup.totalValue - selectedSplitOrderGroup.totalDiscount)}
+                          </div>
+                        </td>
+                        <td className="border-r border-slate-300" />
+                        <td className="border-r border-slate-200 px-2 py-1.5 text-right text-[11px]">
+                          {selectedSplitOrderGroup.totalQty}
+                        </td>
+                        <td className="border-r border-slate-300 bg-amber-50/40 px-2 py-1.5 text-right text-[11px] text-amber-800">
+                          {selectedSplitOrderGroup.totalPromoQty}
+                        </td>
+                        {Array.from({ length: splitCount }, (_, splitIdx) => {
+                          const totals = splitFinancials.splitTotals[splitIdx] ?? {
+                            totalQty: 0,
+                            totalPromoQty: 0,
+                            totalValue: 0,
+                            totalDiscount: 0,
+                          };
+                          return (
+                            <Fragment key={`foot-${splitIdx}`}>
+                              <td className="border-r border-slate-200 px-2 py-1.5 text-right text-[11px]">
+                                <div>{totals.totalQty} SP</div>
+                                <div className="text-[10px] text-indigo-800">
+                                  {formatVNDFull(totals.totalValue - totals.totalDiscount)}
+                                </div>
+                              </td>
+                              <td className="border-r border-slate-300 bg-amber-50/30 px-2 py-1.5 text-right text-[11px] text-amber-800">
+                                {totals.totalPromoQty}
+                              </td>
+                            </Fragment>
+                          );
+                        })}
+                        <td className="border-r border-slate-200 px-2 py-1.5 text-right text-[11px]">
+                          {remTotalQty}
+                        </td>
+                        <td className="bg-amber-50/40 px-2 py-1.5 text-right text-[11px] text-amber-800">
+                          {Number((selectedSplitOrderGroup.totalPromoQty - splitFinancials.splitTotals.reduce((s, t) => s + t.totalPromoQty, 0)).toFixed(4))}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
               </div>
-
-            </div>
-          ) : (
-            <div className="rounded-xl border border-dashed border-gray-200 bg-gray-50 p-8 text-center text-sm text-gray-500">
-              Chọn đơn gốc để bắt đầu.
+            );
+          })() : (
+            <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-8 text-center text-xs text-slate-500">
+              Chọn đơn gốc để bắt đầu phân bổ tách đơn.
             </div>
           )}
         </div>

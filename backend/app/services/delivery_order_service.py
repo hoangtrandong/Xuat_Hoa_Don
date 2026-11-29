@@ -1386,7 +1386,7 @@ def update_delivery_order_status(
     do_obj.updated_at = now
 
     # Đồng bộ delivery_status sang các DeliveryRequestOrder con (nếu đã gắn phiếu xuất kho)
-    if new_status in ("DELIVERED", "PARTIAL_DELIVERED"):
+    if new_status in ("DELIVERED", "PARTIAL_DELIVERED", "FAILED"):
         dro_ids = [s.delivery_request_order_id for s in do_obj.sources if s.delivery_request_order_id]
         if dro_ids:
             for dro in db.scalars(select(DeliveryRequestOrder).where(DeliveryRequestOrder.id.in_(dro_ids))).all():

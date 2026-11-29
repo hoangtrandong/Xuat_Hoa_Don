@@ -2394,9 +2394,9 @@ def list_local_vinamilk_orders(
                 .order_by(DeliveryRequest.created_at.desc(), DeliveryRequest.id.desc())
             ).all()
             delivery_status_labels = {
-                "DRAFT": "Chờ Admin duyệt",
-                "SUBMITTED": "Đã duyệt - chờ kho nhận",
-                "RECEIVED": "Đã nhận - đang xuất kho",
+                "DRAFT": "Chờ duyệt",
+                "SUBMITTED": "Chờ xuất kho",
+                "RECEIVED": "Chờ xuất kho",
                 "COMPLETED": "Đã xuất kho",
                 "CANCELLED": "Đã hủy yêu cầu",
             }
@@ -2409,6 +2409,8 @@ def list_local_vinamilk_orders(
                         order_delivery_status[key] = "Giao 1 phần"
                     elif req_status == "COMPLETED" and order_deliv_status == "DELIVERED":
                         order_delivery_status[key] = "Đã giao"
+                    elif req_status == "COMPLETED" and order_deliv_status == "FAILED":
+                        order_delivery_status[key] = "Giao thất bại"
                     elif req_status == "COMPLETED" and order_deliv_status == "RETURNED_ALL":
                         order_delivery_status[key] = "Đã trả toàn bộ"
                     else:

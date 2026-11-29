@@ -163,3 +163,45 @@ def test_cannot_start_delivery_before_warehouse_completes_dr():
         assert delivered.status == "DELIVERED"
     finally:
         db.close()
+
+
+def test_one_step_complete_from_submitted_updates_linked_do():
+    from app.crud import delivery_request as dr_crud
+
+    db = _make_session()
+    try:
+        wh = Warehouse(code="KHO-002", name="Kho phụ", location="Nghệ An", manager="Thủ kho")
+        db.add(wh)
+        db.flush()
+
+        dr = DeliveryRequest(
+            code="DR-ONESTEP-001",
+            warehouse_id=wh.id,
+            status="SUBMITTED",
+        )
+        db.add(dr)
+        db.flush()
+
+        do = DeliveryOrder(
+            code="DO-ONESTEP-001",
+            customer_code="1301717",
+            customer_name="Liệu Hoàn",
+            delivery_request_id=dr.id,
+            status="ASSIGNED",
+            total_qty=30,
+            total_amount=90000,
+            order_count=1,
+        )
+        db.add(do)
+        db.commit()
+
+        # Xuất kho 1 bước trực tiếp từ SUBMITTED -> COMPLETED (không cần qua RECEIVED)
+        completed_dr = dr_crud.transition(db, dr.id, "complete", performed_by="Thủ kho")
+        assert completed_dr.status == "COMPLETED"
+        assert completed_dr.received_at is not None
+        assert completed_dr.completed_at is not None
+
+        db.refresh(do)
+        assert do.status == "IN_TRANSIT"
+    finally:
+        db.close()

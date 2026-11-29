@@ -1145,7 +1145,6 @@ def test_supplier_connection(
                     req_cfg = payload.request_config if isinstance(payload.request_config, dict) else {}
                     configured_shop = str(req_cfg.get("lstShopId") or req_cfg.get("shop_id") or "").strip()
                     today_dt = date.today()
-                    from_dt_str = (today_dt - timedelta(days=14)).strftime("%d/%m/%Y")
                     to_dt_str = today_dt.strftime("%d/%m/%Y")
                     af_headers = {
                         "Accept": "application/json, text/javascript, */*; q=0.01",
@@ -1158,24 +1157,35 @@ def test_supplier_connection(
                     }
                     with httpx.Client(timeout=20.0, follow_redirects=False) as af_client:
                         shop_id = _resolve_asiafoods_shop_id(af_client, af_origin, af_headers, configured_shop, af_user)
-                        r_af = af_client.post(
-                            af_search_url,
-                            headers=af_headers,
-                            data={
-                                "orderNumber": "", "refOrderNumber": "",
-                                "fromDate": from_dt_str, "toDate": to_dt_str,
-                                "deliveryDate": "", "customerCode": "", "customerName": "",
-                                "orderSource": "0", "saleStaff": "", "deliveryStaff": "",
-                                "priorityCode": "-1", "lstShopId": shop_id,
-                                "orderType": "IN", "lstSaleOrderType": "-1",
-                                "page": "1", "rows": "5",
-                            },
-                        )
-                        if r_af.status_code == 200 and "json" in (r_af.headers.get("content-type") or "").lower():
+                        r_af = None
+                        af_rows: list[Any] = []
+                        total_found = 0
+                        used_days_label = "hôm nay"
+                        for lookback_days, lbl in ((0, "hôm nay"), (2, "3 ngày gần nhất")):
+                            from_dt_str = (today_dt - timedelta(days=lookback_days)).strftime("%d/%m/%Y")
+                            r_af = af_client.post(
+                                af_search_url,
+                                headers=af_headers,
+                                data={
+                                    "orderNumber": "", "refOrderNumber": "",
+                                    "fromDate": from_dt_str, "toDate": to_dt_str,
+                                    "deliveryDate": "", "customerCode": "", "customerName": "",
+                                    "orderSource": "0", "saleStaff": "", "deliveryStaff": "",
+                                    "priorityCode": "-1", "lstShopId": shop_id,
+                                    "orderType": "IN", "lstSaleOrderType": "-1",
+                                    "page": "1", "rows": "5",
+                                },
+                            )
+                            if r_af.status_code != 200 or "json" not in (r_af.headers.get("content-type") or "").lower():
+                                break
                             af_data = r_af.json()
                             af_rows = af_data.get("rows") or []
                             total_found = int(af_data.get("total") or len(af_rows))
+                            used_days_label = lbl
                             is_live = True
+                            if af_rows:
+                                break
+                        if is_live:
                             if af_rows:
                                 first_ord = af_rows[0]
                                 sample_row = first_ord
@@ -1195,8 +1205,8 @@ def test_supplier_connection(
                                     if lots:
                                         sample_row = {**first_ord, **lots[0]}
                                         sample_rows = [{**first_ord, **ln} for ln in lots[:5]]
-                            message = f"Kết nối Gấu Đỏ (AsiaFoods) thành công! Tìm thấy {total_found} đơn hàng (Shop {shop_id}, 14 ngày gần nhất)."
-                        else:
+                            message = f"Kết nối Gấu Đỏ (AsiaFoods) thành công! Tìm thấy {total_found} đơn hàng (Shop {shop_id}, {used_days_label})."
+                        elif r_af is not None:
                             location = r_af.headers.get("location") or ""
                             if r_af.status_code in (301, 302, 303, 307) and "/login" in location.lower():
                                 message = "Phiên đăng nhập Gấu Đỏ không hợp lệ hoặc đã hết hạn (bị chuyển hướng về trang /login)."

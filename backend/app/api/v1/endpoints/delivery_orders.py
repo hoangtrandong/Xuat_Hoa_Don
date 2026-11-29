@@ -1,0 +1,169 @@
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from app.core.auth import get_current_user
+from app.core.database import get_db
+from app.models.user import User
+from app.schemas.delivery_order import (
+    CreateDOFromOrdersRequest,
+    DeliveryOrderOut,
+    DispatchDOsResultOut,
+    DispatchDOsToRequestPayload,
+    MergeDeliveryOrdersRequest,
+    MergeSuggestionGroupOut,
+    PendingOrderForDOOut,
+    SplitDeliveryOrderRequest,
+    UpdateDOStatusRequest,
+)
+from app.services import delivery_order_service as service
+
+router = APIRouter(prefix="/delivery-orders", tags=["delivery-orders"])
+
+
+@router.get("", response_model=List[DeliveryOrderOut])
+def get_delivery_orders(
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    employee_id: Optional[int] = None,
+    is_master: Optional[bool] = None,
+    limit: int = 150,
+    db: Session = Depends(get_db),
+):
+    return service.list_delivery_orders(
+        db,
+        status=status,
+        search=search,
+        employee_id=employee_id,
+        is_master=is_master,
+        limit=limit,
+    )
+
+
+@router.get("/pending-orders", response_model=List[PendingOrderForDOOut])
+def get_pending_orders_for_do(
+    search: Optional[str] = None,
+    limit: int = 80,
+    db: Session = Depends(get_db),
+):
+    return service.list_pending_orders_for_do(db, search=search, limit=limit)
+
+
+@router.get("/merge-suggestions", response_model=List[MergeSuggestionGroupOut])
+def get_merge_suggestions(db: Session = Depends(get_db)):
+    return service.list_merge_suggestions(db)
+
+
+@router.post("/from-orders", response_model=List[DeliveryOrderOut])
+def create_dos_from_orders(
+    payload: CreateDOFromOrdersRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return service.create_dos_from_orders(
+            db,
+            order_numbers=payload.order_numbers,
+            auto_merge_by_store=payload.auto_merge_by_store,
+            planned_date=payload.planned_date,
+            note=payload.note,
+            created_by=current_user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/merge", response_model=DeliveryOrderOut)
+def merge_delivery_orders(
+    payload: MergeDeliveryOrdersRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return service.merge_delivery_orders(
+            db,
+            delivery_order_ids=payload.delivery_order_ids,
+            employee_id=payload.employee_id,
+            note=payload.note,
+            performed_by=current_user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/{do_id}/unmerge", response_model=List[DeliveryOrderOut])
+def unmerge_delivery_order(
+    do_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return service.unmerge_delivery_order(
+            db,
+            do_id=do_id,
+            performed_by=current_user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/{do_id}/split", response_model=List[DeliveryOrderOut])
+def split_delivery_order(
+    do_id: int,
+    payload: SplitDeliveryOrderRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return service.split_delivery_order(
+            db,
+            do_id=do_id,
+            split_items=payload.items,
+            note=payload.note,
+            performed_by=current_user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/dispatch-to-request", response_model=DispatchDOsResultOut)
+def dispatch_dos_to_request(
+    payload: DispatchDOsToRequestPayload,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return service.dispatch_dos_to_delivery_request(
+            db,
+            delivery_order_ids=payload.delivery_order_ids,
+            warehouse_id=payload.warehouse_id,
+            employee_id=payload.employee_id,
+            vehicle_id=payload.vehicle_id,
+            driver_id=payload.driver_id,
+            route_code=payload.route_code,
+            note=payload.note,
+            created_by=current_user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.patch("/{do_id}/status", response_model=DeliveryOrderOut)
+def update_delivery_order_status(
+    do_id: int,
+    payload: UpdateDOStatusRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return service.update_delivery_order_status(
+            db,
+            do_id=do_id,
+            status=payload.status,
+            fail_reason=payload.fail_reason,
+            pod_image_url=payload.pod_image_url,
+            note=payload.note,
+            performed_by=current_user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

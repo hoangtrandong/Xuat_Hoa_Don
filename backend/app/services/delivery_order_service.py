@@ -1,0 +1,954 @@
+"""Service quản lý Lệnh Giao Hàng (DO), Gộp DO Tổng theo Cửa hàng, Tách DO & Xếp DO lên Chuyến xe."""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+from uuid import uuid4
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session, selectinload
+
+from app.crud import delivery_request as dr_crud
+from app.crud.npp import NppDirectory, canonical_product_id
+from app.models.customer import Customer, Store
+from app.models.employee import Employee
+from app.models.inventory import (
+    DeliveryOrder,
+    DeliveryOrderItem,
+    DeliveryOrderSource,
+    DeliveryRequest,
+    DeliveryRequestOrder,
+)
+from app.models.product import Product
+from app.models.vinamilk import VinamilkOrderSnapshot
+from app.schemas.delivery_request import (
+    DeliveryRequestCreate,
+    DeliveryRequestEmployeeSummaryCreate,
+    DeliveryRequestItemCreate,
+    DeliveryRequestOrderCreate,
+    DeliveryRequestOrderItemCreate,
+)
+
+VALID_DO_STATUSES = {
+    "DRAFT",
+    "ASSIGNED",
+    "IN_TRANSIT",
+    "DELIVERED",
+    "PARTIAL_DELIVERED",
+    "FAILED",
+    "CANCELLED",
+}
+
+
+def _do_code(prefix: str = "DO") -> str:
+    return f"{prefix}-{datetime.utcnow():%y%m%d%H%M%S}-{uuid4().hex[:4].upper()}"
+
+
+def _to_decimal(value: Any) -> Decimal:
+    if value is None or value == "":
+        return Decimal("0")
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, (int, float)):
+        return Decimal(str(value))
+    try:
+        return Decimal(str(value).replace(",", "").strip())
+    except Exception:
+        return Decimal("0")
+
+
+def _snapshot_qty_amount(snap: VinamilkOrderSnapshot) -> tuple[int, Decimal]:
+    payload = snap.raw_payload if isinstance(snap.raw_payload, dict) else {}
+    qty = _to_decimal(
+        next((payload[k] for k in ("Số lượng", "quantity", "qty") if payload.get(k) not in (None, "")), 0)
+    )
+    promo = _to_decimal(
+        next((payload[k] for k in ("Số lượng KM", "promotionQuantity", "freeQuantity") if payload.get(k) not in (None, "")), 0)
+    )
+    amt = _to_decimal(
+        next((payload[k] for k in ("Giá trị", "totalValue", "amount") if payload.get(k) not in (None, "")), 0)
+    )
+    total = qty + promo
+    return max(0, int(round(float(total)))), amt
+
+
+def _eager_do_query():
+    return select(DeliveryOrder).options(
+        selectinload(DeliveryOrder.store),
+        selectinload(DeliveryOrder.employee),
+        selectinload(DeliveryOrder.delivery_request),
+        selectinload(DeliveryOrder.sources),
+        selectinload(DeliveryOrder.items),
+    )
+
+
+def _get_do(db: Session, do_id: int) -> DeliveryOrder | None:
+    return db.scalar(_eager_do_query().where(DeliveryOrder.id == do_id))
+
+
+def _build_customer_store_map(db: Session) -> dict[str, tuple[Customer, Store | None]]:
+    customers = db.scalars(select(Customer).options(selectinload(Customer.store))).all()
+    mapping: dict[str, tuple[Customer, Store | None]] = {}
+    for c in customers:
+        if c.code:
+            mapping[c.code.strip().upper()] = (c, c.store)
+    return mapping
+
+
+def _build_product_lookup(db: Session) -> dict[str, Product]:
+    lookup: dict[str, Product] = {}
+    for p in db.scalars(select(Product)).all():
+        if p.sku:
+            lookup[p.sku.strip().upper()] = p
+        if p._npp_code:
+            lookup.setdefault(p._npp_code.strip().upper(), p)
+    return lookup
+
+
+def _store_group_key(store_id: int | None, customer_code: str | None) -> str:
+    if store_id is not None:
+        return f"STORE:{store_id}"
+    return f"CUST:{(customer_code or '').strip().upper()}"
+
+
+def list_delivery_orders(
+    db: Session,
+    status: str | None = None,
+    search: str | None = None,
+    employee_id: int | None = None,
+    is_master: bool | None = None,
+    limit: int = 150,
+) -> list[DeliveryOrder]:
+    stmt = _eager_do_query().order_by(DeliveryOrder.created_at.desc(), DeliveryOrder.id.desc())
+    if status:
+        stmt = stmt.where(DeliveryOrder.status == status.strip().upper())
+    if employee_id:
+        stmt = stmt.where(DeliveryOrder.employee_id == employee_id)
+    if is_master is not None:
+        stmt = stmt.where(DeliveryOrder.is_master.is_(is_master))
+    rows = db.scalars(stmt.limit(limit if not search else max(limit * 3, 300))).all()
+    if search and search.strip():
+        q = search.strip().lower()
+        rows = [
+            r for r in rows
+            if q in (r.code or "").lower()
+            or q in (r.customer_code or "").lower()
+            or q in (r.customer_name or "").lower()
+            or q in (r.store_name or "").lower()
+            or q in (r.employee_code or "").lower()
+            or q in (r.employee_name or "").lower()
+            or q in (r.delivery_request_code or "").lower()
+            or any(q in (s.order_number or "").lower() for s in r.sources)
+        ][:limit]
+    return rows
+
+
+def list_pending_orders_for_do(
+    db: Session,
+    search: str | None = None,
+    limit: int = 80,
+) -> list[dict[str, Any]]:
+    """Tìm các đơn hàng DMS chưa được tạo Lệnh Giao Hàng (DO) hiệu lực."""
+    active_do_orders = {
+        (num or "").strip().upper()
+        for num in db.scalars(
+            select(DeliveryOrderSource.order_number)
+            .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderSource.delivery_order_id)
+            .where(DeliveryOrder.status != "CANCELLED")
+        ).all()
+        if num
+    }
+
+    # Map đơn hàng đã nằm trong DeliveryRequest (nếu có)
+    exported_map: dict[str, tuple[str, str | None]] = {}
+    dr_rows = db.execute(
+        select(
+            DeliveryRequestOrder.order_number,
+            DeliveryRequest.code,
+            DeliveryRequestOrder.employee_code,
+        )
+        .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestOrder.delivery_request_id)
+        .where(DeliveryRequest.status != "CANCELLED")
+    ).all()
+    for o_num, dr_code, emp_code in dr_rows:
+        if o_num:
+            exported_map[o_num.strip().upper()] = (dr_code, emp_code)
+
+    stmt = (
+        select(VinamilkOrderSnapshot)
+        .where(
+            VinamilkOrderSnapshot.order_number.is_not(None),
+            or_(VinamilkOrderSnapshot.returned.is_(None), VinamilkOrderSnapshot.returned.is_(False)),
+        )
+        .order_by(VinamilkOrderSnapshot.order_created_date.desc(), VinamilkOrderSnapshot.id.desc())
+    )
+    if search and search.strip():
+        q = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                VinamilkOrderSnapshot.order_number.ilike(q),
+                VinamilkOrderSnapshot.customer_code.ilike(q),
+                VinamilkOrderSnapshot.customer_name.ilike(q),
+            )
+        )
+
+    snapshots = db.scalars(stmt.limit(2000)).all()
+    cust_store_map = _build_customer_store_map(db)
+
+    grouped: dict[str, dict[str, Any]] = {}
+    for snap in snapshots:
+        ord_num = (snap.order_number or "").strip()
+        if not ord_num or ord_num.upper() in active_do_orders:
+            continue
+        qty, amt = _snapshot_qty_amount(snap)
+        if qty <= 0 and amt <= 0:
+            continue
+        entry = grouped.get(ord_num)
+        if entry is None:
+            cc = (snap.customer_code or "").strip().upper()
+            cust_obj, store_obj = cust_store_map.get(cc, (None, None))
+            payload = snap.raw_payload if isinstance(snap.raw_payload, dict) else {}
+            addr = str(payload.get("Địa chỉ") or payload.get("address") or payload.get("customerAddress") or "").strip()
+            exp_info = exported_map.get(ord_num.upper())
+            entry = {
+                "order_number": ord_num,
+                "order_date": snap.order_created_date,
+                "store_id": store_obj.id if store_obj else None,
+                "store_code": store_obj.code if store_obj else None,
+                "store_name": store_obj.name if store_obj else None,
+                "customer_code": snap.customer_code,
+                "customer_name": snap.customer_name or (cust_obj.name if cust_obj else None),
+                "customer_address": addr or (store_obj.address if store_obj else None),
+                "total_qty": 0,
+                "total_amount": 0.0,
+                "line_count": 0,
+                "already_exported": exp_info is not None,
+                "delivery_request_code": exp_info[0] if exp_info else None,
+                "employee_code": exp_info[1] if exp_info else None,
+            }
+            grouped[ord_num] = entry
+        entry["total_qty"] += qty
+        entry["total_amount"] = round(entry["total_amount"] + float(amt), 2)
+        entry["line_count"] += 1
+
+    results = list(grouped.values())
+    results.sort(
+        key=lambda x: (
+            0 if not x["already_exported"] else 1,
+            -(x["order_date"].toordinal() if x.get("order_date") else 0),
+            x["order_number"],
+        )
+    )
+    return results[:limit]
+
+
+def create_dos_from_orders(
+    db: Session,
+    order_numbers: list[str],
+    auto_merge_by_store: bool = True,
+    planned_date: date | None = None,
+    note: str | None = None,
+    created_by: str | None = None,
+) -> list[DeliveryOrder]:
+    """Tạo Lệnh Giao Hàng (DO) từ danh sách số đơn DMS (tùy chọn tự gộp thành DO Tổng theo Cửa hàng)."""
+    clean_nums = list(dict.fromkeys(n.strip() for n in order_numbers if n and n.strip()))
+    if not clean_nums:
+        raise ValueError("Vui lòng chọn ít nhất 1 đơn hàng để tạo Lệnh Giao Hàng.")
+
+    # Kiểm tra trùng DO đang hoạt động
+    existing_active = db.scalars(
+        select(DeliveryOrderSource.order_number)
+        .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderSource.delivery_order_id)
+        .where(
+            func.upper(DeliveryOrderSource.order_number).in_([n.upper() for n in clean_nums]),
+            DeliveryOrder.status != "CANCELLED",
+        )
+    ).all()
+    if existing_active:
+        raise ValueError(f"Các đơn hàng sau đã có Lệnh Giao Hàng hiệu lực: {', '.join(sorted(set(existing_active)))}.")
+
+    snapshots = db.scalars(
+        select(VinamilkOrderSnapshot).where(
+            func.upper(VinamilkOrderSnapshot.order_number).in_([n.upper() for n in clean_nums])
+        )
+    ).all()
+    snaps_by_order: dict[str, list[VinamilkOrderSnapshot]] = defaultdict(list)
+    for snap in snapshots:
+        if snap.order_number:
+            snaps_by_order[snap.order_number.strip().upper()].append(snap)
+
+    missing = [n for n in clean_nums if n.upper() not in snaps_by_order]
+    if missing:
+        raise ValueError(f"Không tìm thấy dữ liệu đơn hàng: {', '.join(missing)}.")
+
+    cust_store_map = _build_customer_store_map(db)
+    product_lookup = _build_product_lookup(db)
+    directory = NppDirectory(db)
+
+    # Kiểm tra đơn đã xuất kho chưa (để gắn sẵn delivery_request_id nếu có)
+    dro_by_order: dict[str, DeliveryRequestOrder] = {}
+    for dro in db.scalars(
+        select(DeliveryRequestOrder)
+        .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestOrder.delivery_request_id)
+        .options(selectinload(DeliveryRequestOrder.request))
+        .where(
+            func.upper(DeliveryRequestOrder.order_number).in_([n.upper() for n in clean_nums]),
+            DeliveryRequest.status != "CANCELLED",
+        )
+    ).all():
+        dro_by_order[dro.order_number.strip().upper()] = dro
+
+    prepared_orders: list[dict[str, Any]] = []
+    for raw_num in clean_nums:
+        snaps = snaps_by_order[raw_num.upper()]
+        first = snaps[0]
+        canonical_num = first.order_number or raw_num
+        cc = (first.customer_code or "").strip().upper()
+        cust_obj, store_obj = cust_store_map.get(cc, (None, None))
+        payload0 = first.raw_payload if isinstance(first.raw_payload, dict) else {}
+        addr = str(payload0.get("Địa chỉ") or payload0.get("address") or payload0.get("customerAddress") or "").strip()
+
+        order_items: list[dict[str, Any]] = []
+        total_qty = 0
+        total_amt = 0.0
+        for snap in snaps:
+            qty, amt = _snapshot_qty_amount(snap)
+            if qty <= 0:
+                continue
+            code = (snap.product_code or "").strip().upper()
+            prod = product_lookup.get(code)
+            if not prod:
+                raise ValueError(f"Đơn {canonical_num}: mã SP {snap.product_code} chưa tồn tại trong danh mục sản phẩm.")
+            try:
+                canon_id = canonical_product_id(db, prod.id)
+            except ValueError:
+                canon_id = prod.id
+            canon_prod = db.get(Product, canon_id) or prod
+            sku, prod_name = directory.label(canon_id, canon_prod.sku, canon_prod.name)
+            bpc = max(1, int(canon_prod.boxes_per_carton or 1))
+            amt_f = round(float(amt), 2)
+            unit_price = round(amt_f / qty, 2) if qty > 0 else 0.0
+            order_items.append({
+                "source_order_number": canonical_num,
+                "product_id": canon_id,
+                "sku": sku,
+                "product_name": prod_name,
+                "boxes_per_carton": bpc,
+                "quantity": qty,
+                "unit_price": unit_price,
+                "amount": amt_f,
+            })
+            total_qty += qty
+            total_amt = round(total_amt + amt_f, 2)
+
+        if not order_items:
+            raise ValueError(f"Đơn {canonical_num} không có dòng hàng hóa hợp lệ (số lượng > 0).")
+
+        dro = dro_by_order.get(canonical_num.upper())
+        prepared_orders.append({
+            "order_number": canonical_num,
+            "order_date": first.order_created_date,
+            "store_id": store_obj.id if store_obj else (dro.store_id if dro else None),
+            "customer_code": first.customer_code,
+            "customer_name": first.customer_name or (cust_obj.name if cust_obj else None),
+            "customer_address": addr or (store_obj.address if store_obj else None),
+            "dro": dro,
+            "items": order_items,
+            "total_qty": total_qty,
+            "total_amount": total_amt,
+        })
+
+    # Gom nhóm theo Cửa hàng nếu auto_merge_by_store=True
+    buckets: list[list[dict[str, Any]]] = []
+    if auto_merge_by_store:
+        by_store: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for po in prepared_orders:
+            key = _store_group_key(po["store_id"], po["customer_code"])
+            # Không tự gộp chung đơn chưa xuất kho với đơn đã ở phiếu xuất khác nhau
+            dr_key = po["dro"].delivery_request_id if po["dro"] else "NONE"
+            by_store[f"{key}|DR:{dr_key}"].append(po)
+        buckets = list(by_store.values())
+    else:
+        buckets = [[po] for po in prepared_orders]
+
+    created_ids: list[int] = []
+    now = datetime.utcnow()
+    for group in buckets:
+        is_master = len(group) >= 2
+        lead = group[0]
+        lead_dro = lead["dro"]
+        initial_status = "DRAFT"
+        dr_id = None
+        emp_id = None
+        emp_code = None
+        emp_name = None
+        if lead_dro and lead_dro.request:
+            dr_id = lead_dro.delivery_request_id
+            emp_id = lead_dro.employee_id
+            emp_code = lead_dro.employee_code
+            emp_name = lead_dro.employee_name
+            if lead_dro.request.status == "COMPLETED":
+                initial_status = "IN_TRANSIT"
+            else:
+                initial_status = "ASSIGNED"
+
+        do_obj = DeliveryOrder(
+            code=_do_code("DO-M" if is_master else "DO"),
+            is_master=is_master,
+            store_id=lead["store_id"],
+            customer_code=lead["customer_code"],
+            customer_name=lead["customer_name"],
+            customer_address=lead["customer_address"],
+            employee_id=emp_id,
+            employee_code=emp_code,
+            employee_name=emp_name,
+            delivery_request_id=dr_id,
+            status=initial_status,
+            total_amount=round(sum(p["total_amount"] for p in group), 2),
+            total_qty=sum(p["total_qty"] for p in group),
+            order_count=len(group),
+            planned_date=planned_date or date.today(),
+            note=note,
+            created_by=created_by,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(do_obj)
+        db.flush()
+
+        for po in group:
+            db.add(DeliveryOrderSource(
+                delivery_order_id=do_obj.id,
+                order_number=po["order_number"],
+                delivery_request_order_id=po["dro"].id if po["dro"] else None,
+                order_date=po["order_date"],
+                customer_code=po["customer_code"],
+                customer_name=po["customer_name"],
+                amount=po["total_amount"],
+                total_qty=po["total_qty"],
+            ))
+            for it in po["items"]:
+                db.add(DeliveryOrderItem(
+                    delivery_order_id=do_obj.id,
+                    **it,
+                ))
+        created_ids.append(do_obj.id)
+
+    db.commit()
+    return [_get_do(db, did) for did in created_ids]
+
+
+def list_merge_suggestions(db: Session) -> list[dict[str, Any]]:
+    """Tự động phát hiện các Cửa hàng đang có >= 2 Lệnh Giao Hàng lẻ có thể gộp thành 1 DO Tổng."""
+    dos = db.scalars(
+        _eager_do_query()
+        .where(DeliveryOrder.status.in_(("DRAFT", "ASSIGNED", "IN_TRANSIT")))
+        .order_by(DeliveryOrder.id.asc())
+    ).all()
+
+    groups: dict[str, list[DeliveryOrder]] = defaultdict(list)
+    for d in dos:
+        key = _store_group_key(d.store_id, d.customer_code)
+        if not key or key == "CUST:":
+            continue
+        dr_part = d.delivery_request_id or "NONE"
+        groups[f"{key}|DR:{dr_part}"].append(d)
+
+    suggestions: list[dict[str, Any]] = []
+    for gkey, items in groups.items():
+        if len(items) < 2:
+            continue
+        first = items[0]
+        suggestions.append({
+            "group_key": gkey,
+            "store_id": first.store_id,
+            "store_name": first.store_name,
+            "customer_code": first.customer_code,
+            "customer_name": first.customer_name,
+            "delivery_order_ids": [d.id for d in items],
+            "delivery_order_codes": [d.code for d in items],
+            "order_count": sum(int(d.order_count or 1) for d in items),
+            "total_qty": sum(int(d.total_qty or 0) for d in items),
+            "total_amount": round(sum(float(d.total_amount or 0) for d in items), 2),
+        })
+    suggestions.sort(key=lambda x: (-x["order_count"], -x["total_amount"]))
+    return suggestions
+
+
+def merge_delivery_orders(
+    db: Session,
+    delivery_order_ids: list[int],
+    employee_id: int | None = None,
+    note: str | None = None,
+    performed_by: str | None = None,
+) -> DeliveryOrder:
+    """Gộp nhiều DO của cùng 1 Cửa hàng / Khách hàng thành 1 DO Tổng (Master DO)."""
+    unique_ids = list(dict.fromkeys(delivery_order_ids))
+    if len(unique_ids) < 2:
+        raise ValueError("Cần chọn ít nhất 2 Lệnh Giao Hàng để gộp thành DO Tổng.")
+
+    dos = db.scalars(
+        _eager_do_query()
+        .where(DeliveryOrder.id.in_(unique_ids))
+        .with_for_update()
+    ).all()
+    if len(dos) != len(unique_ids):
+        raise ValueError("Không tìm thấy đầy đủ các Lệnh Giao Hàng đã chọn.")
+
+    allowed_statuses = {"DRAFT", "ASSIGNED", "IN_TRANSIT"}
+    for d in dos:
+        if d.status not in allowed_statuses:
+            raise ValueError(f"Lệnh {d.code} đang ở trạng thái {d.status}, không thể gộp.")
+
+    # Kiểm tra cùng Cửa hàng / Khách hàng
+    store_keys = {_store_group_key(d.store_id, d.customer_code) for d in dos}
+    if len(store_keys) > 1:
+        raise ValueError("Chỉ được gộp các Lệnh Giao Hàng thuộc CÙNG 1 Cửa hàng / Khách hàng.")
+
+    # Kiểm tra cùng Phiếu xuất kho (nếu đã xếp xe)
+    dr_ids = {d.delivery_request_id for d in dos if d.delivery_request_id is not None}
+    if len(dr_ids) > 1:
+        raise ValueError("Không thể gộp các DO đang nằm ở 2 Phiếu xuất kho khác nhau.")
+
+    lead = dos[0]
+    target_emp_id = employee_id or lead.employee_id
+    target_emp_code = lead.employee_code
+    target_emp_name = lead.employee_name
+    if target_emp_id:
+        emp = db.get(Employee, target_emp_id)
+        if emp:
+            target_emp_code = emp.code
+            target_emp_name = emp.name
+
+    merged_status = "IN_TRANSIT" if any(d.status == "IN_TRANSIT" for d in dos) else (
+        "ASSIGNED" if any(d.status == "ASSIGNED" for d in dos) else "DRAFT"
+    )
+    now = datetime.utcnow()
+    master = DeliveryOrder(
+        code=_do_code("DO-M"),
+        is_master=True,
+        store_id=lead.store_id,
+        customer_code=lead.customer_code,
+        customer_name=lead.customer_name,
+        customer_address=lead.customer_address,
+        employee_id=target_emp_id,
+        employee_code=target_emp_code,
+        employee_name=target_emp_name,
+        delivery_request_id=next(iter(dr_ids), None),
+        status=merged_status,
+        total_amount=round(sum(float(d.total_amount or 0) for d in dos), 2),
+        total_qty=sum(int(d.total_qty or 0) for d in dos),
+        order_count=sum(int(d.order_count or len(d.sources) or 1) for d in dos),
+        planned_date=lead.planned_date or date.today(),
+        note=note or f"Gộp từ: {', '.join(d.code for d in dos)}",
+        created_by=performed_by,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(master)
+    db.flush()
+
+    for d in dos:
+        for src in d.sources:
+            db.add(DeliveryOrderSource(
+                delivery_order_id=master.id,
+                order_number=src.order_number,
+                delivery_request_order_id=src.delivery_request_order_id,
+                order_date=src.order_date,
+                customer_code=src.customer_code,
+                customer_name=src.customer_name,
+                amount=src.amount,
+                total_qty=src.total_qty,
+            ))
+        for it in d.items:
+            db.add(DeliveryOrderItem(
+                delivery_order_id=master.id,
+                source_order_number=it.source_order_number,
+                product_id=it.product_id,
+                sku=it.sku,
+                product_name=it.product_name,
+                boxes_per_carton=it.boxes_per_carton,
+                quantity=it.quantity,
+                unit_price=it.unit_price,
+                amount=it.amount,
+            ))
+        d.status = "CANCELLED"
+        d.note = f"Đã gộp vào DO Tổng {master.code}"
+        d.updated_at = now
+
+    db.commit()
+    return _get_do(db, master.id)
+
+
+def unmerge_delivery_order(
+    db: Session,
+    do_id: int,
+    performed_by: str | None = None,
+) -> list[DeliveryOrder]:
+    """Tách ngược DO Tổng (Master DO) về lại các DO lẻ theo từng đơn hàng con (khi chưa giao xong)."""
+    master = db.scalar(_eager_do_query().where(DeliveryOrder.id == do_id).with_for_update())
+    if not master:
+        raise ValueError("Không tìm thấy Lệnh Giao Hàng.")
+    if not master.is_master or len(master.sources) < 2:
+        raise ValueError("Chỉ có thể hủy gộp đối với DO Tổng có từ 2 đơn hàng trở lên.")
+    if master.status not in ("DRAFT", "ASSIGNED", "IN_TRANSIT"):
+        raise ValueError(f"DO Tổng đang ở trạng thái {master.status}, không thể hủy gộp.")
+
+    items_by_order: dict[str, list[DeliveryOrderItem]] = defaultdict(list)
+    for it in master.items:
+        items_by_order[(it.source_order_number or "").strip().upper()].append(it)
+
+    now = datetime.utcnow()
+    new_ids: list[int] = []
+    for src in master.sources:
+        src_items = items_by_order.get((src.order_number or "").strip().upper(), [])
+        child = DeliveryOrder(
+            code=_do_code("DO"),
+            is_master=False,
+            store_id=master.store_id,
+            customer_code=src.customer_code or master.customer_code,
+            customer_name=src.customer_name or master.customer_name,
+            customer_address=master.customer_address,
+            employee_id=master.employee_id,
+            employee_code=master.employee_code,
+            employee_name=master.employee_name,
+            delivery_request_id=master.delivery_request_id,
+            status=master.status,
+            total_amount=float(src.amount or 0),
+            total_qty=int(src.total_qty or 0),
+            order_count=1,
+            planned_date=master.planned_date,
+            note=f"Tách từ DO Tổng {master.code}",
+            created_by=performed_by,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(child)
+        db.flush()
+        db.add(DeliveryOrderSource(
+            delivery_order_id=child.id,
+            order_number=src.order_number,
+            delivery_request_order_id=src.delivery_request_order_id,
+            order_date=src.order_date,
+            customer_code=src.customer_code,
+            customer_name=src.customer_name,
+            amount=src.amount,
+            total_qty=src.total_qty,
+        ))
+        for it in src_items:
+            db.add(DeliveryOrderItem(
+                delivery_order_id=child.id,
+                source_order_number=it.source_order_number,
+                product_id=it.product_id,
+                sku=it.sku,
+                product_name=it.product_name,
+                boxes_per_carton=it.boxes_per_carton,
+                quantity=it.quantity,
+                unit_price=it.unit_price,
+                amount=it.amount,
+            ))
+        new_ids.append(child.id)
+
+    master.status = "CANCELLED"
+    master.note = f"Đã tách lại thành {len(new_ids)} DO lẻ bởi {performed_by or 'Hệ thống'}"
+    master.updated_at = now
+    db.commit()
+    return [_get_do(db, nid) for nid in new_ids]
+
+
+def split_delivery_order(
+    db: Session,
+    do_id: int,
+    split_items: list[dict[str, Any]],
+    note: str | None = None,
+    performed_by: str | None = None,
+) -> list[DeliveryOrder]:
+    """Tách 1 DO (chưa xếp xe) thành 2 DO nhỏ theo số lượng từng dòng hàng, giữ nguyên đơn SO gốc."""
+    orig = db.scalar(_eager_do_query().where(DeliveryOrder.id == do_id).with_for_update())
+    if not orig:
+        raise ValueError("Không tìm thấy Lệnh Giao Hàng.")
+    if orig.status != "DRAFT":
+        raise ValueError("Chỉ có thể tách Lệnh Giao Hàng khi đang ở trạng thái Mới tạo (chưa xếp xe).")
+
+    item_map = {it.id: it for it in orig.items}
+    move_plan: list[tuple[DeliveryOrderItem, int]] = []
+    total_move_qty = 0
+    for req in split_items:
+        it_id = req["item_id"] if isinstance(req, dict) else req.item_id
+        mq = int(req["move_qty"] if isinstance(req, dict) else req.move_qty)
+        if it_id not in item_map:
+            raise ValueError(f"Không tìm thấy dòng sản phẩm #{it_id} trong DO.")
+        it = item_map[it_id]
+        if mq <= 0 or mq > it.quantity:
+            raise ValueError(f"SL tách của {it.sku} ({mq}) phải từ 1 đến {it.quantity}.")
+        move_plan.append((it, mq))
+        total_move_qty += mq
+
+    if total_move_qty <= 0 or total_move_qty >= int(orig.total_qty or 0):
+        raise ValueError("Phải giữ lại ít nhất 1 sản phẩm trên DO gốc và tách ít nhất 1 sản phẩm sang DO mới.")
+
+    now = datetime.utcnow()
+    new_do = DeliveryOrder(
+        code=_do_code("DO"),
+        is_master=False,
+        store_id=orig.store_id,
+        customer_code=orig.customer_code,
+        customer_name=orig.customer_name,
+        customer_address=orig.customer_address,
+        status="DRAFT",
+        planned_date=orig.planned_date,
+        note=note or f"Tách từ {orig.code}",
+        created_by=performed_by,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(new_do)
+    db.flush()
+
+    moved_orders: dict[str, dict[str, Any]] = {}
+    new_total_qty = 0
+    new_total_amt = 0.0
+    for it, mq in move_plan:
+        unit_p = float(it.unit_price or 0)
+        if unit_p <= 0 and it.quantity > 0:
+            unit_p = float(it.amount or 0) / it.quantity
+        move_amt = round(unit_p * mq, 2)
+        db.add(DeliveryOrderItem(
+            delivery_order_id=new_do.id,
+            source_order_number=it.source_order_number,
+            product_id=it.product_id,
+            sku=it.sku,
+            product_name=it.product_name,
+            boxes_per_carton=it.boxes_per_carton,
+            quantity=mq,
+            unit_price=round(unit_p, 2),
+            amount=move_amt,
+        ))
+        new_total_qty += mq
+        new_total_amt = round(new_total_amt + move_amt, 2)
+
+        ord_key = it.source_order_number or (orig.sources[0].order_number if orig.sources else orig.code)
+        mo = moved_orders.setdefault(ord_key, {"qty": 0, "amt": 0.0})
+        mo["qty"] += mq
+        mo["amt"] = round(mo["amt"] + move_amt, 2)
+
+        rem_qty = it.quantity - mq
+        if rem_qty == 0:
+            db.delete(it)
+        else:
+            it.quantity = rem_qty
+            it.amount = max(0.0, round(float(it.amount or 0) - move_amt, 2))
+
+    orig_src_by_num = {s.order_number: s for s in orig.sources}
+    for ord_num, stat in moved_orders.items():
+        ref_src = orig_src_by_num.get(ord_num)
+        db.add(DeliveryOrderSource(
+            delivery_order_id=new_do.id,
+            order_number=ord_num,
+            delivery_request_order_id=ref_src.delivery_request_order_id if ref_src else None,
+            order_date=ref_src.order_date if ref_src else orig.planned_date,
+            customer_code=orig.customer_code,
+            customer_name=orig.customer_name,
+            amount=stat["amt"],
+            total_qty=stat["qty"],
+        ))
+
+    new_do.total_qty = new_total_qty
+    new_do.total_amount = new_total_amt
+    new_do.order_count = len(moved_orders)
+
+    db.flush()
+    db.refresh(orig)
+    orig.total_qty = sum(int(i.quantity) for i in orig.items)
+    orig.total_amount = round(sum(float(i.amount or 0) for i in orig.items), 2)
+    orig.updated_at = now
+
+    db.commit()
+    return [_get_do(db, orig.id), _get_do(db, new_do.id)]
+
+
+def dispatch_dos_to_delivery_request(
+    db: Session,
+    delivery_order_ids: list[int],
+    warehouse_id: int,
+    employee_id: int,
+    vehicle_id: int | None = None,
+    driver_id: int | None = None,
+    route_code: str | None = None,
+    note: str | None = None,
+    created_by: str | None = None,
+) -> dict[str, Any]:
+    """Xếp danh sách DO (DRAFT) lên Xe & tự động sinh Phiếu Xuất Kho (DeliveryRequest) không cần Excel."""
+    unique_ids = list(dict.fromkeys(delivery_order_ids))
+    if not unique_ids:
+        raise ValueError("Vui lòng chọn ít nhất 1 Lệnh Giao Hàng để xếp xe.")
+
+    dos = db.scalars(
+        _eager_do_query()
+        .where(DeliveryOrder.id.in_(unique_ids))
+        .with_for_update()
+    ).all()
+    if len(dos) != len(unique_ids):
+        raise ValueError("Không tìm thấy đầy đủ các Lệnh Giao Hàng đã chọn.")
+
+    for d in dos:
+        if d.status != "DRAFT" or d.delivery_request_id is not None:
+            raise ValueError(f"Lệnh {d.code} đã được xếp xe hoặc không ở trạng thái Mới tạo.")
+
+    emp = db.get(Employee, employee_id)
+    if not emp:
+        raise ValueError("Không tìm thấy nhân viên giao hàng (NVGH).")
+
+    # 1. Tổng hợp SKU cần xuất kho cho cả chuyến xe
+    qty_by_prod: dict[int, int] = defaultdict(int)
+    for d in dos:
+        for it in d.items:
+            qty_by_prod[it.product_id] += int(it.quantity)
+
+    req_items = [
+        DeliveryRequestItemCreate(
+            product_id=prod_id,
+            quantity=qty,
+            employee_allocations={emp.code: {"quantity": qty}},
+        )
+        for prod_id, qty in qty_by_prod.items()
+        if qty > 0
+    ]
+
+    # 2. Tạo danh sách DeliveryRequestOrder cho từng đơn hàng con trên các DO
+    req_orders: list[DeliveryRequestOrderCreate] = []
+    total_amount = 0.0
+    total_qty = 0
+    for d in dos:
+        items_by_src: dict[str, list[DeliveryOrderItem]] = defaultdict(list)
+        for it in d.items:
+            items_by_src[(it.source_order_number or "").strip()].append(it)
+
+        for src in d.sources:
+            src_items = items_by_src.get(src.order_number.strip(), [])
+            order_amt = round(sum(float(i.amount or 0) for i in src_items), 2) if src_items else float(src.amount or 0)
+            req_orders.append(DeliveryRequestOrderCreate(
+                source_type="VINAMILK",
+                store_id=d.store_id,
+                order_date=src.order_date or d.planned_date or date.today(),
+                order_number=src.order_number,
+                employee_id=emp.id,
+                employee_code=emp.code,
+                employee_name=emp.name,
+                customer_code=src.customer_code or d.customer_code,
+                customer_name=src.customer_name or d.customer_name,
+                amount=order_amt,
+                order_items=[
+                    DeliveryRequestOrderItemCreate(
+                        product_id=i.product_id,
+                        ordered_qty=int(i.quantity),
+                        unit_price=float(i.unit_price or 0),
+                        line_total=float(i.amount or 0),
+                    )
+                    for i in src_items
+                ],
+            ))
+        total_amount = round(total_amount + float(d.total_amount or 0), 2)
+        total_qty += int(d.total_qty or 0)
+
+    emp_summary = DeliveryRequestEmployeeSummaryCreate(
+        employee_id=emp.id,
+        employee_code=emp.code,
+        employee_name=emp.name,
+        order_count=len(req_orders),
+        amount=total_amount,
+    )
+
+    dr_payload = DeliveryRequestCreate(
+        warehouse_id=warehouse_id,
+        vehicle_id=vehicle_id,
+        driver_id=driver_id,
+        route_code=route_code,
+        note=note or f"Tạo từ {len(dos)} Lệnh Giao Hàng ({', '.join(d.code for d in dos[:4])})",
+        created_by=created_by,
+        items=req_items,
+        employee_summaries=[emp_summary],
+        orders=req_orders,
+    )
+
+    dr = dr_crud.create(db, dr_payload, created_by=created_by)
+
+    # 3. Gắn ngược delivery_request_id + delivery_request_order_id vào từng DO
+    dro_by_num = {
+        o.order_number.strip().upper(): o.id
+        for o in db.scalars(
+            select(DeliveryRequestOrder).where(DeliveryRequestOrder.delivery_request_id == dr.id)
+        ).all()
+    }
+    now = datetime.utcnow()
+    for d in dos:
+        d_locked = db.get(DeliveryOrder, d.id)
+        if not d_locked:
+            continue
+        d_locked.delivery_request_id = dr.id
+        d_locked.employee_id = emp.id
+        d_locked.employee_code = emp.code
+        d_locked.employee_name = emp.name
+        d_locked.status = "ASSIGNED"
+        d_locked.updated_at = now
+        for src in d_locked.sources:
+            matched_dro_id = dro_by_num.get(src.order_number.strip().upper())
+            if matched_dro_id:
+                src.delivery_request_order_id = matched_dro_id
+
+    db.commit()
+    return {
+        "delivery_request_id": dr.id,
+        "delivery_request_code": dr.code,
+        "assigned_do_count": len(dos),
+        "total_qty": total_qty,
+        "total_amount": total_amount,
+    }
+
+
+def update_delivery_order_status(
+    db: Session,
+    do_id: int,
+    status: str,
+    fail_reason: str | None = None,
+    pod_image_url: str | None = None,
+    note: str | None = None,
+    performed_by: str | None = None,
+) -> DeliveryOrder:
+    new_status = (status or "").strip().upper()
+    if new_status not in VALID_DO_STATUSES:
+        raise ValueError(f"Trạng thái Lệnh Giao Hàng không hợp lệ: {new_status}.")
+
+    do_obj = db.scalar(_eager_do_query().where(DeliveryOrder.id == do_id).with_for_update())
+    if not do_obj:
+        raise ValueError("Không tìm thấy Lệnh Giao Hàng.")
+    if do_obj.status == "CANCELLED":
+        raise ValueError("Lệnh Giao Hàng đã bị hủy, không thể cập nhật trạng thái.")
+
+    now = datetime.utcnow()
+    do_obj.status = new_status
+    if new_status == "DELIVERED":
+        do_obj.delivered_at = now
+    if fail_reason is not None:
+        do_obj.fail_reason = fail_reason.strip() or None
+    if pod_image_url is not None:
+        do_obj.pod_image_url = pod_image_url.strip() or None
+    if note:
+        do_obj.note = f"{do_obj.note} | {note.strip()}" if do_obj.note else note.strip()
+    do_obj.updated_at = now
+
+    # Đồng bộ delivery_status sang các DeliveryRequestOrder con (nếu đã gắn phiếu xuất kho)
+    if new_status in ("DELIVERED", "PARTIAL_DELIVERED"):
+        dro_ids = [s.delivery_request_order_id for s in do_obj.sources if s.delivery_request_order_id]
+        if dro_ids:
+            for dro in db.scalars(select(DeliveryRequestOrder).where(DeliveryRequestOrder.id.in_(dro_ids))).all():
+                dro.delivery_status = new_status
+                if new_status == "DELIVERED":
+                    dro.delivered_at = now
+                if pod_image_url and not dro.pod_image_url:
+                    dro.pod_image_url = pod_image_url.strip()
+
+    db.commit()
+    return _get_do(db, do_obj.id)

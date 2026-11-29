@@ -451,4 +451,94 @@ class DeliveryRequestOrderItem(Base):
     line_total: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
 
     order: Mapped["DeliveryRequestOrder"] = relationship(back_populates="order_items")
+    product: Mapped["Product"] = relationship()
+
+
+class DeliveryOrder(Base):
+    """Lệnh Giao Hàng (DO) - chứng từ thực thi giao nhận tại điểm bán (hỗ trợ ghép DO Tổng theo Cửa hàng & tách DO)."""
+    __tablename__ = "delivery_orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    is_master: Mapped[bool] = mapped_column(default=False, index=True)
+    store_id: Mapped[int | None] = mapped_column(ForeignKey("stores.id", ondelete="SET NULL"), nullable=True, index=True)
+    customer_code: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    customer_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    customer_address: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    employee_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id", ondelete="SET NULL"), nullable=True, index=True)
+    employee_code: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
+    employee_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    delivery_request_id: Mapped[int | None] = mapped_column(ForeignKey("delivery_requests.id", ondelete="SET NULL"), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(30), default="DRAFT", index=True)  # DRAFT | ASSIGNED | IN_TRANSIT | DELIVERED | PARTIAL_DELIVERED | FAILED | CANCELLED
+    total_amount: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
+    total_qty: Mapped[int] = mapped_column(Integer, default=0)
+    order_count: Mapped[int] = mapped_column(Integer, default=1)
+    planned_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    pod_image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    fail_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    store: Mapped["Store | None"] = relationship()
+    employee: Mapped["Employee | None"] = relationship()
+    delivery_request: Mapped["DeliveryRequest | None"] = relationship()
+    sources: Mapped[List["DeliveryOrderSource"]] = relationship(
+        back_populates="delivery_order", cascade="all, delete-orphan"
+    )
+    items: Mapped[List["DeliveryOrderItem"]] = relationship(
+        back_populates="delivery_order", cascade="all, delete-orphan"
+    )
+
+    @property
+    def delivery_request_code(self) -> str | None:
+        return self.delivery_request.code if self.delivery_request else None
+
+    @property
+    def store_code(self) -> str | None:
+        return self.store.code if self.store else None
+
+    @property
+    def store_name(self) -> str | None:
+        return self.store.name if self.store else None
+
+
+class DeliveryOrderSource(Base):
+    """Đơn hàng con (SO / DMS) nằm trong một Lệnh Giao Hàng (DO hoặc DO Tổng)."""
+    __tablename__ = "delivery_order_sources"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    delivery_order_id: Mapped[int] = mapped_column(ForeignKey("delivery_orders.id", ondelete="CASCADE"), index=True)
+    order_number: Mapped[str] = mapped_column(String(120), index=True)
+    delivery_request_order_id: Mapped[int | None] = mapped_column(
+        ForeignKey("delivery_request_orders.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    order_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    customer_code: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    customer_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    amount: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
+    total_qty: Mapped[int] = mapped_column(Integer, default=0)
+
+    delivery_order: Mapped["DeliveryOrder"] = relationship(back_populates="sources")
+
+
+class DeliveryOrderItem(Base):
+    """Chi tiết hàng hóa trên một Lệnh Giao Hàng (hỗ trợ tách DO & gộp SKU khi in phiếu giao)."""
+    __tablename__ = "delivery_order_items"
+    __table_args__ = (CheckConstraint("quantity > 0", name="ck_do_item_qty_positive"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    delivery_order_id: Mapped[int] = mapped_column(ForeignKey("delivery_orders.id", ondelete="CASCADE"), index=True)
+    source_order_number: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
+    sku: Mapped[str] = mapped_column(String(60))
+    product_name: Mapped[str] = mapped_column(String(255))
+    boxes_per_carton: Mapped[int] = mapped_column(Integer, default=1)
+    quantity: Mapped[int] = mapped_column(Integer)
+    unit_price: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
+    amount: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
+
+    delivery_order: Mapped["DeliveryOrder"] = relationship(back_populates="items")
     product: Mapped["Product"] = relationship()

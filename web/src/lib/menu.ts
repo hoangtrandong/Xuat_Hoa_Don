@@ -37,6 +37,7 @@ export const menuItems: MenuItem[] = [
     icon: "Warehouse",
     href: "/admin/delivery-requests",
     children: [
+      { key: "warehouse-delivery-orders", label: "Lệnh Giao Hàng (DO)", icon: "ClipboardCheck", href: "/warehouse/delivery-orders" },
       { key: "admin-delivery-requests", label: "Điều phối & Yêu cầu xuất", icon: "ClipboardList", href: "/admin/delivery-requests" },
       { key: "warehouse-delivery-queue", label: "Hàng chờ xuất kho", icon: "PackageMinus", href: "/warehouse/delivery-queue" },
       { key: "warehouse-inventory", label: "Tồn kho & FEFO / Vị trí", icon: "BoxesIcon", href: "/warehouse/inventory" },

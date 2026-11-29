@@ -11,6 +11,7 @@ from app.models.inventory import (
     InventoryTransferItem, SupplierGoodsDiscrepancy, SupplierGoodsDiscrepancySource,
     SupplierGoodsDiscrepancyOffset, DeliveryRequestEmployeeSummary,
     DeliveryRequestOrder, DeliveryRequestOrderItem,
+    DeliveryOrder, DeliveryOrderSource, DeliveryOrderItem,
 )
 from app.models.sales import SalesOrder, SalesOrderItem
 from app.models.promotion import Promotion, PromotionRule, PromotionItem
@@ -52,6 +53,7 @@ __all__ = [
     "InventoryTransferItem", "SupplierGoodsDiscrepancy", "SupplierGoodsDiscrepancySource",
     "SupplierGoodsDiscrepancyOffset", "DeliveryRequestEmployeeSummary",
     "DeliveryRequestOrder", "DeliveryRequestOrderItem",
+    "DeliveryOrder", "DeliveryOrderSource", "DeliveryOrderItem",
     "SalesOrder", "SalesOrderItem",
     "Promotion", "PromotionRule", "PromotionItem",
     "Employee", "EmployeeDebtLimitChange", "SalesTerritory",

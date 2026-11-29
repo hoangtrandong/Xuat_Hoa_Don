@@ -2,7 +2,7 @@ from fastapi import APIRouter
 from app.api.v1.endpoints import (
     customers, products, sales, inventory, employees, payments, delivery_requests, debt,
     stores, companies, sync, product_groups, users,
-    employee_debts, store_debts, cash_receipts, debt_transfers, delivery_returns,
+    employee_debts, store_debts, cash_receipts, debt_transfers, delivery_returns, delivery_orders,
     bank_receipts, promotions, multi_tenant_einvoice, supplier_dictionaries, invoice_products,
     vehicles,
 )
@@ -27,6 +27,7 @@ api_router.include_router(cash_receipts.router)
 api_router.include_router(bank_receipts.router)
 api_router.include_router(debt_transfers.router)
 api_router.include_router(delivery_returns.router)
+api_router.include_router(delivery_orders.router)
 api_router.include_router(vehicles.router)
 api_router.include_router(sync.router, prefix="/sync", tags=["Sync"])
 api_router.include_router(product_groups.router)

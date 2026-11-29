@@ -588,6 +588,14 @@ def transition(
         elif action == "cancel":
             rollback_request_borrows(db, request.id)
             request.status, request.cancelled_at = "CANCELLED", now
+            from app.models.inventory import DeliveryOrder
+            for linked_do in db.scalars(
+                select(DeliveryOrder).where(DeliveryOrder.delivery_request_id == request.id)
+            ).all():
+                if linked_do.status == "ASSIGNED":
+                    linked_do.status = "DRAFT"
+                    linked_do.delivery_request_id = None
+                    linked_do.updated_at = now
         else:
             summaries = db.scalars(
                 select(DeliveryRequestEmployeeSummary).where(
@@ -649,6 +657,15 @@ def transition(
                         ))
 
             request.status, request.completed_at = "COMPLETED", now
+            from app.models.inventory import DeliveryOrder
+            for linked_do in db.scalars(
+                select(DeliveryOrder).where(
+                    DeliveryOrder.delivery_request_id == request.id,
+                    DeliveryOrder.status == "ASSIGNED",
+                )
+            ).all():
+                linked_do.status = "IN_TRANSIT"
+                linked_do.updated_at = now
         db.commit()
         return get(db, request_id)
     except Exception:

@@ -1,0 +1,174 @@
+from datetime import date, datetime, timedelta
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from app.core.database import Base
+from app.models.customer import Customer, Store
+from app.models.employee import Employee
+from app.models.inventory import (
+    DeliveryOrder,
+    InventoryLot,
+    Warehouse,
+    WarehouseLocation,
+)
+from app.models.product import Product, ProductCategory, ProductGroup, ProductGroupItem, ProductUnit
+from app.models.vinamilk import VinamilkOrderSnapshot
+from app.services.delivery_order_service import (
+    create_dos_from_orders,
+    dispatch_dos_to_delivery_request,
+    list_merge_suggestions,
+    merge_delivery_orders,
+    split_delivery_order,
+    unmerge_delivery_order,
+    update_delivery_order_status,
+)
+
+
+@pytest.fixture
+def db():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    with Session(engine, expire_on_commit=False) as session:
+        wh = Warehouse(code="WH-DO", name="Kho Chinh", location="HCM")
+        cat = ProductCategory(code="CAT1", name="Sua")
+        unit = ProductUnit(code="HOP", name="Hop")
+        store = Store(code="ST-01", name="Tap Hoa Minh Anh", address="123 Le Loi")
+        emp = Employee(code="NV-GH1", name="Le Van Giao", position="Delivery", phone="0909999999", status="active")
+        session.add_all([wh, cat, unit, store, emp])
+        session.flush()
+
+        loc = WarehouseLocation(warehouse_id=wh.id, code="A-01", name="Ke A1", is_active=True)
+        cust = Customer(code="KH01", name="Tap Hoa Minh Anh", type="RETAIL", store_id=store.id, status="active")
+        p1 = Product(sku="SP01", name="Sua Tuoi 1L", category_id=cat.id, unit_id=unit.id, boxes_per_carton=12)
+        p2 = Product(sku="SP02", name="Sua Chua 100g", category_id=cat.id, unit_id=unit.id, boxes_per_carton=48)
+        session.add_all([loc, cust, p1, p2])
+        session.flush()
+
+        g1 = ProductGroup(name="Sua Tuoi 1L", representative_product_id=p1.id)
+        g2 = ProductGroup(name="Sua Chua 100g", representative_product_id=p2.id)
+        session.add_all([g1, g2])
+        session.flush()
+        session.add_all([
+            ProductGroupItem(product_group_id=g1.id, product_id=p1.id),
+            ProductGroupItem(product_group_id=g2.id, product_id=p2.id),
+            InventoryLot(
+                warehouse_id=wh.id,
+                location_id=loc.id,
+                product_id=p1.id,
+                lot_number="L1",
+                expiry_date=datetime.utcnow() + timedelta(days=90),
+                quantity_on_hand=200,
+                locked_quantity=0,
+            ),
+            InventoryLot(
+                warehouse_id=wh.id,
+                location_id=loc.id,
+                product_id=p2.id,
+                lot_number="L2",
+                expiry_date=datetime.utcnow() + timedelta(days=90),
+                quantity_on_hand=200,
+                locked_quantity=0,
+            ),
+        ])
+
+        today = date.today()
+        session.add_all([
+            VinamilkOrderSnapshot(
+                remote_key="so1-1",
+                order_number="SO-001",
+                customer_code="KH01",
+                customer_name="Tap Hoa Minh Anh",
+                product_code="SP01",
+                product_name="Sua Tuoi 1L",
+                order_created_date=today,
+                synced_from=today,
+                synced_to=today,
+                raw_payload={"Số lượng": 12, "Giá trị": 120000},
+            ),
+            VinamilkOrderSnapshot(
+                remote_key="so2-1",
+                order_number="SO-002",
+                customer_code="KH01",
+                customer_name="Tap Hoa Minh Anh",
+                product_code="SP02",
+                product_name="Sua Chua 100g",
+                order_created_date=today,
+                synced_from=today,
+                synced_to=today,
+                raw_payload={"Số lượng": 20, "Giá trị": 100000},
+            ),
+        ])
+        session.commit()
+        yield session, {"wh": wh, "emp": emp, "store": store}
+
+
+def test_create_merge_unmerge_split_and_dispatch_delivery_orders(db):
+    session, ctx = db
+
+    # 1. Tạo 2 DO lẻ cho cùng 1 cửa hàng
+    dos = create_dos_from_orders(
+        session,
+        order_numbers=["SO-001", "SO-002"],
+        auto_merge_by_store=False,
+        created_by="admin",
+    )
+    assert len(dos) == 2
+    assert all(not d.is_master for d in dos)
+
+    # 2. Hệ thống tự phát hiện gợi ý gộp 2 DO cùng cửa hàng
+    suggestions = list_merge_suggestions(session)
+    assert len(suggestions) == 1
+    assert suggestions[0]["order_count"] == 2
+    assert suggestions[0]["total_amount"] == 220000.0
+
+    # 3. Gộp thành 1 DO Tổng (Master DO)
+    master = merge_delivery_orders(session, [d.id for d in dos], performed_by="admin")
+    assert master.is_master is True
+    assert master.order_count == 2
+    assert master.total_qty == 32
+    assert float(master.total_amount) == 220000.0
+    assert len(master.sources) == 2
+
+    # 4. Hủy gộp DO Tổng về lại 2 DO lẻ
+    unmerged = unmerge_delivery_order(session, master.id, performed_by="admin")
+    assert len(unmerged) == 2
+    session.refresh(master)
+    assert master.status == "CANCELLED"
+
+    # 5. Tách DO đầu tiên (12 hộp SP01 -> 5 hộp & 7 hộp)
+    do1 = unmerged[0]
+    split_res = split_delivery_order(
+        session,
+        do1.id,
+        split_items=[{"item_id": do1.items[0].id, "move_qty": 5}],
+        performed_by="admin",
+    )
+    assert len(split_res) == 2
+    assert sorted([split_res[0].total_qty, split_res[1].total_qty]) == [5, 7]
+
+    # 6. Xếp DO còn lại lên xe -> tự sinh Phiếu Xuất Kho (không cần Excel!)
+    do2 = unmerged[1]
+    dispatched = dispatch_dos_to_delivery_request(
+        session,
+        delivery_order_ids=[do2.id],
+        warehouse_id=ctx["wh"].id,
+        employee_id=ctx["emp"].id,
+        created_by="admin",
+    )
+    assert dispatched["assigned_do_count"] == 1
+    assert dispatched["delivery_request_code"].startswith("DR-")
+
+    refreshed_do2 = session.get(DeliveryOrder, do2.id)
+    assert refreshed_do2.status == "ASSIGNED"
+    assert refreshed_do2.delivery_request_id == dispatched["delivery_request_id"]
+
+    # 7. Cập nhật trạng thái giao thành công
+    done = update_delivery_order_status(session, do2.id, status="DELIVERED", performed_by="nv_gh1")
+    assert done.status == "DELIVERED"
+    assert done.delivered_at is not None

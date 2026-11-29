@@ -13,7 +13,7 @@ RESOURCES = (
     "sales-orders", "inventory", "employees", "payments", "debt",
     "delivery-requests", "sync", "users",
     "employee-debts", "store-debts", "cash-receipts", "debt-transfers",
-    "delivery-returns", "bank-receipts", "employee-borrowing", "promotions",
+    "delivery-returns", "delivery-orders", "bank-receipts", "employee-borrowing", "promotions",
     "einvoice", "supplier-dictionaries", "invoice-products",
 )
 ENVIRONMENT_VARIABLES = (

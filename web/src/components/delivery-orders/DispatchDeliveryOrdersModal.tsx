@@ -28,15 +28,6 @@ interface EmployeeOpt {
   status: string;
 }
 
-interface VehicleOpt {
-  id: number;
-  code: string;
-  plate_number: string;
-  name: string;
-  max_weight_kg: number;
-  default_driver_id: number | null;
-}
-
 interface DispatchPreviewPick {
   lot_id: number | null;
   location_code: string | null;
@@ -110,12 +101,9 @@ export default function DispatchDeliveryOrdersModal({
 }: DispatchDeliveryOrdersModalProps) {
   const [warehouses, setWarehouses] = useState<WarehouseOpt[]>([]);
   const [employees, setEmployees] = useState<EmployeeOpt[]>([]);
-  const [vehicles, setVehicles] = useState<VehicleOpt[]>([]);
 
   const [warehouseId, setWarehouseId] = useState<string>("");
   const [employeeId, setEmployeeId] = useState<string>("");
-  const [vehicleId, setVehicleId] = useState<string>("");
-  const [driverId, setDriverId] = useState<string>("");
   const [routeCode, setRouteCode] = useState("");
   const [note, setNote] = useState("");
   const [submitToWarehouse, setSubmitToWarehouse] = useState(true);
@@ -132,10 +120,9 @@ export default function DispatchDeliveryOrdersModal({
     setSubmitToWarehouse(true);
     async function loadOptions() {
       try {
-        const [whRes, empRes, vehRes] = await Promise.all([
+        const [whRes, empRes] = await Promise.all([
           apiFetch(`${API_URL}/inventory/warehouses`),
           apiFetch(`${API_URL}/employees`),
-          apiFetch(`${API_URL}/vehicles`),
         ]);
         if (whRes.ok) {
           const whs: WarehouseOpt[] = await whRes.json();
@@ -146,12 +133,8 @@ export default function DispatchDeliveryOrdersModal({
           const emps: EmployeeOpt[] = await empRes.json();
           setEmployees(emps.filter((e) => e.status === "active"));
         }
-        if (vehRes.ok) {
-          const vehs: VehicleOpt[] = await vehRes.json();
-          setVehicles(vehs);
-        }
       } catch {
-        setError("Không thể tải danh sách Kho / Xe / Nhân viên.");
+        setError("Không thể tải danh sách Kho / Nhân viên.");
       }
     }
     void loadOptions();
@@ -218,8 +201,6 @@ export default function DispatchDeliveryOrdersModal({
           delivery_order_ids: selectedDOs.map((d) => d.id),
           warehouse_id: Number(warehouseId),
           employee_id: Number(employeeId),
-          vehicle_id: vehicleId ? Number(vehicleId) : undefined,
-          driver_id: driverId ? Number(driverId) : undefined,
           route_code: routeCode.trim() || undefined,
           note: note.trim() || undefined,
           submit_to_warehouse: submitToWarehouse,
@@ -292,8 +273,8 @@ export default function DispatchDeliveryOrdersModal({
             </div>
           </div>
 
-          {/* Bước 1: Bố trí Kho, NVGH, Xe */}
-          <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2 xl:grid-cols-3">
+          {/* Bước 1: Bố trí Kho & NVGH */}
+          <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2 xl:grid-cols-4">
             <div>
               <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
                 1. Kho xuất hàng *
@@ -327,49 +308,6 @@ export default function DispatchDeliveryOrdersModal({
                 {employees.map((emp) => (
                   <option key={emp.id} value={emp.id}>
                     {emp.code} - {emp.name} {emp.position ? `(${emp.position})` : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                Xe giao hàng (tùy chọn)
-              </label>
-              <select
-                value={vehicleId}
-                onChange={(e) => {
-                  const vid = e.target.value;
-                  setVehicleId(vid);
-                  const found = vehicles.find((v) => String(v.id) === vid);
-                  if (found?.default_driver_id && !driverId) {
-                    setDriverId(String(found.default_driver_id));
-                  }
-                }}
-                className={inputCls}
-              >
-                <option value="">-- Chưa chọn xe --</option>
-                {vehicles.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.plate_number} - {v.name} (Tải {formatNumber(v.max_weight_kg)} kg)
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                Tài xế (tùy chọn)
-              </label>
-              <select
-                value={driverId}
-                onChange={(e) => setDriverId(e.target.value)}
-                className={inputCls}
-              >
-                <option value="">-- Chưa chọn tài xế --</option>
-                {employees.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
-                    {emp.code} - {emp.name}
                   </option>
                 ))}
               </select>

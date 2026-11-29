@@ -4,7 +4,7 @@ from app.api.v1.endpoints import (
     stores, companies, sync, product_groups, users,
     employee_debts, store_debts, cash_receipts, debt_transfers, delivery_returns, delivery_orders,
     bank_receipts, promotions, multi_tenant_einvoice, supplier_dictionaries, invoice_products,
-    vehicles, accounting_periods,
+    vehicles, accounting_periods, uploads,
 )
 
 api_router = APIRouter()
@@ -35,3 +35,4 @@ api_router.include_router(users.router)
 api_router.include_router(promotions.router)
 api_router.include_router(multi_tenant_einvoice.router)
 api_router.include_router(accounting_periods.router)
+api_router.include_router(uploads.router)

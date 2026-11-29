@@ -157,6 +157,9 @@ export default function DeliverySettlementModal({
   const [returnRestoreStock, setReturnRestoreStock] = useState(true);
   const [returnAutoReceive, setReturnAutoReceive] = useState(false);
   const [processingReturnId, setProcessingReturnId] = useState<number | null>(null);
+  const [closingTrip, setClosingTrip] = useState(false);
+  const [varianceReason, setVarianceReason] = useState("");
+  const [tripSettledInfo, setTripSettledInfo] = useState<{ settled_at: string; settled_by: string } | null>(null);
   const [returnItems, setReturnItems] = useState<
     Array<{
       product_id: number;
@@ -404,8 +407,91 @@ export default function DeliverySettlementModal({
         {error && <div className="mx-6 mt-4 p-3 bg-red-50 border border-red-200 text-red-700 rounded-xl text-sm">{error}</div>}
         {message && <div className="mx-6 mt-4 p-3 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-xl text-sm">{message}</div>}
 
-        <div className="mx-6 mt-4 rounded-lg border border-sky-100 bg-sky-50 px-3 py-2 text-xs text-sky-800">
-          Đây là chi tiết nghiệp vụ của một phiếu xuất, không phải màn hình quyết toán chuyến. Công nợ được đối chiếu chung theo ngày/nhân viên.
+        <div className="mx-6 mt-4 space-y-2">
+          {data && (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+              <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                <span className="block text-[10px] font-semibold text-slate-500">Tổng xuất kho</span>
+                <span className="text-xs font-bold text-slate-900">{Math.round(data.total_amount).toLocaleString("vi-VN")}đ</span>
+              </div>
+              <div className="rounded border border-emerald-200 bg-emerald-50/60 px-2.5 py-1.5">
+                <span className="block text-[10px] font-semibold text-emerald-700">Tiền mặt</span>
+                <span className="text-xs font-bold text-emerald-800">{Math.round(data.total_paid_cash).toLocaleString("vi-VN")}đ</span>
+              </div>
+              <div className="rounded border border-sky-200 bg-sky-50/60 px-2.5 py-1.5">
+                <span className="block text-[10px] font-semibold text-sky-700">Chuyển khoản</span>
+                <span className="text-xs font-bold text-sky-800">{Math.round(data.total_paid_bank).toLocaleString("vi-VN")}đ</span>
+              </div>
+              <div className="rounded border border-indigo-200 bg-indigo-50/60 px-2.5 py-1.5">
+                <span className="block text-[10px] font-semibold text-indigo-700">Chuyển nợ (POD)</span>
+                <span className="text-xs font-bold text-indigo-800">{Math.round(data.total_transferred_debt).toLocaleString("vi-VN")}đ</span>
+              </div>
+              <div className="rounded border border-amber-200 bg-amber-50/60 px-2.5 py-1.5">
+                <span className="block text-[10px] font-semibold text-amber-700">Hàng hoàn</span>
+                <span className="text-xs font-bold text-amber-800">{Math.round(data.total_returned).toLocaleString("vi-VN")}đ</span>
+              </div>
+              <div className={`rounded border px-2.5 py-1.5 ${Math.abs(data.total_unpaid) <= 1 ? "border-emerald-300 bg-emerald-50" : "border-rose-300 bg-rose-50"}`}>
+                <span className="block text-[10px] font-semibold text-slate-600">Chênh lệch còn lại</span>
+                <span className={`text-xs font-bold ${Math.abs(data.total_unpaid) <= 1 ? "text-emerald-700" : "text-rose-700"}`}>
+                  {Math.round(data.total_unpaid).toLocaleString("vi-VN")}đ
+                </span>
+              </div>
+            </div>
+          )}
+
+          {data && data.request_status === "COMPLETED" && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-300 bg-slate-100 px-3 py-2">
+              {tripSettledInfo ? (
+                <span className="text-xs font-semibold text-emerald-700">
+                  ✓ Chuyến đã được chốt &amp; khóa quyết toán bởi {tripSettledInfo.settled_by} lúc {formatDateTime(tripSettledInfo.settled_at)}
+                </span>
+              ) : (
+                <>
+                  <div className="flex flex-1 items-center gap-2 min-w-[220px]">
+                    <input
+                      type="text"
+                      value={varianceReason}
+                      onChange={(e) => setVarianceReason(e.target.value)}
+                      placeholder={Math.abs(data.total_unpaid) > 1 ? "Nhập lý do xác nhận chênh lệch để chốt khóa chuyến..." : "Ghi chú chốt quyết toán chuyến (tùy chọn)..."}
+                      className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={closingTrip || (Math.abs(data.total_unpaid) > 1 && !varianceReason.trim())}
+                    onClick={async () => {
+                      setClosingTrip(true);
+                      setError("");
+                      setMessage("");
+                      try {
+                        const res = await apiFetch(`${API_URL}/delivery-requests/${requestId}/close-settlement`, {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            note: Math.abs(data.total_unpaid) <= 1 ? varianceReason.trim() || undefined : undefined,
+                            force_with_variance_reason: Math.abs(data.total_unpaid) > 1 ? varianceReason.trim() : undefined,
+                          }),
+                        });
+                        const out = await res.json().catch(() => ({}));
+                        if (!res.ok) throw new Error(out.detail ?? "Không thể chốt quyết toán chuyến.");
+                        setTripSettledInfo({ settled_at: out.settled_at, settled_by: out.settled_by });
+                        setMessage(`Đã chốt & khóa quyết toán chuyến ${requestCode}.`);
+                        onSettled?.();
+                      } catch (e) {
+                        setError(e instanceof Error ? e.message : "Lỗi chốt quyết toán chuyến.");
+                      } finally {
+                        setClosingTrip(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-300"
+                  >
+                    <CheckCircle2 size={13} />
+                    {closingTrip ? "Đang chốt..." : "Chốt & Khóa quyết toán chuyến"}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Tab Navigation */}

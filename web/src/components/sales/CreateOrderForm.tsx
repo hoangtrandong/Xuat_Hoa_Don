@@ -481,6 +481,38 @@ export default function CreateOrderForm({
   const total = subtotal - totalDiscount;
   const stockOf = (code: string) => stockMap.get(code.toUpperCase());
 
+  const [creditStatus, setCreditStatus] = useState<{
+    exceeded: boolean;
+    credit_limit: number | null;
+    current_debt: number;
+    remaining_credit: number | null;
+    excess_amount: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!selectedCustomer?.code) {
+      setCreditStatus(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await apiFetch(
+          `${API_URL}/sync/vinamilk-orders/customer-credit-status?customer_code=${encodeURIComponent(selectedCustomer.code)}&order_amount=${Math.max(0, Math.round(total))}`
+        );
+        if (res.ok && !cancelled) {
+          setCreditStatus(await res.json());
+        }
+      } catch {
+        // Non-blocking UI hint
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [selectedCustomer?.code, total]);
+
   function promotionMatchesProduct(promotion: PromotionOption, line: Line) {
     return promotion.product_scope === "SUPPLIER"
       ? (promotion.supplier ?? "").trim().toLocaleLowerCase() === line.supplier.trim().toLocaleLowerCase()
@@ -546,7 +578,8 @@ export default function CreateOrderForm({
           : rule.reward_value * repeats;
         candidate = { promoQuantity: rewardedUnits, discountAmount: 0 };
       } else if (rule.reward_type === "DISCOUNT_PERCENT") {
-        candidate = { promoQuantity: 0, discountAmount: Math.min(value, value * rule.reward_value / 100 * repeats) };
+        const pct = Math.min(Math.max(Number(rule.reward_value || 0), 0), 100);
+        candidate = { promoQuantity: 0, discountAmount: Math.min(value, Math.round(value * pct / 100)) };
       } else {
         candidate = { promoQuantity: 0, discountAmount: Math.min(value, rule.reward_value * repeats) };
       }
@@ -861,6 +894,25 @@ export default function CreateOrderForm({
                     placeholder={loading ? "Đang tải khách hàng..." : "Nhập mã hoặc tên khách hàng"}
                     className={cn(inputCls, "pl-7")}
                   />
+                </div>
+              )}
+              {selectedCustomer && creditStatus && creditStatus.credit_limit != null && creditStatus.credit_limit > 0 && (
+                <div
+                  className={cn(
+                    "mt-1 rounded border px-2 py-1 text-[10px] font-medium",
+                    creditStatus.exceeded
+                      ? "border-amber-300 bg-amber-50 text-amber-800"
+                      : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                  )}
+                >
+                  Hạn mức: <strong>{creditStatus.credit_limit.toLocaleString("vi-VN")}đ</strong> · Đang nợ:{" "}
+                  <strong>{creditStatus.current_debt.toLocaleString("vi-VN")}đ</strong> · Còn lại:{" "}
+                  <strong>{(creditStatus.remaining_credit ?? 0).toLocaleString("vi-VN")}đ</strong>
+                  {creditStatus.exceeded && (
+                    <span className="ml-1 font-bold text-rose-700">
+                      (Vượt {creditStatus.excess_amount.toLocaleString("vi-VN")}đ — sau khi lưu sẽ chờ Quản lý/Kế toán duyệt trước khi tạo DO)
+                    </span>
+                  )}
                 </div>
               )}
               {customerOpen && !loading && !selectedCustomer && (

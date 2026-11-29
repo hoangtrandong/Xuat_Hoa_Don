@@ -3690,7 +3690,8 @@ def _build_manual_order_snapshots(
                     candidate_discount = 0
                 elif rule.reward_type == "DISCOUNT_PERCENT":
                     candidate_quantity = 0
-                    candidate_discount = value * float(rule.reward_value or rule.discount_percent) / 100 * repeats
+                    pct = min(max(float(rule.reward_value or rule.discount_percent or 0), 0.0), 100.0)
+                    candidate_discount = round(value * pct / 100.0, 2)
                     candidate_reward_products = []
                     candidate_reward_value = 0.0
                 else:
@@ -3784,6 +3785,53 @@ def _build_manual_order_snapshots(
     return snapshots, summary
 
 
+def _evaluate_store_credit_limit(
+    db: Session,
+    customer_code: str | None,
+    order_amount: float,
+) -> dict[str, Any]:
+    """Check Store credit limit against active ledger debt for Soft Block + Approval."""
+    code = (customer_code or "").strip()
+    if not code:
+        return {"exceeded": False, "credit_limit": None, "current_debt": 0.0, "remaining_credit": None, "excess_amount": 0.0, "store_id": None}
+
+    from app.models.customer import Store
+    from app.crud.debt_ledger import get_store_balance
+
+    store = db.scalar(select(Store).where(func.upper(Store.code) == code.upper()))
+    if not store:
+        cust = db.scalar(select(Customer).where(func.upper(Customer.code) == code.upper()))
+        if cust and getattr(cust, "store_id", None):
+            store = db.get(Store, cust.store_id)
+    if not store:
+        return {"exceeded": False, "credit_limit": None, "current_debt": 0.0, "remaining_credit": None, "excess_amount": 0.0, "store_id": None}
+
+    current_debt = round(float(get_store_balance(db, store.id) or 0.0), 2)
+    limit_val = float(store.credit_limit) if store.credit_limit is not None else None
+    if limit_val is None or limit_val <= 0:
+        return {
+            "exceeded": False,
+            "credit_limit": limit_val,
+            "current_debt": current_debt,
+            "remaining_credit": None,
+            "excess_amount": 0.0,
+            "store_id": store.id,
+            "store_name": store.name,
+        }
+
+    projected = round(current_debt + max(0.0, float(order_amount or 0.0)), 2)
+    excess = round(max(0.0, projected - limit_val), 2)
+    return {
+        "exceeded": excess > 0.01,
+        "credit_limit": limit_val,
+        "current_debt": current_debt,
+        "remaining_credit": round(max(0.0, limit_val - current_debt), 2),
+        "excess_amount": excess,
+        "store_id": store.id,
+        "store_name": store.name,
+    }
+
+
 def _create_manual_order(
     db: Session,
     payload: ManualOrderRequest,
@@ -3795,7 +3843,10 @@ def _create_manual_order(
 
     NVBH mặc định là nhân viên gắn với tài khoản đang đăng nhập (nếu không truyền staff_code).
     """
+    from app.services.accounting_period_service import ensure_period_not_locked
+
     order_date = payload.order_date or date.today()
+    ensure_period_not_locked(db, order_date, action_label="tạo đơn hàng thủ công")
     _lock_manual_order_sequence(db, order_date)
     order_number = _next_manual_order_number(db, order_date)
     snapshots, summary = _build_manual_order_snapshots(
@@ -3806,19 +3857,31 @@ def _create_manual_order(
         current_employee=current_employee,
         distributor_code=distributor_code,
     )
+    credit_check = _evaluate_store_credit_limit(db, summary.get("customer_code"), float(summary.get("total_value") or 0.0))
+    if credit_check["exceeded"]:
+        for snap in snapshots:
+            snap.credit_approval_status = "PENDING_APPROVAL"
+            snap.credit_excess_amount = credit_check["excess_amount"]
+        summary["credit_approval_status"] = "PENDING_APPROVAL"
+        summary["credit_warning"] = credit_check
+    else:
+        summary["credit_approval_status"] = "NONE"
+        summary["credit_warning"] = credit_check
+
     db.add_all(snapshots)
     db.commit()
-    try:
-        from app.services.delivery_order_service import auto_create_dos_for_orders
-        auto_create_dos_for_orders(
-            db,
-            [order_number],
-            only_recent_days=None,
-            performed_by=performed_by or "Hệ thống",
-            commit=True,
-        )
-    except Exception:
-        pass
+    if not credit_check["exceeded"]:
+        try:
+            from app.services.delivery_order_service import auto_create_dos_for_orders
+            auto_create_dos_for_orders(
+                db,
+                [order_number],
+                only_recent_days=None,
+                performed_by=performed_by or "Hệ thống",
+                commit=True,
+            )
+        except Exception as exc:
+            logger.warning("auto_create_dos_for_orders failed for %s: %s", order_number, exc)
     return summary
 
 
@@ -3912,6 +3975,12 @@ def _update_manual_order(
     if _manual_order_in_active_delivery(db, target):
         raise HTTPException(status_code=400, detail=f"Đơn {target} đã nằm trong yêu cầu xuất hàng, không thể sửa.")
 
+    from app.services.accounting_period_service import ensure_period_not_locked
+    ensure_period_not_locked(
+        db,
+        payload.order_date or existing[0].order_created_date or date.today(),
+        action_label=f"sửa đơn hàng {target}",
+    )
     existing_dist = (existing[0].raw_payload or {}).get("Mã NPP")
     effective_dist = distributor_code or (str(existing_dist).strip().upper() if existing_dist else None)
     snapshots, summary = _build_manual_order_snapshots(
@@ -3922,6 +3991,16 @@ def _update_manual_order(
         current_employee=current_employee,
         distributor_code=effective_dist,
     )
+    credit_check = _evaluate_store_credit_limit(db, summary.get("customer_code"), float(summary.get("total_value") or 0.0))
+    if credit_check["exceeded"]:
+        for snap in snapshots:
+            snap.credit_approval_status = "PENDING_APPROVAL"
+            snap.credit_excess_amount = credit_check["excess_amount"]
+        summary["credit_approval_status"] = "PENDING_APPROVAL"
+        summary["credit_warning"] = credit_check
+    else:
+        summary["credit_approval_status"] = "NONE"
+        summary["credit_warning"] = credit_check
     db.execute(
         delete(VinamilkOrderSnapshot).where(
             VinamilkOrderSnapshot.order_number == target,
@@ -3930,26 +4009,27 @@ def _update_manual_order(
     )
     db.add_all(snapshots)
     db.commit()
-    try:
-        from app.services.delivery_order_service import (
-            auto_create_dos_for_orders,
-            sync_draft_dos_from_snapshots,
-        )
-        sync_draft_dos_from_snapshots(
-            db,
-            [target],
-            performed_by=performed_by or "Hệ thống",
-            commit=True,
-        )
-        auto_create_dos_for_orders(
-            db,
-            [order_number],
-            only_recent_days=None,
-            performed_by=performed_by or "Hệ thống",
-            commit=True,
-        )
-    except Exception:
-        pass
+    if not credit_check["exceeded"]:
+        try:
+            from app.services.delivery_order_service import (
+                auto_create_dos_for_orders,
+                sync_draft_dos_from_snapshots,
+            )
+            sync_draft_dos_from_snapshots(
+                db,
+                [target],
+                performed_by=performed_by or "Hệ thống",
+                commit=True,
+            )
+            auto_create_dos_for_orders(
+                db,
+                [target],
+                only_recent_days=None,
+                performed_by=performed_by or "Hệ thống",
+                commit=True,
+            )
+        except Exception as exc:
+            logger.warning("DO sync after manual order update failed for %s: %s", target, exc)
     return summary
 
 
@@ -4451,4 +4531,111 @@ def get_sync_job_status(job_id: str):
     if not job:
         raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ.")
     return job
+
+
+@router.get("/vinamilk-orders/customer-credit-status")
+def get_customer_credit_status(
+    customer_code: str = Query(..., min_length=1),
+    order_amount: float = Query(default=0.0, ge=0.0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Trả về hạn mức công nợ & dư nợ hiện tại của khách hàng để hiển thị cảnh báo lúc bấm đơn."""
+    return _evaluate_store_credit_limit(db, customer_code, order_amount)
+
+
+@router.get("/vinamilk-orders/credit-approvals")
+def list_credit_approval_orders(
+    status_filter: str = Query(default="PENDING_APPROVAL"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    """Danh sách các đơn hàng vượt hạn mức đang chờ Quản lý/Kế toán duyệt."""
+    rows = db.scalars(
+        select(VinamilkOrderSnapshot)
+        .where(VinamilkOrderSnapshot.credit_approval_status == status_filter.strip().upper())
+        .order_by(VinamilkOrderSnapshot.synced_at.desc())
+    ).all()
+    grouped: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        onum = (row.order_number or "").strip()
+        if not onum:
+            continue
+        raw = row.raw_payload or {}
+        line_val = float(raw.get("Thành tiền") or raw.get("Giá trị") or 0.0)
+        entry = grouped.get(onum)
+        if not entry:
+            grouped[onum] = {
+                "order_number": onum,
+                "customer_code": row.customer_code,
+                "customer_name": row.customer_name,
+                "order_date": row.order_created_date.isoformat() if row.order_created_date else None,
+                "performed_by": row.performed_by,
+                "credit_approval_status": row.credit_approval_status,
+                "credit_excess_amount": float(row.credit_excess_amount or 0.0),
+                "credit_approval_note": row.credit_approval_note,
+                "credit_approved_by": row.credit_approved_by,
+                "credit_approved_at": row.credit_approved_at.isoformat() if row.credit_approved_at else None,
+                "total_amount": round(line_val, 2),
+                "line_count": 1,
+            }
+        else:
+            entry["total_amount"] = round(entry["total_amount"] + line_val, 2)
+            entry["line_count"] += 1
+    return list(grouped.values())
+
+
+@router.post("/vinamilk-orders/{order_number}/credit-approve")
+def review_credit_approval_order(
+    order_number: str,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Duyệt hoặc Từ chối đơn hàng vượt hạn mức công nợ. Nếu duyệt sẽ tự động sinh DO."""
+    target = order_number.strip()
+    decision = str(payload.get("decision") or "APPROVE").strip().upper()
+    if decision not in ("APPROVE", "REJECT"):
+        raise HTTPException(status_code=400, detail="decision phải là APPROVE hoặc REJECT.")
+    note = str(payload.get("note") or "").strip() or None
+
+    rows = db.scalars(
+        select(VinamilkOrderSnapshot).where(VinamilkOrderSnapshot.order_number == target)
+    ).all()
+    if not rows:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy đơn hàng {target}.")
+
+    now = datetime.utcnow()
+    actor = getattr(current_user, "username", None) or "admin"
+    new_status = "APPROVED" if decision == "APPROVE" else "REJECTED"
+    for r in rows:
+        r.credit_approval_status = new_status
+        r.credit_approval_note = note
+        r.credit_approved_by = actor
+        r.credit_approved_at = now
+    db.commit()
+
+    created_dos = []
+    if new_status == "APPROVED":
+        try:
+            from app.services.delivery_order_service import auto_create_dos_for_orders
+            dos = auto_create_dos_for_orders(
+                db,
+                [target],
+                only_recent_days=None,
+                performed_by=actor,
+                commit=True,
+            )
+            created_dos = [d.code for d in dos]
+        except Exception as exc:
+            logger.warning("auto_create_dos_for_orders after credit approve failed for %s: %s", target, exc)
+
+    return {
+        "order_number": target,
+        "credit_approval_status": new_status,
+        "credit_approved_by": actor,
+        "credit_approved_at": now.isoformat(),
+        "credit_approval_note": note,
+        "created_delivery_orders": created_dos,
+    }
 

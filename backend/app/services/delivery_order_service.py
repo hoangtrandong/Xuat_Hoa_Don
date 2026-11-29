@@ -1232,6 +1232,17 @@ def dispatch_dos_to_delivery_request(
     }
 
 
+ALLOWED_DO_TRANSITIONS: dict[str, set[str]] = {
+    "DRAFT": {"ASSIGNED", "CANCELLED"},
+    "ASSIGNED": {"IN_TRANSIT", "DELIVERED", "PARTIAL_DELIVERED", "FAILED", "DRAFT", "CANCELLED"},
+    "IN_TRANSIT": {"DELIVERED", "PARTIAL_DELIVERED", "FAILED"},
+    "PARTIAL_DELIVERED": {"DELIVERED"},
+    "FAILED": {"DRAFT", "CANCELLED"},
+    "DELIVERED": set(),
+    "CANCELLED": set(),
+}
+
+
 def update_delivery_order_status(
     db: Session,
     do_id: int,
@@ -1250,6 +1261,21 @@ def update_delivery_order_status(
         raise ValueError("Không tìm thấy Lệnh Giao Hàng.")
     if do_obj.status == "CANCELLED":
         raise ValueError("Lệnh Giao Hàng đã bị hủy, không thể cập nhật trạng thái.")
+    if new_status != do_obj.status:
+        allowed = ALLOWED_DO_TRANSITIONS.get(do_obj.status, set())
+        if new_status not in allowed:
+            raise ValueError(
+                f"Không thể chuyển Lệnh Giao Hàng từ trạng thái {do_obj.status} sang {new_status}."
+            )
+    if new_status == "CANCELLED" and do_obj.delivery_request_id:
+        active_dr = db.get(DeliveryRequest, do_obj.delivery_request_id)
+        if active_dr and active_dr.status != "CANCELLED":
+            raise ValueError(
+                f"Lệnh Giao Hàng đang gắn với phiếu xuất {active_dr.code} ({active_dr.status}), "
+                "vui lòng hủy phiếu xuất trước khi hủy DO."
+            )
+    if new_status == "FAILED" and not (fail_reason or "").strip():
+        raise ValueError("Vui lòng nhập lý do giao hàng thất bại.")
 
     now = datetime.utcnow()
     do_obj.status = new_status
@@ -1327,7 +1353,7 @@ def auto_create_dos_for_orders(
         if num
     }
 
-    # 3. Đơn thay thế PARTIAL_RETURN hoặc đơn gốc SPLIT/MERGE
+    # 3. Đơn thay thế PARTIAL_RETURN hoặc đơn gốc SPLIT/MERGE + Đơn chờ duyệt vượt hạn mức công nợ
     excluded_replacement_orders: set[str] = set()
     for rep in db.scalars(select(VinamilkOrderReplacement)).all():
         rtype = (getattr(rep, "replacement_type", None) or "MANUAL").upper()
@@ -1337,6 +1363,18 @@ def auto_create_dos_for_orders(
             for old_part in (rep.replaced_order_number or "").split(","):
                 if old_part.strip():
                     excluded_replacement_orders.add(old_part.strip().upper())
+
+    blocked_credit_orders = {
+        (num or "").strip().upper()
+        for num in db.scalars(
+            select(VinamilkOrderSnapshot.order_number).where(
+                func.upper(VinamilkOrderSnapshot.order_number).in_(upper_nums),
+                VinamilkOrderSnapshot.credit_approval_status.in_(("PENDING_APPROVAL", "REJECTED")),
+            )
+        ).all()
+        if num
+    }
+    excluded_replacement_orders |= blocked_credit_orders
 
     skip_set = existing_do_orders | exported_orders | excluded_replacement_orders
     candidates = [n for n in clean_nums if n.upper() not in skip_set]

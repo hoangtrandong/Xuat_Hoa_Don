@@ -8,7 +8,9 @@ import {
   CheckCircle2,
   CreditCard,
   Loader2,
+  MapPin,
   PackageMinus,
+  QrCode,
   RefreshCw,
   RotateCcw,
   Truck,
@@ -16,6 +18,7 @@ import {
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
 import { formatVND } from "@/lib/format";
+import PodCaptureWidget, { type PodCaptureResult } from "@/components/mobile/PodCaptureWidget";
 
 type TripSummary = {
   id: number;
@@ -27,6 +30,18 @@ type TripSummary = {
   planned_weight_kg?: number;
   note?: string | null;
   created_at: string;
+};
+
+type TripOrderItem = {
+  id?: number;
+  product_id: number;
+  sku?: string | null;
+  product_name?: string | null;
+  ordered_qty: number;
+  delivered_qty?: number;
+  returned_qty?: number;
+  unit_price: number;
+  line_total: number;
 };
 
 type TripOrder = {
@@ -45,6 +60,17 @@ type TripOrder = {
   payment_method?: string | null;
   einvoice_status?: string;
   note?: string | null;
+  order_items?: TripOrderItem[];
+};
+
+type MultiReturnLine = {
+  product_id: number;
+  sku: string;
+  product_name: string;
+  max_qty: number;
+  qty: number;
+  unit_price: number;
+  condition: "GOOD" | "DAMAGED" | "EXPIRED";
 };
 
 type TripItem = {
@@ -75,18 +101,54 @@ export default function MobileDeliveriesPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  // Modal Ghi nợ Cửa hàng (2 bước + POD)
+  // Modal Ghi nợ Cửa hàng (2 bước + POD thật)
   const [debtOrder, setDebtOrder] = useState<TripOrder | null>(null);
-  const [podUrl, setPodUrl] = useState("");
+  const [podCapture, setPodCapture] = useState<PodCaptureResult>({ podImageUrl: "" });
   const [debtReason, setDebtReason] = useState("");
 
-  // Modal Trả hàng / Giao một phần (2 bước chờ Thủ kho)
+  // Modal VietQR thu chuyển khoản tại điểm bán
+  const [qrOrder, setQrOrder] = useState<TripOrder | null>(null);
+
+  // Modal Trả hàng / Giao một phần đa SKU (2 bước chờ Thủ kho)
   const [returnOrder, setReturnOrder] = useState<TripOrder | null>(null);
-  const [returnProdId, setReturnProdId] = useState<number>(0);
-  const [returnQty, setReturnQty] = useState<number>(1);
-  const [returnUnitPrice, setReturnUnitPrice] = useState<number>(0);
-  const [returnCondition, setReturnCondition] = useState<"GOOD" | "DAMAGED" | "EXPIRED">("GOOD");
+  const [returnLines, setReturnLines] = useState<MultiReturnLine[]>([]);
   const [returnReason, setReturnReason] = useState("Khách từ chối nhận");
+
+  function openMultiReturnModal(ord: TripOrder) {
+    const orderItems = ord.order_items && ord.order_items.length > 0 ? ord.order_items : null;
+    const itemMetaById = new Map((tripDetail?.items || []).map((it) => [it.product_id, it]));
+    const lines: MultiReturnLine[] = orderItems
+      ? orderItems.map((oi) => {
+          const meta = itemMetaById.get(oi.product_id);
+          const unitPrice =
+            oi.unit_price > 0
+              ? oi.unit_price
+              : oi.ordered_qty > 0
+              ? Math.round(oi.line_total / oi.ordered_qty)
+              : 0;
+          return {
+            product_id: oi.product_id,
+            sku: oi.sku || meta?.sku || `#${oi.product_id}`,
+            product_name: oi.product_name || meta?.product_name || `SP #${oi.product_id}`,
+            max_qty: Math.max(1, oi.ordered_qty - (oi.returned_qty || 0)),
+            qty: 0,
+            unit_price: unitPrice,
+            condition: "GOOD",
+          };
+        })
+      : (tripDetail?.items || []).map((it) => ({
+          product_id: it.product_id,
+          sku: it.sku,
+          product_name: it.product_name,
+          max_qty: Math.max(1, it.quantity),
+          qty: 0,
+          unit_price: 0,
+          condition: "GOOD",
+        }));
+    setReturnLines(lines);
+    setReturnReason("Khách từ chối nhận");
+    setReturnOrder(ord);
+  }
 
   const loadTrips = useCallback(async () => {
     setLoading(true);
@@ -175,17 +237,33 @@ export default function MobileDeliveriesPage() {
       setError("Đơn hàng chưa gắn đủ mã NVGH hoặc mã Cửa hàng để chuyển công nợ.");
       return;
     }
-    if (!podUrl.trim()) {
-      setError("Bắt buộc nhập/đính kèm ảnh ký nhận (POD) khi chuyển công nợ sang Cửa hàng.");
+    if (!podCapture.podImageUrl.trim()) {
+      setError("Bắt buộc chụp ảnh biên bản ký nhận (POD) khi chuyển công nợ sang Cửa hàng.");
       return;
     }
     setSubmitting(true);
     setError("");
     setNotice("");
     try {
-      const res = await apiFetch(`${API_URL}/debt-transfers`, {
+      // 1. Lưu ảnh POD + chữ ký + GPS vào đơn giao hàng
+      await apiFetch(`${API_URL}/delivery-requests/${selectedTripId}/orders/${debtOrder.id}/pod`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pod_image_url: podCapture.podImageUrl.trim(),
+          pod_signature_url: podCapture.podSignatureUrl,
+          pod_gps_lat: podCapture.gpsLat,
+          pod_gps_lng: podCapture.gpsLng,
+        }),
+      });
+
+      // 2. Tạo yêu cầu chuyển nợ chờ Kế toán duyệt
+      const res = await apiFetch(`${API_URL}/debt-transfers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": `mobile-dt-${debtOrder.id}-${Date.now()}`,
+        },
         body: JSON.stringify({
           from_party_type: "EMPLOYEE",
           from_party_id: debtOrder.employee_id,
@@ -193,7 +271,7 @@ export default function MobileDeliveriesPage() {
           to_party_id: debtOrder.store_id,
           amount: getOrderNet(debtOrder),
           delivery_request_order_id: debtOrder.id,
-          pod_image_url: podUrl.trim(),
+          pod_image_url: podCapture.podImageUrl.trim(),
           require_approval: true,
           reason: debtReason.trim() || `Chuyển nợ đơn ${debtOrder.order_number} từ Mobile`,
         }),
@@ -202,9 +280,9 @@ export default function MobileDeliveriesPage() {
         const d = await res.json().catch(() => ({}));
         throw new Error(d.detail || "Không thể gửi yêu cầu chuyển công nợ.");
       }
-      setNotice(`Đã gửi yêu cầu chuyển nợ đơn ${debtOrder.order_number} (có POD) chờ Kế toán duyệt.`);
+      setNotice(`Đã gửi yêu cầu chuyển nợ đơn ${debtOrder.order_number} (kèm ảnh POD & chữ ký) chờ Kế toán duyệt.`);
       setDebtOrder(null);
-      setPodUrl("");
+      setPodCapture({ podImageUrl: "" });
       setDebtReason("");
       await loadTripDetail(selectedTripId);
     } catch (e) {
@@ -216,36 +294,39 @@ export default function MobileDeliveriesPage() {
 
   async function handleSubmitReturn() {
     if (!returnOrder || !selectedTripId || !returnOrder.employee_id) return;
-    if (!returnProdId || returnQty <= 0) {
-      setError("Vui lòng chọn sản phẩm và số lượng trả về > 0.");
+    const activeLines = returnLines.filter((l) => l.qty > 0);
+    if (activeLines.length === 0) {
+      setError("Vui lòng nhập số lượng trả (> 0) cho ít nhất 1 sản phẩm.");
       return;
     }
-    const lineAmt = returnUnitPrice > 0 ? returnQty * returnUnitPrice : getOrderNet(returnOrder);
+    const totalReturnAmt = activeLines.reduce((sum, l) => sum + l.qty * l.unit_price, 0);
+    const effectiveAmt = totalReturnAmt > 0 ? totalReturnAmt : getOrderNet(returnOrder);
     setSubmitting(true);
     setError("");
     setNotice("");
     try {
       const res = await apiFetch(`${API_URL}/delivery-returns`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": `mobile-ret-${returnOrder.id}-${Date.now()}`,
+        },
         body: JSON.stringify({
           delivery_request_id: selectedTripId,
           employee_id: returnOrder.employee_id,
           order_id: returnOrder.id,
-          amount: lineAmt,
+          amount: effectiveAmt,
           restore_stock: true,
           auto_receive: false,
-          note: `NVGH báo trả từ Mobile: ${returnReason}`,
-          items: [
-            {
-              product_id: returnProdId,
-              quantity: returnQty,
-              unit_price: returnUnitPrice,
-              amount: lineAmt,
-              item_condition: returnCondition,
-              reason: returnReason,
-            },
-          ],
+          note: `NVGH báo trả từ Mobile (${activeLines.length} SP): ${returnReason}`,
+          items: activeLines.map((l) => ({
+            product_id: l.product_id,
+            quantity: l.qty,
+            unit_price: l.unit_price,
+            amount: l.qty * l.unit_price,
+            item_condition: l.condition,
+            reason: returnReason,
+          })),
         }),
       });
       if (!res.ok) {
@@ -253,7 +334,7 @@ export default function MobileDeliveriesPage() {
         throw new Error(d.detail || "Không thể lập phiếu trả hàng.");
       }
       setNotice(
-        `Đã gửi phiếu trả hàng đơn ${returnOrder.order_number} (${returnCondition}) — Chờ Thủ kho kiểm đếm nhập kho FEFO.`
+        `Đã gửi phiếu trả hàng đơn ${returnOrder.order_number} (${activeLines.length} SP · ${formatVND(effectiveAmt)}) — Chờ Thủ kho kiểm đếm nhập kho FEFO.`
       );
       setReturnOrder(null);
       await loadTripDetail(selectedTripId);
@@ -387,7 +468,7 @@ export default function MobileDeliveriesPage() {
                       disabled={submitting}
                       onClick={() => {
                         setDebtOrder(ord);
-                        setPodUrl("");
+                        setPodCapture({ podImageUrl: "" });
                         setDebtReason("");
                       }}
                       className="inline-flex items-center justify-center gap-1 rounded border border-indigo-300 bg-indigo-50 px-2 py-2 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100"
@@ -397,18 +478,26 @@ export default function MobileDeliveriesPage() {
                     <button
                       type="button"
                       disabled={submitting}
-                      onClick={() => {
-                        setReturnOrder(ord);
-                        setReturnProdId(tripDetail?.items?.[0]?.product_id || 0);
-                        setReturnQty(1);
-                        setReturnUnitPrice(0);
-                        setReturnCondition("GOOD");
-                        setReturnReason("Khách từ chối nhận");
-                      }}
+                      onClick={() => openMultiReturnModal(ord)}
                       className="inline-flex items-center justify-center gap-1 rounded border border-rose-300 bg-rose-50 px-2 py-2 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
                     >
                       <RotateCcw size={13} /> Giao thiếu / Trả
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setQrOrder(ord)}
+                      className="inline-flex items-center justify-center gap-1 rounded border border-sky-300 bg-sky-50 px-2 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100"
+                    >
+                      <QrCode size={13} /> Hiện mã VietQR
+                    </button>
+                    <a
+                      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ord.customer_name || ord.customer_code || "")}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center justify-center gap-1 rounded border border-slate-300 bg-slate-50 px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      <MapPin size={13} /> Chỉ đường
+                    </a>
                   </div>
                 )}
               </div>
@@ -417,10 +506,10 @@ export default function MobileDeliveriesPage() {
         </div>
       )}
 
-      {/* Modal Chuyển nợ Cửa hàng (2 bước + POD) */}
+      {/* Modal Chuyển nợ Cửa hàng (2 bước + Chụp ảnh POD & Chữ ký thật) */}
       {debtOrder && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4">
-          <div className="w-full max-w-md overflow-hidden rounded-t-xl border border-slate-400 bg-white shadow-xl sm:rounded-lg">
+          <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-xl border border-slate-400 bg-white shadow-xl sm:rounded-lg">
             <div className="flex items-center justify-between bg-[#14263d] px-3 py-2 text-white">
               <div className="flex items-center gap-2">
                 <Camera size={16} className="text-red-500" />
@@ -436,18 +525,11 @@ export default function MobileDeliveriesPage() {
               <div className="rounded bg-slate-50 p-2 text-xs text-slate-700">
                 Số tiền chuyển nợ: <strong className="text-sky-700">{formatVND(getOrderNet(debtOrder))}</strong>
               </div>
-              <div>
-                <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                  Link / Mã ảnh ký nhận (POD) <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  value={podUrl}
-                  onChange={(e) => setPodUrl(e.target.value)}
-                  placeholder="https://... hoặc mã ảnh biên bản ký nhận"
-                  className={inputCls}
-                />
-              </div>
+              <PodCaptureWidget
+                orderNumber={debtOrder.order_number}
+                value={podCapture}
+                onChange={setPodCapture}
+              />
               <div>
                 <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
                   Ghi chú chuyển nợ
@@ -471,7 +553,7 @@ export default function MobileDeliveriesPage() {
               </button>
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || !podCapture.podImageUrl}
                 onClick={() => void handleSubmitDebtTransfer()}
                 className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white disabled:bg-slate-300"
               >
@@ -482,77 +564,77 @@ export default function MobileDeliveriesPage() {
         </div>
       )}
 
-      {/* Modal Trả hàng / Giao một phần (2 bước chờ Thủ kho) */}
+      {/* Modal Trả hàng / Giao một phần đa SKU (2 bước chờ Thủ kho) */}
       {returnOrder && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4">
-          <div className="w-full max-w-md overflow-hidden rounded-t-xl border border-slate-400 bg-white shadow-xl sm:rounded-lg">
+          <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-xl border border-slate-400 bg-white shadow-xl sm:rounded-lg">
             <div className="flex items-center justify-between bg-[#14263d] px-3 py-2 text-white">
               <div className="flex items-center gap-2">
                 <PackageMinus size={16} className="text-red-500" />
                 <span className="text-xs font-bold uppercase">
-                  Báo Giao Thiếu / Trả Hàng · {returnOrder.order_number}
+                  Báo Giao Thiếu / Trả Hàng (Đa SKU) · {returnOrder.order_number}
                 </span>
               </div>
               <button type="button" onClick={() => setReturnOrder(null)} className="p-1 text-white">
                 <X size={16} />
               </button>
             </div>
-            <div className="space-y-2.5 p-3">
-              <div>
-                <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                  Sản phẩm trả về
-                </label>
-                <select
-                  value={returnProdId}
-                  onChange={(e) => setReturnProdId(Number(e.target.value))}
-                  className={inputCls}
-                >
-                  {(tripDetail?.items || []).map((it) => (
-                    <option key={it.product_id} value={it.product_id}>
-                      {it.sku} - {it.product_name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                    Số lượng trả (hộp)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={returnQty}
-                    onChange={(e) => setReturnQty(Math.max(1, Number(e.target.value) || 1))}
-                    className={inputCls}
-                  />
-                </div>
-                <div>
-                  <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                    Đơn giá (đ)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={returnUnitPrice}
-                    onChange={(e) => setReturnUnitPrice(Math.max(0, Number(e.target.value) || 0))}
-                    className={inputCls}
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                  Tình trạng hàng
-                </label>
-                <select
-                  value={returnCondition}
-                  onChange={(e) => setReturnCondition(e.target.value as "GOOD" | "DAMAGED" | "EXPIRED")}
-                  className={inputCls}
-                >
-                  <option value="GOOD">GOOD - Nguyên vẹn (Nhập lại Lô FEFO)</option>
-                  <option value="DAMAGED">DAMAGED - Hỏng vận chuyển (Chờ Admin duyệt)</option>
-                  <option value="EXPIRED">EXPIRED - Hết hạn</option>
-                </select>
+            <div className="flex-1 overflow-y-auto space-y-2.5 p-3">
+              <div className="space-y-2">
+                {returnLines.map((line, idx) => (
+                  <div
+                    key={line.product_id}
+                    className={`rounded border p-2 text-xs ${line.qty > 0 ? "border-rose-300 bg-rose-50/40" : "border-slate-200 bg-white"}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-slate-800">{line.product_name}</div>
+                        <div className="text-[10px] text-slate-500">
+                          {line.sku} · Tối đa: {line.max_qty} · Giá gốc: {formatVND(line.unit_price)}
+                        </div>
+                      </div>
+                      <input
+                        type="number"
+                        min={0}
+                        max={line.max_qty}
+                        value={line.qty}
+                        onChange={(e) => {
+                          const v = Math.max(0, Math.min(line.max_qty, Number(e.target.value) || 0));
+                          setReturnLines((prev) => prev.map((it, i) => (i === idx ? { ...it, qty: v } : it)));
+                        }}
+                        className="w-16 rounded border border-slate-300 px-2 py-1 text-center text-xs font-bold"
+                        placeholder="0"
+                      />
+                    </div>
+                    {line.qty > 0 && (
+                      <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                        <select
+                          value={line.condition}
+                          onChange={(e) => {
+                            const c = e.target.value as "GOOD" | "DAMAGED" | "EXPIRED";
+                            setReturnLines((prev) => prev.map((it, i) => (i === idx ? { ...it, condition: c } : it)));
+                          }}
+                          className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px]"
+                        >
+                          <option value="GOOD">GOOD - Nguyên vẹn</option>
+                          <option value="DAMAGED">DAMAGED - Hỏng</option>
+                          <option value="EXPIRED">EXPIRED - Hết hạn</option>
+                        </select>
+                        <input
+                          type="number"
+                          min={0}
+                          value={line.unit_price}
+                          onChange={(e) => {
+                            const p = Math.max(0, Number(e.target.value) || 0);
+                            setReturnLines((prev) => prev.map((it, i) => (i === idx ? { ...it, unit_price: p } : it)));
+                          }}
+                          className="rounded border border-slate-300 bg-white px-2 py-1 text-right text-[11px]"
+                          placeholder="Đơn giá"
+                        />
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
               <div>
                 <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
@@ -565,6 +647,12 @@ export default function MobileDeliveriesPage() {
                   className={inputCls}
                 />
               </div>
+              <div className="flex items-center justify-between rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs">
+                <span className="text-slate-700">Tổng tiền hàng trả:</span>
+                <strong className="text-rose-700">
+                  {formatVND(returnLines.reduce((s, l) => s + l.qty * l.unit_price, 0))}
+                </strong>
+              </div>
             </div>
             <div className="flex items-center justify-between border-t border-slate-300 bg-slate-100 px-3 py-2">
               <button
@@ -576,11 +664,49 @@ export default function MobileDeliveriesPage() {
               </button>
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || returnLines.every((l) => l.qty <= 0)}
                 onClick={() => void handleSubmitReturn()}
                 className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white disabled:bg-slate-300"
               >
                 <CheckCircle2 size={13} /> Gửi phiếu chờ Thủ kho nhận
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Hiện mã VietQR thu tiền chuyển khoản */}
+      {qrOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-sm overflow-hidden rounded-lg border border-slate-400 bg-white shadow-xl">
+            <div className="flex items-center justify-between bg-[#14263d] px-3 py-2 text-white">
+              <div className="flex items-center gap-2">
+                <QrCode size={16} className="text-red-500" />
+                <span className="text-xs font-bold uppercase">
+                  VietQR Thanh toán · {qrOrder.order_number}
+                </span>
+              </div>
+              <button type="button" onClick={() => setQrOrder(null)} className="p-1 text-white">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="space-y-2 p-4 text-center">
+              <p className="text-xs font-semibold text-slate-800">{qrOrder.customer_name || qrOrder.customer_code}</p>
+              <p className="text-base font-bold text-sky-700">{formatVND(getOrderNet(qrOrder))}</p>
+              <p className="rounded bg-slate-100 px-2 py-1 font-mono text-[11px] text-slate-700">
+                Nội dung CK: <strong>TT {qrOrder.order_number}</strong>
+              </p>
+              <p className="text-[10px] text-slate-500">
+                Đưa khách hàng quét mã bằng ứng dụng ngân hàng để tự động đối soát sao kê.
+              </p>
+            </div>
+            <div className="flex justify-end border-t border-slate-300 bg-slate-100 px-3 py-2">
+              <button
+                type="button"
+                onClick={() => setQrOrder(null)}
+                className="rounded bg-red-700 px-3 py-1.5 text-xs font-semibold text-white"
+              >
+                Đóng
               </button>
             </div>
           </div>

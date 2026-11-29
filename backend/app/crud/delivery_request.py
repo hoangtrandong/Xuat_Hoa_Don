@@ -235,6 +235,24 @@ def _allocate(db: Session, request: DeliveryRequest, item: DeliveryRequestItem) 
     if not planned:
         raise ValueError(f"Sản phẩm {item.sku} chưa được chỉ định vị trí lấy hàng.")
 
+    # Pre-lock all referenced lots in deterministic order to avoid deadlocks
+    lot_ids_to_lock = sorted(
+        {
+            int(a["lot_id"])
+            for a in planned
+            if isinstance(a, dict) and a.get("lot_id") is not None
+        }
+    )
+    locked_lots: dict[int, InventoryLot] = {}
+    if lot_ids_to_lock:
+        for locked_lot in db.scalars(
+            select(InventoryLot)
+            .where(InventoryLot.id.in_(lot_ids_to_lock))
+            .order_by(InventoryLot.id.asc())
+            .with_for_update()
+        ).all():
+            locked_lots[locked_lot.id] = locked_lot
+
     planned_by_location: dict[int, int] = {}
     for allocation in planned:
         location_id = allocation.get("location_id") if isinstance(allocation, dict) else None
@@ -246,7 +264,7 @@ def _allocate(db: Session, request: DeliveryRequest, item: DeliveryRequestItem) 
         if not location or location.warehouse_id != request.warehouse_id or not location.is_active:
             raise ValueError(f"Vị trí lấy hàng của sản phẩm {item.sku} không hợp lệ.")
         if lot_id is not None:
-            lot = db.get(InventoryLot, lot_id)
+            lot = locked_lots.get(int(lot_id))
             if not lot or lot.warehouse_id != request.warehouse_id or lot.product_id != item.product_id or lot.location_id != location_id:
                 raise ValueError(f"Lô được chỉ định của sản phẩm {item.sku} không hợp lệ.")
             if (lot.quantity_on_hand - lot.locked_quantity
@@ -577,6 +595,8 @@ def transition(
     if action not in expected or request.status not in expected[action]:
         raise ValueError(f"Không thể {action} khi yêu cầu đang ở trạng thái {request.status}.")
     now = datetime.utcnow()
+    from app.services.accounting_period_service import ensure_period_not_locked
+    ensure_period_not_locked(db, now.date(), action_label=f"{action} phiếu xuất kho {request.code}")
     try:
         if action == "submit":
             for item in request.items:
@@ -588,14 +608,19 @@ def transition(
         elif action == "cancel":
             rollback_request_borrows(db, request.id)
             request.status, request.cancelled_at = "CANCELLED", now
-            from app.models.inventory import DeliveryOrder
-            for linked_do in db.scalars(
-                select(DeliveryOrder).where(DeliveryOrder.delivery_request_id == request.id)
-            ).all():
+            from app.models.inventory import DeliveryOrder, DeliveryOrderSource
+            linked_dos = db.scalars(
+                select(DeliveryOrder)
+                .options(selectinload(DeliveryOrder.sources))
+                .where(DeliveryOrder.delivery_request_id == request.id)
+            ).all()
+            for linked_do in linked_dos:
                 if linked_do.status == "ASSIGNED":
                     linked_do.status = "DRAFT"
                     linked_do.delivery_request_id = None
                     linked_do.updated_at = now
+                for src in linked_do.sources:
+                    src.delivery_request_order_id = None
         else:
             summaries = db.scalars(
                 select(DeliveryRequestEmployeeSummary).where(
@@ -621,6 +646,12 @@ def transition(
                         if not lot or lot.quantity_on_hand - lot.locked_quantity < qty:
                             raise ValueError("Tồn kho lô không đủ để hoàn tất yêu cầu.")
                         lot.quantity_on_hand -= qty
+                    elif allocation.location_id is not None:
+                        avail = _available_at_location(
+                            db, request.warehouse_id, item.product_id, allocation.location_id, request.id
+                        )
+                        if avail < qty:
+                            raise ValueError(f"Tồn kho sản phẩm {item.sku} tại vị trí không đủ để hoàn tất yêu cầu.")
                     db.add(InventoryTransaction(
                         code=f"ITT-{now:%y%m%d%H%M%S}-{uuid4().hex[:6].upper()}",
                         type="OUT", warehouse_id=request.warehouse_id, product_id=item.product_id,
@@ -1010,7 +1041,10 @@ def list_daily_settlements(
             selectinload(DeliveryReturn.employee),
             selectinload(DeliveryReturn.items).selectinload(DeliveryReturnItem.product).selectinload(Product.unit),
         )
-        .where(DeliveryReturn.delivery_request_id.in_([request.id for request in requests]))
+        .where(
+            DeliveryReturn.delivery_request_id.in_([request.id for request in requests]),
+            DeliveryReturn.status.in_(("WAREHOUSE_RECEIVED", "APPROVED")),
+        )
     ).all()
     returns_by_request: dict[int, list[DeliveryReturn]] = {}
     for return_record in returns:
@@ -1588,19 +1622,34 @@ def match_statements(
             matched_count += 1
             already_paid = matched_order.payment_status in ("PAID", "PAID_BANK", "PAID_CASH")
             if auto_confirm and not already_paid and confidence >= 0.8:
-                settle_order_pay(
+                from app.crud import bank_receipt as bank_receipt_crud
+                from app.schemas.bank_receipt import BankReceiptCreate, PaymentAllocationItem
+                receipt = bank_receipt_crud.create_bank_receipt(
                     db,
-                    request_id=request_id,
-                    order_id=matched_order.id,
-                    payment_method="BANK",
-                    paid_amount=amount,
-                    bank_ref=ref_no,
-                    note=f"Khớp tự động từ sao kê: {desc}",
+                    BankReceiptCreate(
+                        bank_name="AUTO_STATEMENT",
+                        account_number="STATEMENT_MATCH",
+                        ref_number=ref_no or f"STMT-{matched_order.id}-{uuid4().hex[:6].upper()}",
+                        transaction_date=datetime.utcnow().date(),
+                        amount=amount,
+                        description=desc or f"Khớp tự động đơn {matched_order.order_number}",
+                        store_id=matched_order.store_id,
+                        customer_code=matched_order.customer_code,
+                        customer_name=matched_order.customer_name,
+                        allocations=[
+                            PaymentAllocationItem(
+                                order_id=matched_order.id,
+                                amount=amount,
+                                note=f"Khớp tự động từ sao kê: {desc}",
+                            )
+                        ],
+                    ),
                     created_by=created_by,
                 )
-                auto_confirmed_count += 1
-                already_paid = True
-                msg += " (Đã tự động xác nhận)"
+                if receipt:
+                    auto_confirmed_count += 1
+                    already_paid = True
+                    msg += " (Đã tự động tạo phiếu thu CK & phân bổ)"
 
             results.append({
                 "statement_ref": ref_no,
@@ -1643,6 +1692,103 @@ def match_statements(
     }
 
 
+def override_item_allocations(
+    db: Session,
+    request_id: int,
+    item_id: int,
+    planned_allocations: list[dict],
+    reason: str | None = None,
+    performed_by: str | None = None,
+) -> DeliveryRequest:
+    """Allow warehouse staff in RECEIVED status to swap FEFO lots/locations with row locks."""
+    request = db.scalar(
+        select(DeliveryRequest)
+        .options(
+            selectinload(DeliveryRequest.items).selectinload(DeliveryRequestItem.allocations),
+            selectinload(DeliveryRequest.items).selectinload(DeliveryRequestItem.product),
+        )
+        .where(DeliveryRequest.id == request_id)
+        .with_for_update()
+    )
+    if not request:
+        raise ValueError("Không tìm thấy yêu cầu xuất kho.")
+    if request.status not in ("SUBMITTED", "RECEIVED"):
+        raise ValueError("Chỉ được điều chỉnh lô/vị trí khi phiếu đang ở trạng thái SUBMITTED hoặc RECEIVED.")
+    target_item = next((it for it in request.items if it.id == item_id), None)
+    if not target_item:
+        raise ValueError("Không tìm thấy dòng sản phẩm trong phiếu xuất kho.")
+
+    from app.services.accounting_period_service import ensure_period_not_locked
+    ensure_period_not_locked(db, datetime.utcnow().date(), action_label=f"điều chỉnh lô FEFO phiếu {request.code}")
+
+    target_item.planned_allocations = planned_allocations
+    _allocate(db, request, target_item)
+    if reason and reason.strip():
+        note_entry = f"[Override FEFO {target_item.sku} by {performed_by or 'warehouse'}: {reason.strip()}]"
+        request.note = f"{request.note} | {note_entry}" if request.note else note_entry
+    db.commit()
+    return get(db, request_id)
+
+
+def close_trip_settlement(
+    db: Session,
+    request_id: int,
+    note: str | None = None,
+    performed_by: str | None = None,
+    force_with_variance_reason: str | None = None,
+) -> dict:
+    """Verify 4-way balance and lock `DeliveryRequest.settled_at` so trip cannot be altered."""
+    request = db.scalar(
+        select(DeliveryRequest).where(DeliveryRequest.id == request_id).with_for_update()
+    )
+    if not request:
+        raise ValueError("Không tìm thấy chuyến giao hàng / phiếu xuất.")
+    if request.status != "COMPLETED":
+        raise ValueError("Chỉ có thể chốt quyết toán cho chuyến đã hoàn tất xuất kho (COMPLETED).")
+    if request.settled_at is not None:
+        raise ValueError("Chuyến giao hàng này đã được chốt quyết toán trước đó.")
+
+    now = datetime.utcnow()
+    from app.services.accounting_period_service import ensure_period_not_locked
+    ensure_period_not_locked(db, (request.completed_at or now).date(), action_label=f"chốt quyết toán chuyến {request.code}")
+
+    settlement = get_settlement(db, request_id)
+    total_issued = float(settlement.get("total_amount", 0.0) or 0.0)
+    paid_cash = float(settlement.get("total_paid_cash", 0.0) or 0.0)
+    paid_bank = float(settlement.get("total_paid_bank", 0.0) or 0.0)
+    transferred_debt = float(settlement.get("total_transferred_debt", 0.0) or 0.0)
+    returned_amount = float(settlement.get("total_returned", 0.0) or 0.0)
+    accounted_total = round(paid_cash + paid_bank + transferred_debt + returned_amount, 2)
+    variance = round(total_issued - accounted_total, 2)
+
+    if abs(variance) > 1.0 and not (force_with_variance_reason and force_with_variance_reason.strip()):
+        raise ValueError(
+            f"Chuyến {request.code} còn chênh lệch {variance:,.0f}đ chưa đối soát "
+            f"(Tổng xuất: {total_issued:,.0f}đ, Đã hạch toán: {accounted_total:,.0f}đ). "
+            "Vui lòng thu đủ/hoàn hàng hoặc nhập lý do xác nhận chênh lệch."
+        )
+
+    request.settled_at = now
+    request.settled_by = performed_by or "system"
+    final_note_parts = []
+    if note and note.strip():
+        final_note_parts.append(note.strip())
+    if force_with_variance_reason and force_with_variance_reason.strip():
+        final_note_parts.append(f"Chốt có chênh lệch ({variance:,.0f}đ): {force_with_variance_reason.strip()}")
+    request.settlement_note = " | ".join(final_note_parts) or None
+    db.commit()
+    return {
+        "request_id": request.id,
+        "code": request.code,
+        "settled_at": request.settled_at.isoformat(),
+        "settled_by": request.settled_by,
+        "settlement_note": request.settlement_note,
+        "total_issued": total_issued,
+        "accounted_total": accounted_total,
+        "variance": variance,
+    }
+
+
 class DeliveryRequestCRUD:
     create = staticmethod(create)
     update = staticmethod(update)
@@ -1657,6 +1803,8 @@ class DeliveryRequestCRUD:
     settle_order_pay = staticmethod(settle_order_pay)
     match_statements = staticmethod(match_statements)
     import_orders_for_request = staticmethod(import_orders_for_request)
+    override_item_allocations = staticmethod(override_item_allocations)
+    close_trip_settlement = staticmethod(close_trip_settlement)
 
 
 delivery_request = DeliveryRequestCRUD()

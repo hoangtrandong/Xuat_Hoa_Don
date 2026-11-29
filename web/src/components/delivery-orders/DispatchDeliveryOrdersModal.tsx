@@ -28,6 +28,17 @@ interface EmployeeOpt {
   status: string;
 }
 
+interface VehicleOpt {
+  id: number;
+  code: string;
+  plate_number: string;
+  name: string;
+  vehicle_type: string;
+  max_weight_kg: number;
+  default_driver_id: number | null;
+  is_active: boolean;
+}
+
 interface DispatchPreviewPick {
   lot_id: number | null;
   location_code: string | null;
@@ -104,9 +115,12 @@ export default function DispatchDeliveryOrdersModal({
 }: DispatchDeliveryOrdersModalProps) {
   const [warehouses, setWarehouses] = useState<WarehouseOpt[]>([]);
   const [employees, setEmployees] = useState<EmployeeOpt[]>([]);
+  const [vehicles, setVehicles] = useState<VehicleOpt[]>([]);
 
   const [warehouseId, setWarehouseId] = useState<string>("");
   const [employeeId, setEmployeeId] = useState<string>("");
+  const [vehicleId, setVehicleId] = useState<string>("");
+  const [driverId, setDriverId] = useState<string>("");
   const [routeCode, setRouteCode] = useState("");
   const [note, setNote] = useState("");
   const [submitToWarehouse, setSubmitToWarehouse] = useState(true);
@@ -131,9 +145,10 @@ export default function DispatchDeliveryOrdersModal({
     setRouteCode(routes.length > 0 ? routes.join(", ").slice(0, 60) : "");
     async function loadOptions() {
       try {
-        const [whRes, empRes] = await Promise.all([
+        const [whRes, empRes, vehRes] = await Promise.all([
           apiFetch(`${API_URL}/inventory/warehouses/`),
           apiFetch(`${API_URL}/employees/?limit=5000`),
+          apiFetch(`${API_URL}/vehicles/?active_only=true`),
         ]);
         if (whRes.ok) {
           const whs: WarehouseOpt[] = await whRes.json();
@@ -145,6 +160,10 @@ export default function DispatchDeliveryOrdersModal({
         if (empRes.ok) {
           const emps: EmployeeOpt[] = await empRes.json();
           setEmployees(emps.filter((e) => e.status === "active"));
+        }
+        if (vehRes.ok) {
+          const vehs: VehicleOpt[] = await vehRes.json();
+          setVehicles(vehs.filter((v) => v.is_active));
         }
       } catch {
         setError("Không thể tải danh sách Kho / Nhân viên.");
@@ -214,6 +233,8 @@ export default function DispatchDeliveryOrdersModal({
           delivery_order_ids: selectedDOs.map((d) => d.id),
           warehouse_id: Number(warehouseId),
           employee_id: Number(employeeId),
+          vehicle_id: vehicleId ? Number(vehicleId) : undefined,
+          driver_id: driverId ? Number(driverId) : undefined,
           route_code: routeCode.trim() || undefined,
           note: note.trim() || undefined,
           submit_to_warehouse: submitToWarehouse,
@@ -321,6 +342,49 @@ export default function DispatchDeliveryOrdersModal({
                 {employees.map((emp) => (
                   <option key={emp.id} value={emp.id}>
                     {emp.code} - {emp.name} {emp.position ? `(${emp.position})` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                3. Xe giao hàng (Tải trọng)
+              </label>
+              <select
+                value={vehicleId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setVehicleId(val);
+                  const found = vehicles.find((v) => String(v.id) === val);
+                  if (found?.default_driver_id && !driverId) {
+                    setDriverId(String(found.default_driver_id));
+                  }
+                }}
+                className={inputCls}
+              >
+                <option value="">-- Không chọn xe --</option>
+                {vehicles.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.plate_number} - {v.name} ({v.max_weight_kg > 0 ? `${formatNumber(v.max_weight_kg)} kg` : v.vehicle_type})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                4. Tài xế phụ trách
+              </label>
+              <select
+                value={driverId}
+                onChange={(e) => setDriverId(e.target.value)}
+                className={inputCls}
+              >
+                <option value="">-- Dùng chung NVGH --</option>
+                {employees.map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.code} - {emp.name}
                   </option>
                 ))}
               </select>

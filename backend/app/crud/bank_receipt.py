@@ -176,8 +176,13 @@ def get_allocatable_orders_for_store(
     results = []
     for order in orders:
         allocated = float(alloc_sums.get(order.id, 0.0))
-        total_amt = float(order.amount)
-        remaining = max(0.0, total_amt - allocated)
+        returned_amt = float(getattr(order, "returned_amount", 0.0) or 0.0)
+        net_amt = (
+            float(order.net_amount)
+            if getattr(order, "net_amount", None) is not None
+            else max(0.0, float(order.amount) - returned_amt)
+        )
+        remaining = max(0.0, net_amt - allocated)
         if remaining > 0.01:
             results.append({
                 "id": order.id,
@@ -190,7 +195,7 @@ def get_allocatable_orders_for_store(
                 "employee_id": order.employee_id,
                 "employee_code": order.employee_code,
                 "employee_name": order.employee_name,
-                "total_amount": total_amt,
+                "total_amount": net_amt,
                 "allocated_amount": allocated,
                 "remaining_amount": round(remaining, 2),
                 "payment_status": order.payment_status,
@@ -211,6 +216,7 @@ def get_allocatable_employee_days_for_store(
         ).where(
             DeliveryRequest.status == "COMPLETED",
             DeliveryRequest.completed_at.is_not(None),
+            DeliveryRequest.settled_at.is_(None),
         )
     ).one()
     min_completed_at, max_completed_at = completed_at_range
@@ -222,7 +228,14 @@ def get_allocatable_employee_days_for_store(
     utc_offset = timedelta(hours=7)
     from_date = (min_completed_at.replace(tzinfo=timezone.utc) + utc_offset).date()
     to_date = (max_completed_at.replace(tzinfo=timezone.utc) + utc_offset).date()
-    settlements = list_daily_settlements(db, from_date, to_date)
+
+    # Chunk into <= 90-day windows to never trigger list_daily_settlements's 93-day guard
+    settlements: list[dict] = []
+    chunk_start = from_date
+    while chunk_start <= to_date:
+        chunk_end = min(to_date, chunk_start + timedelta(days=89))
+        settlements.extend(list_daily_settlements(db, chunk_start, chunk_end))
+        chunk_start = chunk_end + timedelta(days=1)
     employee_ids = {
         row["employee_id"]
         for row in settlements

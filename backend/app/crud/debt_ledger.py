@@ -368,8 +368,13 @@ def create_debt_transfer(
             raise ValueError(f"Không tìm thấy {label} {action} công nợ.")
         return party
 
-    source = lock_party(from_type, from_party_id, "chuyển")
-    recipient = lock_party(to_type, to_party_id, "nhận")
+    # Canonical lock ordering by (party_type, party_id) to prevent deadlocks
+    pair = sorted([(from_type, from_party_id, "chuyển"), (to_type, to_party_id, "nhận")], key=lambda x: (x[0], x[1]))
+    locked_map = {(pt, pid): lock_party(pt, pid, lbl) for pt, pid, lbl in pair}
+    source = locked_map[(from_type, from_party_id)]
+    recipient = locked_map[(to_type, to_party_id)]
+    from app.services.accounting_period_service import ensure_period_not_locked
+    ensure_period_not_locked(db, datetime.utcnow().date(), action_label="tạo chuyển công nợ")
     source_balance = (
         get_employee_balance(db, from_party_id)
         if from_type == "EMPLOYEE"

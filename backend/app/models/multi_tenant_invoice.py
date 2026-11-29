@@ -103,6 +103,9 @@ class DistributorInvoiceConfig(Base):
     product_code_source: Mapped[str] = mapped_column(
         String(30), default="SUPPLIER_SKU"
     )  # SUPPLIER_SKU | DISTRIBUTOR_SKU
+    invoice_qty_source: Mapped[str] = mapped_column(
+        String(20), default="DELIVERED"
+    )  # ORDERED | DELIVERED
     default_payment_method: Mapped[str] = mapped_column(String(30), default="TM/CK")
     seller_bank_account: Mapped[str | None] = mapped_column(String(60))
     seller_bank_name: Mapped[str | None] = mapped_column(String(160))

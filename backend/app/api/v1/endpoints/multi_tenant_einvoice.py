@@ -2290,6 +2290,35 @@ def issue_einvoices(
         payload.distributor_id,
         require_for_write=True,
     )
+    # Chặn xuất trùng hóa đơn ORIGINAL cho các đơn hàng đã phát hành trước đó
+    requested_upper = {
+        str(num).strip().upper()
+        for num in (payload.order_numbers or [])
+        if str(num).strip()
+    }
+    if requested_upper:
+        existing_invs = db.scalars(
+            select(IssuedInvoice).where(
+                IssuedInvoice.distributor_id == effective_dist_id,
+                IssuedInvoice.invoice_type == "ORIGINAL",
+                IssuedInvoice.status.notin_(("CANCELLED", "REPLACED")),
+            )
+        ).all()
+        already_issued: set[str] = set()
+        for ex in existing_invs:
+            for snum in (ex.source_order_numbers or []):
+                s_up = str(snum).strip().upper()
+                if s_up in requested_upper:
+                    already_issued.add(s_up)
+        if already_issued:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Các đơn hàng đã được xuất hóa đơn trước đó: {', '.join(sorted(already_issued))}. "
+                    "Không thể phát hành trùng; vui lòng dùng chức năng Điều chỉnh/Thay thế hóa đơn."
+                ),
+            )
+
     dist, cfg = _resolve_distributor_and_invoice_config(db, effective_dist_id, payload.invoice_config_id)
     docs = InvoiceFormEngine.build_invoice_previews(
         db=db,
@@ -2381,6 +2410,20 @@ def issue_einvoices(
                 )
             )
 
+        # Đồng bộ ngược trạng thái đã xuất HĐĐT sang DeliveryRequestOrder để hook trả hàng tự gắn cờ ADJUSTMENT_REQUIRED
+        if doc.source_order_numbers:
+            from app.models.inventory import DeliveryRequestOrder
+            src_upper = [str(n).strip().upper() for n in doc.source_order_numbers if str(n).strip()]
+            if src_upper:
+                matched_dros = db.scalars(
+                    select(DeliveryRequestOrder).where(
+                        func.upper(DeliveryRequestOrder.order_number).in_(src_upper)
+                    )
+                ).all()
+                for dro in matched_dros:
+                    dro.einvoice_status = "ISSUED"
+                    dro.issued_invoice_id = inv.id
+
         created_invoices.append(
             {
                 "id": inv.id,
@@ -2402,6 +2445,37 @@ def issue_einvoices(
         "issued_count": len(created_invoices),
         "invoices": created_invoices,
     }
+
+
+@router.get("/adjustment-required")
+def list_adjustment_required_orders(
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    """Danh sách đơn hàng đã xuất HĐĐT nhưng phát sinh trả hàng sau xuất HĐ (cần xuất HĐ điều chỉnh giảm NĐ 123)."""
+    from app.models.inventory import DeliveryRequestOrder
+    rows = db.scalars(
+        select(DeliveryRequestOrder)
+        .where(DeliveryRequestOrder.einvoice_status == "ADJUSTMENT_REQUIRED")
+        .order_by(DeliveryRequestOrder.id.desc())
+        .limit(limit)
+    ).all()
+    return [
+        {
+            "order_id": r.id,
+            "delivery_request_id": r.delivery_request_id,
+            "order_number": r.order_number,
+            "customer_code": r.customer_code,
+            "customer_name": r.customer_name,
+            "amount": float(r.amount or 0),
+            "returned_amount": float(r.returned_amount or 0),
+            "net_amount": float(r.net_amount) if r.net_amount is not None else float(r.amount or 0),
+            "einvoice_status": r.einvoice_status,
+            "issued_invoice_id": r.issued_invoice_id,
+        }
+        for r in rows
+    ]
 
 
 @router.get("/issued")

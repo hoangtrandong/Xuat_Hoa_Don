@@ -258,6 +258,8 @@ class DeliveryRequest(Base):
     received_at: Mapped[datetime | None] = mapped_column(DateTime)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime)
     settled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    settled_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    settlement_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
@@ -417,7 +419,12 @@ class DeliveryRequestOrder(Base):
     paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     pod_image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    pod_signature_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    pod_gps_lat: Mapped[float | None] = mapped_column(nullable=True)
+    pod_gps_lng: Mapped[float | None] = mapped_column(nullable=True)
+    pod_captured_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     einvoice_status: Mapped[str] = mapped_column(String(30), default="NOT_ISSUED", index=True)  # NOT_ISSUED | ISSUED | ADJUSTMENT_REQUIRED | ADJUSTED
+    issued_invoice_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     note: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 

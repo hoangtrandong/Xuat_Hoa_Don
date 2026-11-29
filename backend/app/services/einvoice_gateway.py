@@ -4,7 +4,7 @@ from datetime import datetime
 import hashlib
 from typing import Any
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
@@ -580,6 +580,36 @@ class InvoiceFormEngine:
             ).all()
             products_by_sku = {p.sku: p for p in prod_rows}
 
+        # Nếu cấu hình xuất HĐĐT theo thực giao (DELIVERED), tra cứu số lượng trả hàng đã nhập kho
+        effective_qty_source = (getattr(config, "invoice_qty_source", None) or "DELIVERED").upper()
+        returned_qty_by_order_sku: dict[tuple[str, str], float] = defaultdict(float)
+        if effective_qty_source == "DELIVERED":
+            from app.models.inventory import DeliveryRequestOrder
+            from app.models.finance import DeliveryReturn, DeliveryReturnItem
+
+            upper_order_nums = list({(s.order_number or "").strip().upper() for s in snapshots if s.order_number})
+            if upper_order_nums:
+                ret_rows = db.execute(
+                    select(
+                        DeliveryRequestOrder.order_number,
+                        Product.sku,
+                        func.coalesce(
+                            DeliveryReturnItem.actual_received_qty,
+                            DeliveryReturnItem.quantity,
+                        ),
+                    )
+                    .join(DeliveryReturn, DeliveryReturn.id == DeliveryReturnItem.delivery_return_id)
+                    .join(DeliveryRequestOrder, DeliveryRequestOrder.id == DeliveryReturn.order_id)
+                    .join(Product, Product.id == DeliveryReturnItem.product_id)
+                    .where(
+                        func.upper(DeliveryRequestOrder.order_number).in_(upper_order_nums),
+                        DeliveryReturn.status.in_(("WAREHOUSE_RECEIVED", "APPROVED")),
+                    )
+                ).all()
+                for ord_num, sku_code, ret_q in ret_rows:
+                    if ord_num and sku_code and ret_q:
+                        returned_qty_by_order_sku[(ord_num.strip().upper(), sku_code.strip().upper())] += float(ret_q)
+
         # Phân nhóm đơn hàng:
         # - Nếu config.combine_orders == True: Gộp các đơn hàng có cùng Mã khách hàng thành 1 Hóa đơn
         # - Nếu config.combine_orders == False: Mỗi đơn hàng sinh ra 1 Hóa đơn riêng biệt
@@ -647,6 +677,7 @@ class InvoiceFormEngine:
             total_sub_before_tax = 0.0
             total_discount = 0.0
             total_vat = 0.0
+            discount_by_vat_rate: dict[float, float] = defaultdict(float)
             promo_notes: list[str] = []
             order_discount_allocations = _allocate_order_discounts(group_rows)
 
@@ -670,6 +701,13 @@ class InvoiceFormEngine:
                     prod_obj.unit.name if (prod_obj and prod_obj.unit) else "Hộp",
                 )
                 qty = _safe_float(raw, ("Số lượng", "quantity", "qty"), 0.0)
+                if effective_qty_source == "DELIVERED" and row.order_number and raw_sku:
+                    ret_key = (row.order_number.strip().upper(), raw_sku.strip().upper())
+                    ret_deduct = returned_qty_by_order_sku.get(ret_key, 0.0)
+                    if ret_deduct > 0:
+                        applied_deduct = min(qty, ret_deduct)
+                        qty = max(0.0, qty - applied_deduct)
+                        returned_qty_by_order_sku[ret_key] = max(0.0, ret_deduct - applied_deduct)
                 promo_qty = _safe_float(
                     raw, ("Số lượng KM", "promotionQuantity", "freeQuantity", "giftQuantity"), 0.0
                 )
@@ -679,7 +717,12 @@ class InvoiceFormEngine:
                     price = round(gross_val / qty, 2)
                 disc_amt = _safe_float(raw, ("Số tiền CK", "discountAmount", "totalDiscount"), 0.0)
                 order_disc_amt = order_discount_allocations.get(row.id, 0.0)
-                vat_rate = _safe_float(raw, ("Thuế suất", "vatRate"), config.default_vat_rate)
+                product_default_vat = (
+                    float(prod_obj.vat_rate)
+                    if (prod_obj is not None and getattr(prod_obj, "vat_rate", None) is not None)
+                    else config.default_vat_rate
+                )
+                vat_rate = _safe_float(raw, ("Thuế suất", "vatRate"), product_default_vat)
 
                 if qty > 0:
                     line_gross = round(qty * price) if price > 0 else round(gross_val)
@@ -715,6 +758,8 @@ class InvoiceFormEngine:
                     line_no += 1
                     total_sub_before_tax += amt_before_tax
                     total_discount += line_discount
+                    if config.discount_display == "TOTAL_BOTTOM" and line_discount > 0:
+                        discount_by_vat_rate[vat_rate] += line_discount
                     total_vat += vat_amt
 
                 # Xử lý hàng khuyến mãi theo quy tắc riêng của NPP
@@ -767,13 +812,18 @@ class InvoiceFormEngine:
                             )
                         )
                         line_no += 1
-                        total_discount += promo_val
                     elif config.promo_handling == "NOTE_ONLY":
                         promo_notes.append(f"{display_name}: {promo_qty:g} {unit_name}")
 
             # Nếu NPP chọn hiển thị chiết khấu tổng ở cuối hóa đơn (TOTAL_BOTTOM)
             if config.discount_display == "TOTAL_BOTTOM" and total_discount > 0:
-                vat_reduction = round(total_discount * (config.default_vat_rate / 100.0))
+                if discount_by_vat_rate:
+                    vat_reduction = sum(
+                        round(d_amt * (rate / 100.0))
+                        for rate, d_amt in discount_by_vat_rate.items()
+                    )
+                else:
+                    vat_reduction = round(total_discount * (config.default_vat_rate / 100.0))
                 total_sub_before_tax = max(0.0, total_sub_before_tax - total_discount)
                 total_vat = max(0.0, total_vat - vat_reduction)
                 items.append(

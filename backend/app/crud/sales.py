@@ -3,13 +3,13 @@ from sqlalchemy.orm import Session
 from typing import List, Optional
 from datetime import datetime
 
+from app.core.sequence import next_document_code
 from app.models.sales import SalesOrder, SalesOrderItem
 from app.schemas.sales import SalesOrderCreate
 
 
-def _generate_code() -> str:
-    ts = datetime.utcnow()
-    return f"SO-{ts:%y%m%d}-{ts:%H%M%S}"
+def _generate_code(db: Session) -> str:
+    return next_document_code(db, "SO")
 
 
 def get(db: Session, order_id: int) -> Optional[SalesOrder]:
@@ -29,7 +29,7 @@ def create(db: Session, obj_in: SalesOrderCreate, employee_id: Optional[int] = N
     subtotal = sum(i.quantity * i.price * (1 - i.discount / 100) for i in obj_in.items)
     total = subtotal
     order = SalesOrder(
-        code=_generate_code(),
+        code=_generate_code(db),
         customer_id=obj_in.customer_id,
         employee_id=employee_id,
         warehouse_id=obj_in.warehouse_id,

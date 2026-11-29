@@ -77,21 +77,62 @@ def create_location_transfer(db: Session, payload, created_by: str = "system") -
     return transfer
 
 
+def _active_reserved_for_lot(db: Session, lot_id: int) -> int:
+    from app.models.inventory import DeliveryAllocation, DeliveryRequest, DeliveryRequestItem
+
+    return int(
+        db.scalar(
+            select(func.coalesce(func.sum(DeliveryAllocation.allocated_quantity), 0))
+            .join(DeliveryRequestItem, DeliveryRequestItem.id == DeliveryAllocation.item_id)
+            .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestItem.request_id)
+            .where(
+                DeliveryAllocation.lot_id == lot_id,
+                DeliveryRequest.status.in_(("DRAFT", "SUBMITTED", "RECEIVED")),
+            )
+        )
+        or 0
+    )
+
+
+def _active_reserved_for_product_warehouse(db: Session, warehouse_id: int, product_id: int) -> int:
+    from app.models.inventory import DeliveryAllocation, DeliveryRequest, DeliveryRequestItem
+
+    return int(
+        db.scalar(
+            select(func.coalesce(func.sum(DeliveryAllocation.allocated_quantity), 0))
+            .join(DeliveryRequestItem, DeliveryRequestItem.id == DeliveryAllocation.item_id)
+            .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestItem.request_id)
+            .where(
+                DeliveryRequest.warehouse_id == warehouse_id,
+                DeliveryRequestItem.product_id == product_id,
+                DeliveryRequest.status.in_(("DRAFT", "SUBMITTED", "RECEIVED")),
+            )
+        )
+        or 0
+    )
+
+
 def confirm_location_transfer(db: Session, transfer_id: int) -> InventoryTransfer:
-    transfer = db.get(InventoryTransfer, transfer_id)
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    transfer = db.scalar(
+        select(InventoryTransfer).where(InventoryTransfer.id == transfer_id).with_for_update()
+    )
     if not transfer:
         raise ValueError("Không tìm thấy phiếu điều chuyển.")
     if transfer.status != "DRAFT":
         raise ValueError("Chỉ phiếu nháp mới được xác nhận.")
     now = datetime.utcnow()
+    ensure_period_not_locked(db, now.date(), action_label="xác nhận điều chuyển vị trí kho")
     transfer_code = transfer.code
     for item in transfer.items:
         source_lot = db.scalar(select(InventoryLot).where(
             InventoryLot.id == item.lot_id,
             InventoryLot.location_id == item.source_location_id,
         ).with_for_update())
-        if not source_lot or source_lot.quantity_on_hand - source_lot.locked_quantity < item.quantity:
-            raise ValueError("Tồn tại vị trí nguồn không đủ để điều chuyển.")
+        reserved_qty = _active_reserved_for_lot(db, source_lot.id) if source_lot else 0
+        if not source_lot or source_lot.quantity_on_hand - source_lot.locked_quantity - reserved_qty < item.quantity:
+            raise ValueError("Tồn khả dụng (sau trừ hàng đã giữ chỗ cho phiếu xuất) tại vị trí nguồn không đủ để điều chuyển.")
         destination_lot = db.scalar(select(InventoryLot).where(
             InventoryLot.warehouse_id == transfer.warehouse_id,
             InventoryLot.product_id == item.product_id,
@@ -136,12 +177,20 @@ def confirm_location_transfer(db: Session, transfer_id: int) -> InventoryTransfe
 
 
 def adjust_stock(db: Session, obj_in: StockAdjust, created_by: str = "system") -> InventoryTransaction:
+    from app.services.accounting_period_service import ensure_period_not_locked
+
     obj_in = obj_in.model_copy(update={"product_id": canonical_product_id(db, obj_in.product_id)})
     if not db.get(Warehouse, obj_in.warehouse_id):
         raise ValueError("Không tìm thấy kho.")
-    if obj_in.quantity < 1:
-        raise ValueError("Số lượng phải lớn hơn 0.")
-    qty = obj_in.quantity if obj_in.type in ("IN", "OPENING") else -obj_in.quantity
+    ensure_period_not_locked(db, datetime.utcnow().date(), action_label="điều chỉnh/nhập xuất kho")
+    if obj_in.type == "ADJUST":
+        if obj_in.quantity == 0:
+            raise ValueError("Số lượng điều chỉnh phải khác 0.")
+        qty = obj_in.quantity
+    else:
+        if obj_in.quantity < 1:
+            raise ValueError("Số lượng phải lớn hơn 0.")
+        qty = obj_in.quantity if obj_in.type in ("IN", "OPENING") else -obj_in.quantity
     lot = None
     if obj_in.lot_number is not None or obj_in.location_id is not None or obj_in.expiry_date is not None:
         lot = db.scalar(select(InventoryLot).where(
@@ -161,10 +210,12 @@ def adjust_stock(db: Session, obj_in: StockAdjust, created_by: str = "system") -
             db.flush()
         if obj_in.expiry_date is not None:
             lot.expiry_date = obj_in.expiry_date
-        if qty < 0 and lot.quantity_on_hand - lot.locked_quantity < obj_in.quantity:
-            raise ValueError("Số lượng xuất vượt quá tồn khả dụng của lô.")
+        if qty < 0:
+            reserved_lot = _active_reserved_for_lot(db, lot.id)
+            if lot.quantity_on_hand - lot.locked_quantity - reserved_lot < abs(qty):
+                raise ValueError("Số lượng xuất vượt quá tồn khả dụng của lô (đã trừ hàng giữ chỗ).")
         lot.quantity_on_hand += qty
-    if obj_in.type in ("OUT", "ADJUST"):
+    if qty < 0:
         current_stock = db.scalar(
             select(func.coalesce(func.sum(InventoryTransaction.quantity), 0))
             .where(
@@ -178,8 +229,9 @@ def adjust_stock(db: Session, obj_in: StockAdjust, created_by: str = "system") -
                 InventoryLot.warehouse_id == obj_in.warehouse_id,
             )
         )
-        if obj_in.quantity > int(current_stock or 0) - int(locked_stock or 0):
-            raise ValueError("Số lượng xuất vượt quá tồn kho.")
+        reserved_stock = _active_reserved_for_product_warehouse(db, obj_in.warehouse_id, obj_in.product_id)
+        if abs(qty) > int(current_stock or 0) - int(locked_stock or 0) - reserved_stock:
+            raise ValueError("Số lượng xuất vượt quá tồn kho khả dụng (đã trừ hàng giữ chỗ).")
     ref_type = obj_in.ref_type or ("SO" if obj_in.type == "OUT" else "ADJ")
     txn = InventoryTransaction(
         code=_generate_code(),

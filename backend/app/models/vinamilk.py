@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import Boolean, Date, DateTime, Index, Integer, JSON, String, Text
+from sqlalchemy import Boolean, Date, DateTime, Float, Index, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -42,6 +42,11 @@ class VinamilkOrderSnapshot(Base):
     synced_from: Mapped[date] = mapped_column(Date)
     synced_to: Mapped[date] = mapped_column(Date)
     synced_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    credit_approval_status: Mapped[str] = mapped_column(String(30), nullable=False, default="NONE")
+    credit_approval_note: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    credit_approved_by: Mapped[str | None] = mapped_column(String(120), nullable=True, default=None)
+    credit_approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    credit_excess_amount: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
     raw_payload: Mapped[dict[str, Any]] = mapped_column(JSON)
 
 

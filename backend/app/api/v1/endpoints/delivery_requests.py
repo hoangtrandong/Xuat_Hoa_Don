@@ -2156,3 +2156,103 @@ def import_settlement_orders(
         )
     except Exception as exc:
         return _error(db, exc)
+
+
+@router.post("/{request_id}/items/{item_id}/override-allocations")
+def override_delivery_request_item_allocations(
+    request_id: int,
+    item_id: int,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Override FEFO lot/location allocations for a single item while picking (SUBMITTED/RECEIVED)."""
+    try:
+        allocs = payload.get("planned_allocations") or []
+        reason = payload.get("reason")
+        updated = crud.override_item_allocations(
+            db,
+            request_id=request_id,
+            item_id=item_id,
+            planned_allocations=allocs,
+            reason=reason,
+            performed_by=getattr(current_user, "username", None),
+        )
+        return updated
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        return _error(db, exc)
+
+
+@router.post("/{request_id}/close-settlement")
+def close_delivery_trip_settlement(
+    request_id: int,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Verify 4-way trip balance and lock settled_at on a completed delivery trip."""
+    body = payload or {}
+    try:
+        return crud.close_trip_settlement(
+            db,
+            request_id=request_id,
+            note=body.get("note"),
+            performed_by=getattr(current_user, "username", None),
+            force_with_variance_reason=body.get("force_with_variance_reason"),
+        )
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        return _error(db, exc)
+
+
+@router.post("/{request_id}/orders/{order_id}/pod")
+def save_order_pod(
+    request_id: int,
+    order_id: int,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Attach captured POD image, customer signature, and GPS coordinates to a delivery order."""
+    try:
+        order = db.scalar(
+            select(DeliveryRequestOrderModel).where(
+                DeliveryRequestOrderModel.delivery_request_id == request_id,
+                DeliveryRequestOrderModel.id == order_id,
+            ).with_for_update()
+        )
+        if not order:
+            raise HTTPException(status_code=404, detail="Không tìm thấy đơn hàng trong chuyến giao.")
+        if payload.get("pod_image_url"):
+            order.pod_image_url = str(payload["pod_image_url"]).strip()
+        if payload.get("pod_signature_url"):
+            order.pod_signature_url = str(payload["pod_signature_url"]).strip()
+        if payload.get("pod_gps_lat") is not None:
+            order.pod_gps_lat = float(payload["pod_gps_lat"])
+        if payload.get("pod_gps_lng") is not None:
+            order.pod_gps_lng = float(payload["pod_gps_lng"])
+        order.pod_captured_at = datetime.utcnow()
+        if order.delivery_status == "PENDING":
+            order.delivery_status = "DELIVERED"
+            order.delivered_at = order.pod_captured_at
+        db.commit()
+        return {
+            "order_id": order.id,
+            "order_number": order.order_number,
+            "pod_image_url": order.pod_image_url,
+            "pod_signature_url": order.pod_signature_url,
+            "pod_gps_lat": order.pod_gps_lat,
+            "pod_gps_lng": order.pod_gps_lng,
+            "pod_captured_at": order.pod_captured_at.isoformat() if order.pod_captured_at else None,
+            "delivery_status": order.delivery_status,
+        }
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        return _error(db, exc)

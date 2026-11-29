@@ -5,14 +5,15 @@ from typing import List, Optional
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.sequence import next_document_code
 from app.models.customer import Customer
 from app.models.finance import Payment, Receivable
 from app.models.sales import SalesOrder
 from app.schemas.finance import PaymentCreate
 
 
-def _generate_payment_code() -> str:
-    return f"PAY-{datetime.utcnow():%y%m%d-%H%M%S}"
+def _generate_payment_code(db: Session) -> str:
+    return next_document_code(db, "PAY")
 
 
 def _as_float(value) -> float:
@@ -127,21 +128,28 @@ def list_customer_debt_summary(db: Session) -> list[dict]:
     customers = db.execute(
         select(Customer).where(Customer.current_debt > 0).order_by(Customer.current_debt.desc())
     ).scalars().all()
-    result = []
-    for customer in customers:
-        open_count = db.scalar(
-            select(func.count()).select_from(Receivable).where(
-                Receivable.customer_id == customer.id,
+    if not customers:
+        return []
+    customer_ids = [c.id for c in customers]
+    open_counts = dict(
+        db.execute(
+            select(Receivable.customer_id, func.count(Receivable.id))
+            .where(
+                Receivable.customer_id.in_(customer_ids),
                 Receivable.status.in_(("OPEN", "OVERDUE", "PARTIAL")),
             )
-        ) or 0
+            .group_by(Receivable.customer_id)
+        ).all()
+    )
+    result = []
+    for customer in customers:
         result.append({
             "customer_id": customer.id,
             "customer_code": customer.code,
             "customer_name": customer.name,
             "credit_limit": _as_float(customer.credit_limit),
             "current_debt": _as_float(customer.current_debt),
-            "open_receivables": int(open_count),
+            "open_receivables": int(open_counts.get(customer.id, 0)),
         })
     return result
 
@@ -155,7 +163,7 @@ def create_payment(db: Session, obj_in: PaymentCreate) -> Payment:
         raise ValueError("Số tiền thanh toán phải lớn hơn 0.")
 
     payment = Payment(
-        code=_generate_payment_code(),
+        code=_generate_payment_code(db),
         customer_id=obj_in.customer_id,
         amount=amount,
         method=obj_in.method.strip().upper(),

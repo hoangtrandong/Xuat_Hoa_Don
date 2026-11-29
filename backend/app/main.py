@@ -147,6 +147,20 @@ async def lifespan(_: FastAPI):
                     conn.execute(text("ALTER TABLE delivery_return_items ADD COLUMN IF NOT EXISTS resolved_by VARCHAR(120)"))
                     conn.execute(text("ALTER TABLE delivery_return_items ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMP"))
                     conn.execute(text("ALTER TABLE delivery_return_items ADD COLUMN IF NOT EXISTS resolution_note VARCHAR(255)"))
+                    # O2C Phase 1+2 closed-loop columns safety-net
+                    conn.execute(text("ALTER TABLE vinamilk_order_snapshots ADD COLUMN IF NOT EXISTS credit_approval_status VARCHAR(30) DEFAULT 'NONE' NOT NULL"))
+                    conn.execute(text("ALTER TABLE vinamilk_order_snapshots ADD COLUMN IF NOT EXISTS credit_approval_note TEXT"))
+                    conn.execute(text("ALTER TABLE vinamilk_order_snapshots ADD COLUMN IF NOT EXISTS credit_approved_by VARCHAR(120)"))
+                    conn.execute(text("ALTER TABLE vinamilk_order_snapshots ADD COLUMN IF NOT EXISTS credit_approved_at TIMESTAMP"))
+                    conn.execute(text("ALTER TABLE vinamilk_order_snapshots ADD COLUMN IF NOT EXISTS credit_excess_amount DOUBLE PRECISION"))
+                    conn.execute(text("ALTER TABLE delivery_requests ADD COLUMN IF NOT EXISTS settled_by VARCHAR(120)"))
+                    conn.execute(text("ALTER TABLE delivery_requests ADD COLUMN IF NOT EXISTS settlement_note TEXT"))
+                    conn.execute(text("ALTER TABLE delivery_request_orders ADD COLUMN IF NOT EXISTS pod_signature_url VARCHAR(500)"))
+                    conn.execute(text("ALTER TABLE delivery_request_orders ADD COLUMN IF NOT EXISTS pod_gps_lat DOUBLE PRECISION"))
+                    conn.execute(text("ALTER TABLE delivery_request_orders ADD COLUMN IF NOT EXISTS pod_gps_lng DOUBLE PRECISION"))
+                    conn.execute(text("ALTER TABLE delivery_request_orders ADD COLUMN IF NOT EXISTS pod_captured_at TIMESTAMP"))
+                    conn.execute(text("ALTER TABLE delivery_request_orders ADD COLUMN IF NOT EXISTS issued_invoice_id INTEGER"))
+                    conn.execute(text("ALTER TABLE distributor_invoice_configs ADD COLUMN IF NOT EXISTS invoice_qty_source VARCHAR(20) DEFAULT 'DELIVERED' NOT NULL"))
                     # Chuyển unique(code) toàn cục sang composite unique (distributor_id, code) trên PostgreSQL
                     if engine.dialect.name == "postgresql":
                         conn.execute(text("ALTER TABLE companies DROP CONSTRAINT IF EXISTS companies_code_key"))

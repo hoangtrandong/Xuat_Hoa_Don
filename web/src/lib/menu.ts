@@ -74,6 +74,7 @@ export const menuItems: MenuItem[] = [
     href: "/customers",
     children: [
       { key: "customers-list", label: "Khách hàng", icon: "List", href: "/customers" },
+      { key: "customers-stores", label: "Cửa hàng", icon: "Store", href: "/customers/stores" },
       { key: "customers-companies", label: "Công ty quản lý", icon: "Building2", href: "/customers/companies" },
     ],
   },

@@ -1,16 +1,24 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Response
+from pydantic import BaseModel
 from io import BytesIO
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from zipfile import BadZipFile
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List
 
+from app.core.auth import (
+    ensure_entity_in_distributor_scope,
+    get_current_user,
+    resolve_distributor_scope,
+)
 from app.core.database import get_db
 from app.schemas.store import Store, StoreCreate, StoreUpdate
 from app.crud import store as store_crud
 from app.models.customer import Store as StoreModel
+from app.models.user import User
 
 router = APIRouter(prefix="/stores", tags=["stores"])
 
@@ -84,9 +92,15 @@ def download_store_template():
 
 
 @router.post("/upload")
-def upload_stores(file: UploadFile = File(...), db: Session = Depends(get_db)):
+def upload_stores(
+    file: UploadFile = File(...),
+    distributor_id: int | None = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
         raise HTTPException(status_code=400, detail="Vui lòng tải lên file Excel .xlsx hoặc .xlsm.")
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id, require_for_write=True)
     try:
         workbook = load_workbook(BytesIO(file.file.read()), read_only=True, data_only=True)
         rows = list(workbook.active.iter_rows(values_only=True))
@@ -98,9 +112,15 @@ def upload_stores(file: UploadFile = File(...), db: Session = Depends(get_db)):
         if "code" not in headers or "name" not in headers:
             raise HTTPException(status_code=400, detail="Thiếu cột bắt buộc: Mã cửa hàng / Tên cửa hàng.")
 
-        existing_codes = set(db.execute(select(StoreModel.code)).scalars().all())
+        existing_stmt = select(StoreModel)
+        if effective_dist_id is not None:
+            existing_stmt = existing_stmt.where(StoreModel.distributor_id == effective_dist_id)
+        existing_by_code = {
+            (s.code or "").strip().upper(): s for s in db.scalars(existing_stmt).all()
+        }
         file_codes: set[str] = set()
         imported = 0
+        updated = 0
         for row_number, values in enumerate(rows[1:], start=2):
             data = dict(zip(headers, values))
             if not any(value is not None and str(value).strip() for value in values):
@@ -115,18 +135,21 @@ def upload_stores(file: UploadFile = File(...), db: Session = Depends(get_db)):
             if not name:
                 raise HTTPException(status_code=400, detail=f"Dòng {row_number}: tên cửa hàng không được để trống.")
 
-            if code in existing_codes:
-                # Upsert: cập nhật thông tin nếu file gửi mới hơn.
-                store = db.query(StoreModel).filter(StoreModel.code == code).first()
-                if store:
-                    for field in ("name", "phone", "owner_name", "address", "district", "city", "route", "status"):
-                        value = str(data.get(field) or "").strip()
-                        if value:
-                            setattr(store, field, value)
+            code_key = code.upper()
+            if code_key in file_codes:
+                raise HTTPException(status_code=409, detail=f"Dòng {row_number}: mã cửa hàng {code} lặp trong file.")
+            file_codes.add(code_key)
+
+            existing_store = existing_by_code.get(code_key)
+            if existing_store is not None:
+                for field in ("name", "phone", "owner_name", "address", "district", "city", "route", "status"):
+                    value = str(data.get(field) or "").strip()
+                    if value:
+                        setattr(existing_store, field, value)
+                updated += 1
             else:
-                if code in file_codes:
-                    raise HTTPException(status_code=409, detail=f"Dòng {row_number}: mã cửa hàng {code} lặp trong file.")
                 store = StoreModel(
+                    distributor_id=effective_dist_id,
                     code=code,
                     name=name,
                     phone=str(data.get("phone") or "").strip() or None,
@@ -138,11 +161,10 @@ def upload_stores(file: UploadFile = File(...), db: Session = Depends(get_db)):
                     status=str(data.get("status") or "active").strip(),
                 )
                 db.add(store)
-                file_codes.add(code)
-            imported += 1
-        existing_codes = existing_codes | file_codes
+                existing_by_code[code_key] = store
+                imported += 1
         db.commit()
-        return {"imported": imported}
+        return {"imported": imported + updated, "created": imported, "updated": updated}
     except HTTPException:
         db.rollback()
         raise
@@ -154,39 +176,117 @@ def upload_stores(file: UploadFile = File(...), db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail=f"Không thể đọc file Excel: {exc}") from exc
 
 
+class BulkDeleteStoresPayload(BaseModel):
+    store_ids: List[int]
+
+
+@router.post("/bulk-delete")
+def bulk_delete_stores(
+    payload: BulkDeleteStoresPayload,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Xóa hàng loạt Cửa hàng theo danh sách ID. Các mã KH đang gắn sẽ tự động gỡ liên kết (SET NULL)."""
+    unique_ids = list(dict.fromkeys(payload.store_ids))
+    if not unique_ids:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn ít nhất 1 cửa hàng để xóa.")
+
+    stores = db.scalars(select(StoreModel).where(StoreModel.id.in_(unique_ids))).all()
+    deleted_ids: list[int] = []
+    skipped: list[dict[str, object]] = []
+    for st in stores:
+        ensure_entity_in_distributor_scope(current_user, st.distributor_id)
+        try:
+            with db.begin_nested():
+                db.delete(st)
+                db.flush()
+            deleted_ids.append(st.id)
+        except IntegrityError:
+            skipped.append(
+                {
+                    "id": st.id,
+                    "code": st.code,
+                    "name": st.name,
+                    "reason": "Đang có dữ liệu liên kết",
+                }
+            )
+    db.commit()
+    return {
+        "ok": True,
+        "deleted": len(deleted_ids),
+        "deleted_ids": deleted_ids,
+        "skipped": skipped,
+    }
+
+
 @router.get("/", response_model=List[Store])
-def list_stores(skip: int = 0, limit: int = 5000, status: str | None = None, db: Session = Depends(get_db)):
-    return store_crud.list_(db, skip=skip, limit=limit, status=status)
+def list_stores(
+    skip: int = 0,
+    limit: int = 5000,
+    status: str | None = None,
+    distributor_id: int | None = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id, require_for_write=False)
+    return store_crud.list_(db, skip=skip, limit=limit, status=status, distributor_id=effective_dist_id)
 
 
 @router.post("/", response_model=Store, status_code=201)
-def create_store(payload: StoreCreate, db: Session = Depends(get_db)):
-    existing = store_crud.get_by_code(db, payload.code)
+def create_store(
+    payload: StoreCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = resolve_distributor_scope(
+        current_user, payload.distributor_id, require_for_write=True
+    )
+    scoped_payload = payload.model_copy(update={"distributor_id": effective_dist_id})
+    existing = store_crud.get_by_code(db, scoped_payload.code, distributor_id=effective_dist_id)
     if existing:
-        raise HTTPException(status_code=409, detail="Mã cửa hàng đã tồn tại.")
-    return store_crud.create(db, payload)
+        raise HTTPException(status_code=409, detail="Mã cửa hàng đã tồn tại trong Nhà phân phối này.")
+    return store_crud.create(db, scoped_payload)
 
 
 @router.get("/{store_id}", response_model=Store)
-def get_store(store_id: int, db: Session = Depends(get_db)):
+def get_store(
+    store_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     store = store_crud.get(db, store_id)
     if not store:
         raise HTTPException(status_code=404, detail="Cửa hàng không tồn tại.")
+    ensure_entity_in_distributor_scope(current_user, store.distributor_id)
     return store
 
 
 @router.patch("/{store_id}", response_model=Store)
-def update_store(store_id: int, payload: StoreUpdate, db: Session = Depends(get_db)):
+def update_store(
+    store_id: int,
+    payload: StoreUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     store = store_crud.get(db, store_id)
     if not store:
         raise HTTPException(status_code=404, detail="Cửa hàng không tồn tại.")
+    ensure_entity_in_distributor_scope(current_user, store.distributor_id)
+    if current_user.distributor_id is not None and payload.distributor_id is not None:
+        if payload.distributor_id != current_user.distributor_id:
+            raise HTTPException(status_code=403, detail="Không thể chuyển cửa hàng sang Nhà phân phối khác.")
     return store_crud.update(db, store, payload)
 
 
 @router.delete("/{store_id}", status_code=204)
-def delete_store(store_id: int, db: Session = Depends(get_db)):
+def delete_store(
+    store_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     store = store_crud.get(db, store_id)
     if not store:
         raise HTTPException(status_code=404, detail="Cửa hàng không tồn tại.")
+    ensure_entity_in_distributor_scope(current_user, store.distributor_id)
     store_crud.delete(db, store)
     return Response(status_code=204)

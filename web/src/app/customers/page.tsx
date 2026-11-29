@@ -141,8 +141,11 @@ export default function CustomersPage() {
   const [typeFilter, setTypeFilter] = useState("Tất cả");
   const [statusFilter, setStatusFilter] = useState("Tất cả");
   const [companyFilter, setCompanyFilter] = useState("ALL");
+  const [storeFilter, setStoreFilter] = useState("ALL");
   const [bulkCompanyId, setBulkCompanyId] = useState("");
   const [bulkAssigning, setBulkAssigning] = useState(false);
+  const [bulkStoreId, setBulkStoreId] = useState("");
+  const [bulkAssigningStore, setBulkAssigningStore] = useState(false);
   const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [selected, setSelected] = useState<CustomerTableRow | null>(null);
@@ -164,16 +167,20 @@ export default function CustomersPage() {
   const [uploadError, setUploadError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
 
-  const [storeOptions, setStoreOptions] = useState<Array<{ id: string; code: string; name: string; route: string }>>([]);
+  const [storeOptions, setStoreOptions] = useState<
+    Array<{ id: string; distributorId: number | null; code: string; name: string; route: string }>
+  >([]);
   const [companyOptions, setCompanyOptions] = useState<CompanyOption[]>([]);
   const [managerOptions, setManagerOptions] = useState<Array<{ code: string; name: string }>>([]);
 
-  // Đọc ?company_id= nếu người dùng bấm từ trang Công ty quản lý sang
+  // Đọc ?company_id= hoặc ?store_id= nếu người dùng bấm từ trang Công ty / Cửa hàng sang
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const cid = params.get("company_id");
     if (cid) setCompanyFilter(cid);
+    const sid = params.get("store_id");
+    if (sid) setStoreFilter(sid);
   }, []);
 
   const loadCustomersAndCompanies = useCallback(() => {
@@ -205,7 +212,23 @@ export default function CustomersPage() {
         setCompanyOptions(mapped);
         // Nếu companyFilter hiện tại không còn thuộc NPP đang chọn thì reset
         setCompanyFilter((prev) =>
-          prev === "ALL" || mapped.some((c) => c.id === prev) ? prev : "ALL",
+          prev === "ALL" || prev === "UNASSIGNED" || mapped.some((c) => c.id === prev) ? prev : "ALL",
+        );
+      });
+
+    apiFetch(`${API_URL}/stores/?${qs}`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows: Array<Record<string, unknown>>) => {
+        const mapped = rows.map((row) => ({
+          id: String(row.id),
+          distributorId: row.distributor_id != null ? Number(row.distributor_id) : null,
+          code: String(row.code ?? ""),
+          name: String(row.name ?? ""),
+          route: String(row.route ?? ""),
+        }));
+        setStoreOptions(mapped);
+        setStoreFilter((prev) =>
+          prev === "ALL" || prev === "UNASSIGNED" || mapped.some((s) => s.id === prev) ? prev : "ALL",
         );
       });
   }, [effectiveDistributorId]);
@@ -215,19 +238,6 @@ export default function CustomersPage() {
   }, [loadCustomersAndCompanies]);
 
   useEffect(() => {
-    apiFetch(`${API_URL}/stores/?limit=5000`)
-      .then((r) => (r.ok ? r.json() : []))
-      .then((rows: Array<Record<string, unknown>>) =>
-        setStoreOptions(
-          rows.map((row) => ({
-            id: String(row.id),
-            code: String(row.code ?? ""),
-            name: String(row.name ?? ""),
-            route: String(row.route ?? ""),
-          })),
-        ),
-      );
-
     apiFetch(`${API_URL}/employees/?limit=5000`)
       .then(async (response) => {
         if (!response.ok) throw new Error("Không thể tải danh sách nhân viên.");
@@ -573,9 +583,14 @@ export default function CustomersPage() {
         } else if (companyFilter !== "ALL" && row.rowCompanyId !== companyFilter) {
           return false;
         }
+        if (storeFilter === "UNASSIGNED") {
+          if (row.storeId) return false;
+        } else if (storeFilter !== "ALL" && row.storeId !== storeFilter) {
+          return false;
+        }
         return true;
       }),
-    [expandedRows, typeFilter, statusFilter, companyFilter],
+    [expandedRows, typeFilter, statusFilter, companyFilter, storeFilter],
   );
 
   // Thống kê KPI tính theo khách hàng duy nhất (tránh cộng đúp công nợ khi 1 KH có nhiều công ty quản lý)
@@ -862,6 +877,95 @@ export default function CustomersPage() {
                   className="rounded px-1.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 whitespace-nowrap"
                 >
                   Bỏ chọn
+                </button>
+              </div>
+            )}
+            <select
+              value={storeFilter}
+              onChange={(e) => setStoreFilter(e.target.value)}
+              className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500 max-w-[230px]"
+            >
+              <option value="ALL">Tất cả cửa hàng ({storeOptions.length})</option>
+              <option value="UNASSIGNED">Chưa ghép cửa hàng</option>
+              {storeOptions.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.code} · {s.name}
+                </option>
+              ))}
+            </select>
+            {filtered.length > 0 && (
+              <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2 py-1">
+                <select
+                  value={bulkStoreId}
+                  onChange={(e) => setBulkStoreId(e.target.value)}
+                  className="bg-white border border-emerald-200 rounded px-2 py-1 text-xs font-medium text-slate-700 max-w-[190px] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                >
+                  <option value="">Ghép cửa hàng...</option>
+                  <option value="__UNLINK__">— Gỡ ghép cửa hàng —</option>
+                  {storeOptions.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.code} · {s.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!bulkStoreId || bulkAssigningStore}
+                  onClick={async () => {
+                    if (!bulkStoreId) return;
+                    const targetIds =
+                      selectedCustomerIds.length > 0
+                        ? selectedCustomerIds.map(Number)
+                        : uniqueFilteredCustomers.map((c) => Number(c.id));
+                    const isUnlink = bulkStoreId === "__UNLINK__";
+                    const st = storeOptions.find((s) => s.id === bulkStoreId);
+                    const scopeLabel =
+                      selectedCustomerIds.length > 0
+                        ? `${targetIds.length} khách hàng đã chọn`
+                        : `${targetIds.length} khách hàng đang hiển thị`;
+                    const confirmText = isUnlink
+                      ? `Gỡ ghép Cửa hàng khỏi ${scopeLabel}?`
+                      : `Ghép ${scopeLabel} vào Cửa hàng "${st?.name || bulkStoreId}" (${st?.code || ""})?`;
+                    if (!window.confirm(confirmText)) return;
+                    setBulkAssigningStore(true);
+                    setCreateError("");
+                    setCreateMessage("");
+                    try {
+                      const resp = await apiFetch(`${API_URL}/customers/bulk-assign-store`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          customer_ids: targetIds,
+                          store_id: isUnlink ? null : Number(bulkStoreId),
+                        }),
+                      });
+                      const data = (await resp.json().catch(() => ({}))) as {
+                        updated?: number;
+                        store_name?: string | null;
+                        detail?: string;
+                      };
+                      if (!resp.ok) throw new Error(data.detail || "Không thể ghép cửa hàng hàng loạt.");
+                      setCreateMessage(
+                        isUnlink
+                          ? `Đã gỡ ghép cửa hàng cho ${data.updated ?? targetIds.length} khách hàng.`
+                          : `Đã ghép ${data.updated ?? targetIds.length} khách hàng vào cửa hàng "${data.store_name || st?.name || ""}".`,
+                      );
+                      setBulkStoreId("");
+                      setSelectedRowKeys(new Set());
+                      loadCustomersAndCompanies();
+                    } catch (e) {
+                      setCreateError(e instanceof Error ? e.message : "Lỗi khi ghép cửa hàng hàng loạt.");
+                    } finally {
+                      setBulkAssigningStore(false);
+                    }
+                  }}
+                  className="rounded bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap transition-colors"
+                >
+                  {bulkAssigningStore
+                    ? "Đang ghép..."
+                    : selectedCustomerIds.length > 0
+                    ? `Ghép (${selectedCustomerIds.length} KH chọn)`
+                    : `Ghép (${uniqueFilteredCustomers.length} KH)`}
                 </button>
               </div>
             )}

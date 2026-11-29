@@ -176,6 +176,10 @@ class Store(Base):
     def distributor_name(self) -> str | None:
         return self.distributor.name if self.distributor else None
 
+    @property
+    def customer_count(self) -> int:
+        return len(self.customers) if self.customers is not None else 0
+
 
 class Company(Base):
     """Công ty quản lý / công ty xuất hóa đơn (công ty con của đơn vị phân phối)."""

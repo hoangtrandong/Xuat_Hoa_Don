@@ -4,6 +4,7 @@ from typing import Optional
 
 
 class StoreBase(BaseModel):
+    distributor_id: Optional[int] = None
     code: str
     name: str
     phone: Optional[str] = None
@@ -20,6 +21,7 @@ class StoreCreate(StoreBase):
 
 
 class StoreUpdate(BaseModel):
+    distributor_id: Optional[int] = None
     name: Optional[str] = None
     phone: Optional[str] = None
     owner_name: Optional[str] = None
@@ -33,4 +35,7 @@ class StoreUpdate(BaseModel):
 class Store(StoreBase):
     model_config = ConfigDict(from_attributes=True)
     id: int
+    distributor_code: Optional[str] = None
+    distributor_name: Optional[str] = None
+    customer_count: int = 0
     created_at: datetime

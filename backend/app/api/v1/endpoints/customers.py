@@ -594,6 +594,58 @@ def bulk_assign_company(
     }
 
 
+class BulkAssignStorePayload(BaseModel):
+    customer_ids: List[int]
+    store_id: int | None = None
+
+
+@router.post("/bulk-assign-store")
+def bulk_assign_store(
+    payload: BulkAssignStorePayload,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Ghép hàng loạt mã Khách hàng với 1 Cửa hàng thực tế (hoặc gỡ ghép nếu store_id=None)."""
+    unique_ids = list(dict.fromkeys(payload.customer_ids))
+    if not unique_ids:
+        raise HTTPException(status_code=400, detail="Danh sách khách hàng trống.")
+
+    target_store: StoreModel | None = None
+    if payload.store_id is not None:
+        target_store = db.get(StoreModel, payload.store_id)
+        if not target_store:
+            raise HTTPException(status_code=404, detail="Không tìm thấy Cửa hàng.")
+        ensure_entity_in_distributor_scope(current_user, target_store.distributor_id)
+
+    customers = db.scalars(
+        select(CustomerModel).where(CustomerModel.id.in_(unique_ids))
+    ).all()
+    updated_count = 0
+    for cust in customers:
+        ensure_entity_in_distributor_scope(current_user, cust.distributor_id)
+        if (
+            target_store is not None
+            and target_store.distributor_id is not None
+            and cust.distributor_id is not None
+            and target_store.distributor_id != cust.distributor_id
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Khách hàng {cust.code} không thuộc cùng Nhà phân phối với Cửa hàng {target_store.code}.",
+            )
+        cust.store_id = target_store.id if target_store else None
+        updated_count += 1
+
+    db.commit()
+    return {
+        "ok": True,
+        "updated": updated_count,
+        "store_id": target_store.id if target_store else None,
+        "store_code": target_store.code if target_store else None,
+        "store_name": target_store.name if target_store else None,
+    }
+
+
 class BulkDeleteCustomersPayload(BaseModel):
     customer_ids: List[int]
 

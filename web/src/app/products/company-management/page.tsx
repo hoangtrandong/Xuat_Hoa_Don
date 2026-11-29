@@ -1272,10 +1272,12 @@ export default function DmsProductCatalogPage() {
                       <td className="whitespace-nowrap px-2.5 py-1.5 text-right font-medium text-slate-700">
                         {unitPrice > 0 ? (
                           <span className="font-semibold text-slate-900">
-                            {formatUnitPrice(unitPrice, 4)}
+                            {Math.abs(unitPrice - Math.round(unitPrice)) < 1e-4
+                              ? `${Math.round(unitPrice).toLocaleString("vi-VN")} đ`
+                              : `${unitPrice.toLocaleString("vi-VN", { maximumFractionDigits: 2 })} đ`}
                           </span>
                         ) : (
-                          <span className="text-[10px] italic text-slate-400">0</span>
+                          <span className="text-[10px] italic text-slate-400">0 đ</span>
                         )}
                       </td>
 
@@ -1284,17 +1286,17 @@ export default function DmsProductCatalogPage() {
                           <button
                             type="button"
                             onClick={() => openQuickMapModal(row)}
-                            className="group flex max-w-[300px] items-center gap-1.5 rounded border border-emerald-200 bg-emerald-50/70 px-2 py-0.5 text-left hover:border-emerald-400 hover:bg-emerald-100/70"
+                            className="group flex max-w-[300px] items-center gap-1.5 rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-left hover:border-emerald-400 hover:bg-emerald-100"
                             title="Bấm để đổi SP xuất hóa đơn"
                           >
-                            <span className="shrink-0 font-mono text-[10px] font-bold text-emerald-800">
+                            <span className="shrink-0 font-mono text-[10px] font-bold text-emerald-700">
                               {row.invoice_product_code}
                             </span>
-                            <span className="truncate text-[10px] text-slate-700">
+                            <span className="truncate text-[10px] font-medium text-slate-800">
                               {row.invoice_product_name}
                             </span>
                             {row.invoice_product_unit && (
-                              <span className="shrink-0 rounded bg-white px-1 text-[9px] font-semibold text-slate-500">
+                              <span className="shrink-0 rounded border border-slate-300 bg-slate-100 px-1 text-[9px] font-semibold text-slate-600">
                                 {row.invoice_product_unit}
                               </span>
                             )}

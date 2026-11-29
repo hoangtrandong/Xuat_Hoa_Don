@@ -709,7 +709,19 @@ class DynamicFieldMapper:
                 _extract_value(
                     row,
                     field_mapping.get("product_name"),
-                    ("productName", "ten_hang_hoa", "materialDescription", "ItemName", "Tên sản phẩm"),
+                    (
+                        "productName",
+                        "ten_hang_hoa",
+                        "materialDescription",
+                        "ItemName",
+                        "Tên sản phẩm",
+                        "Sản phẩm",
+                        "product",
+                        "itemName",
+                        "product_name",
+                        "Tên hàng hóa",
+                        "Tên hàng",
+                    ),
                 )
                 or f"Sản phẩm {product_code}"
             ).strip()
@@ -772,6 +784,8 @@ class DynamicFieldMapper:
                 0.0,
             )
             line_total = raw_line_total if raw_line_total > 0 else max(0.0, quantity * unit_price - discount_amount)
+            if unit_price <= 0 and quantity > 0 and line_total > 0:
+                unit_price = round((line_total + discount_amount) / quantity, 2)
             order_discount = _to_float(
                 _extract_value(
                     row,

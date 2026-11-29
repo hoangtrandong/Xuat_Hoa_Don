@@ -27,7 +27,7 @@ from app.models.customer import Company, Customer, Store
 from app.models.employee import Employee
 from app.models.inventory import DeliveryRequest, DeliveryRequestOrder
 from app.models.multi_tenant_invoice import Distributor, DistributorSupplierConfig
-from app.models.product import Product
+from app.models.product import DistributorProduct, Product
 from app.models.promotion import Promotion, PromotionRule
 from app.models.user import User
 from app.models.vinamilk import (
@@ -2238,6 +2238,7 @@ def list_local_vinamilk_orders(
         if (row.product_code or "").strip()
     }
     products_by_sku = {}
+    dist_product_name_by_code: dict[str, str] = {}
     if include_product_lookup and product_codes:
         product_stmt = select(Product).where(
             or_(
@@ -2251,6 +2252,19 @@ def list_local_vinamilk_orders(
             # Dùng _npp_code trực tiếp để tránh N+1 lazy load group_items/company_links
             if product._npp_code:
                 products_by_sku[product._npp_code.strip().upper()] = product
+        try:
+            dp_rows = db.execute(
+                select(DistributorProduct.dms_code, DistributorProduct.dms_name).where(
+                    func.upper(DistributorProduct.dms_code).in_(product_codes)
+                )
+            ).all()
+            for dp_code, dp_name in dp_rows:
+                k = (dp_code or "").strip().upper()
+                nm = (dp_name or "").strip()
+                if k and nm and k not in dist_product_name_by_code:
+                    dist_product_name_by_code[k] = nm
+        except Exception:
+            pass
 
     order_delivery_status: dict[str, str] = {}
     delivery_assignments: dict[tuple[str, date | None], dict[str, str]] = defaultdict(dict)
@@ -2544,8 +2558,33 @@ def list_local_vinamilk_orders(
             or (row.delivery_date.strftime("%d/%m/%Y") if row.delivery_date else resolved_created_date)
         )
 
+        raw_prod_name = (
+            _field(row.raw_payload, ("Tên sản phẩm", "Sản phẩm", "productName", "itemName", "product"))
+            or (row.product_name or "")
+        ).strip()
+        is_placeholder_prod_name = (
+            not raw_prod_name
+            or (prod_sku and raw_prod_name.upper() == f"SẢN PHẨM {prod_sku}")
+            or (prod_sku and raw_prod_name.upper() == prod_sku)
+        )
+        catalog_prod_name = (
+            (product.name or "").strip()
+            if product and (product.name or "").strip()
+            else dist_product_name_by_code.get(prod_sku, "")
+        )
+        resolved_prod_name = catalog_prod_name if (is_placeholder_prod_name and catalog_prod_name) else raw_prod_name
+
         base = {
             **row.raw_payload,
+            **(
+                {
+                    "Tên sản phẩm": resolved_prod_name,
+                    "Sản phẩm": resolved_prod_name,
+                    "productName": resolved_prod_name,
+                }
+                if resolved_prod_name and is_placeholder_prod_name
+                else {}
+            ),
             "NPP": distributor_label or "Chưa xác định",
             **({"Ngày tạo": resolved_created_date} if resolved_created_date and not _field(row.raw_payload, ("Ngày tạo", "createdAt", "createDate", "createdDate", "orderCreatedAt", "orderDate", "Ngày")) else {}),
             **({"Ngày giao": resolved_delivery_date} if resolved_delivery_date and not _field(row.raw_payload, ("Ngày giao", "deliveryDate", "deliveryAt", "deliveryConfirmedAt", "deliveryConfirmTime", "b2bDeliveryDate")) else {}),

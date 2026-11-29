@@ -133,9 +133,9 @@ export default function DataTable<T>({
   return (
     <div className="bg-white dark:bg-[#151d2b] rounded-xl border border-gray-100 dark:border-[#2a3547] shadow-sm overflow-hidden">
       {(searchable || toolbar) && (
-        <div className="flex items-center gap-3 p-4 border-b border-gray-100">
+        <div className="flex flex-wrap items-center gap-3 p-4 border-b border-gray-100">
           {searchable && (
-            <div className="relative flex-1 max-w-xs">
+            <div className="relative min-w-[220px] max-w-sm flex-1">
               <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
               <input
                 value={search}
@@ -145,7 +145,7 @@ export default function DataTable<T>({
               />
             </div>
           )}
-          <div className="ml-auto flex items-center gap-2">{toolbar}</div>
+          <div className="ml-auto flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">{toolbar}</div>
         </div>
       )}
       <div className="overflow-x-auto">

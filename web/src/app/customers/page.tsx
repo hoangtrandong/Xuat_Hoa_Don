@@ -776,6 +776,7 @@ export default function CustomersPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        className="flex-wrap gap-3"
         title="Khách hàng & Đại lý"
         subtitle={
           effectiveDistributor
@@ -783,7 +784,7 @@ export default function CustomersPage() {
             : "Quản lý danh sách mã khách hàng phân tách theo Nhà phân phối và Công ty quản lý"
         }
         actions={
-          <div className="flex gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <AuthenticatedDownloadLink
               href={`${API_URL}/customers/template`}
               className="flex items-center gap-2 border border-gray-200 bg-white text-gray-700 px-3 py-2 rounded-lg text-sm font-medium hover:bg-gray-50"
@@ -854,7 +855,7 @@ export default function CustomersPage() {
           "distributorCode",
           "distributorName",
         ]}
-        searchPlaceholder="Tìm mã, tên khách hàng, mã/tên NVQL, tuyến, NPP..."
+        searchPlaceholder="Tìm mã, tên KH, NVQL, tuyến, NPP..."
         onRowClick={(row) => setSelected(row)}
         emptyMessage="Không có khách hàng phù hợp trong phạm vi Nhà phân phối này"
         toolbar={
@@ -883,6 +884,7 @@ export default function CustomersPage() {
             <select
               value={storeFilter}
               onChange={(e) => setStoreFilter(e.target.value)}
+              aria-label="Lọc theo cửa hàng"
               className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500 max-w-[230px]"
             >
               <option value="ALL">Tất cả cửa hàng ({storeOptions.length})</option>
@@ -894,11 +896,12 @@ export default function CustomersPage() {
               ))}
             </select>
             {filtered.length > 0 && (
-              <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2 py-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-1">
                 <select
                   value={bulkStoreId}
                   onChange={(e) => setBulkStoreId(e.target.value)}
-                  className="bg-white border border-emerald-200 rounded px-2 py-1 text-xs font-medium text-slate-700 max-w-[190px] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  aria-label="Chọn cửa hàng để ghép hàng loạt"
+                  className="bg-white border border-slate-300 rounded px-2 py-1 text-xs font-medium text-slate-700 max-w-[190px] focus:outline-none focus:ring-1 focus:ring-sky-500"
                 >
                   <option value="">Ghép cửa hàng...</option>
                   <option value="__UNLINK__">— Gỡ ghép cửa hàng —</option>
@@ -959,7 +962,7 @@ export default function CustomersPage() {
                       setBulkAssigningStore(false);
                     }
                   }}
-                  className="rounded bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap transition-colors"
+                  className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
                 >
                   {bulkAssigningStore
                     ? "Đang ghép..."
@@ -972,6 +975,7 @@ export default function CustomersPage() {
             <select
               value={companyFilter}
               onChange={(e) => setCompanyFilter(e.target.value)}
+              aria-label="Lọc theo công ty quản lý"
               className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500 max-w-[230px]"
             >
               <option value="ALL">Tất cả công ty quản lý ({companyOptions.length})</option>
@@ -983,11 +987,12 @@ export default function CustomersPage() {
               ))}
             </select>
             {companyOptions.length > 0 && filtered.length > 0 && (
-              <div className="flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50/70 px-2 py-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-1">
                 <select
                   value={bulkCompanyId}
                   onChange={(e) => setBulkCompanyId(e.target.value)}
-                  className="bg-white border border-sky-200 rounded px-2 py-1 text-xs font-medium text-slate-700 max-w-[180px] focus:outline-none focus:ring-1 focus:ring-sky-500"
+                  aria-label="Chọn công ty quản lý để gán hàng loạt"
+                  className="bg-white border border-slate-300 rounded px-2 py-1 text-xs font-medium text-slate-700 max-w-[180px] focus:outline-none focus:ring-1 focus:ring-sky-500"
                 >
                   <option value="">Gán nhanh công ty...</option>
                   {companyOptions.map((c) => (
@@ -1033,7 +1038,7 @@ export default function CustomersPage() {
                       setBulkAssigning(false);
                     }
                   }}
-                  className="rounded bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap transition-colors"
+                  className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
                 >
                   {bulkAssigning ? "Đang gán..." : `Gán (${uniqueFilteredCustomers.length} KH)`}
                 </button>
@@ -1042,6 +1047,7 @@ export default function CustomersPage() {
             <select
               value={typeFilter}
               onChange={(e) => setTypeFilter(e.target.value)}
+              aria-label="Lọc theo loại khách hàng"
               className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
             >
               <option value="Tất cả">Tất cả loại</option>
@@ -1054,6 +1060,7 @@ export default function CustomersPage() {
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Lọc theo trạng thái"
               className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
             >
               <option value="Tất cả">Tất cả trạng thái</option>

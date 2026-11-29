@@ -57,6 +57,14 @@ async function proxyRequest(request: NextRequest) {
       responseHeaders.set("content-disposition", contentDisposition);
     }
 
+    if ([204, 205, 304].includes(upstreamResponse.status)) {
+      return new NextResponse(null, {
+        status: upstreamResponse.status,
+        statusText: upstreamResponse.statusText,
+        headers: responseHeaders,
+      });
+    }
+
     const responseBody = await upstreamResponse.arrayBuffer();
     return new NextResponse(responseBody, {
       status: upstreamResponse.status,

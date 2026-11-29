@@ -388,6 +388,9 @@ export default function MultiTenantSupplierConfigsPage() {
   });
 
   const [testLoading, setTestLoading] = useState(false);
+  const [colFilterMode, setColFilterMode] = useState<"ALL" | "MAPPED" | "UNMAPPED">("ALL");
+  const [colSearch, setColSearch] = useState("");
+  const [mappedColumnsFirst, setMappedColumnsFirst] = useState(true);
   const [testResult, setTestResult] = useState<{
     success: boolean;
     is_live: boolean;
@@ -414,6 +417,33 @@ export default function MultiTenantSupplierConfigsPage() {
     }
     return [];
   }, [testResult, presets, supForm.supplier_code]);
+
+  const mappedColumnSet = useMemo(() => {
+    const s = new Set<string>();
+    Object.values(supForm.field_mapping).forEach((v) => {
+      if (v) s.add(v);
+    });
+    return s;
+  }, [supForm.field_mapping]);
+
+  const displayedDetectedFields = useMemo(() => {
+    const q = colSearch.trim().toLowerCase();
+    const list = availableDetectedFields.filter((f) => {
+      const isMapped = mappedColumnSet.has(f.key);
+      if (colFilterMode === "MAPPED" && !isMapped) return false;
+      if (colFilterMode === "UNMAPPED" && isMapped) return false;
+      if (q && !f.key.toLowerCase().includes(q) && !String(f.sample || "").toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+    if (!mappedColumnsFirst) return list;
+    return [...list].sort((a, b) => {
+      const am = mappedColumnSet.has(a.key) ? 0 : 1;
+      const bm = mappedColumnSet.has(b.key) ? 0 : 1;
+      return am - bm;
+    });
+  }, [availableDetectedFields, mappedColumnSet, colFilterMode, colSearch, mappedColumnsFirst]);
 
   const displaySampleRows = useMemo(() => {
     if (testResult?.sample_rows && testResult.sample_rows.length > 0) {
@@ -1525,7 +1555,7 @@ export default function MultiTenantSupplierConfigsPage() {
         }
         size="wide"
       >
-        <div className="p-5 space-y-5">
+        <div className="p-3 sm:p-4 space-y-3 sm:space-y-4 text-slate-800 dark:text-slate-100">
           <div className="bg-sky-50 border border-sky-200 rounded-xl p-3.5 text-xs text-sky-900">
             <strong>Chọn nhanh mẫu Nhà cung cấp (Preset):</strong> Hệ thống sẽ tự điền URL mẫu và bộ tên trường dữ liệu chuẩn của hãng đó.
             <div className="flex flex-wrap gap-2 mt-2">
@@ -1546,7 +1576,7 @@ export default function MultiTenantSupplierConfigsPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2.5">
             <div>
               <label className="text-xs font-medium text-gray-600">Mã Nhà Cung Cấp *</label>
               <input
@@ -1752,10 +1782,10 @@ export default function MultiTenantSupplierConfigsPage() {
                 <Database size={16} className="text-emerald-400" />
                 <div>
                   <h4 className="text-xs font-bold uppercase tracking-wide">
-                    Bảng Dữ Liệu Thực Tế & Chọn Ánh Xạ Trực Tiếp Trên Từng Cột
+                    Ánh xạ trường dữ liệu nhà cung cấp
                   </h4>
-                  <p className="text-[10px] text-slate-300">
-                    Chọn trường hệ thống tương ứng ngay tại dòng "Ánh xạ:" ở đầu mỗi cột dữ liệu thực tế bên dưới.
+                  <p className="text-[11px] text-slate-300">
+                    Đối chiếu cột dữ liệu nhà cung cấp với trường chuẩn của hệ thống.
                   </p>
                 </div>
               </div>
@@ -1788,8 +1818,8 @@ export default function MultiTenantSupplierConfigsPage() {
             </div>
 
             {/* Checklist các trường bắt buộc */}
-            <div className="border-b border-slate-200 bg-sky-50/70 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <div className="flex items-center gap-1.5 text-slate-700 font-semibold">
+            <div className="border-b border-slate-200 bg-sky-50/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-slate-700 font-semibold">
                 <span>Trường bắt buộc tạo đơn:</span>
                 {[
                   { key: "order_number", label: "Số đơn" },
@@ -1797,19 +1827,24 @@ export default function MultiTenantSupplierConfigsPage() {
                   { key: "customer_name", label: "Khách hàng" },
                   { key: "product_code", label: "Mã SKU" },
                   { key: "quantity", label: "Số lượng" },
+                  { key: "promo_quantity", label: "SL KM" },
                   { key: "unit_price", label: "Đơn giá" },
+                  { key: "discount_amount", label: "Tiền CK" },
                 ].map((req) => {
-                  const isMapped = Boolean(supForm.field_mapping[req.key]);
+                  const mappedCol = supForm.field_mapping[req.key];
+                  const isMapped = Boolean(mappedCol);
                   return (
                     <span
                       key={req.key}
-                      className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-mono font-medium ${
+                      title={isMapped ? `Đã gán cột: ${mappedCol}` : "Chưa gán cột"}
+                      className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-mono font-semibold ${
                         isMapped
                           ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
-                          : "bg-amber-100 text-amber-800 border border-amber-300"
+                          : "bg-red-100 text-red-800 border border-red-300"
                       }`}
                     >
-                      {isMapped ? "✓" : "○"} {req.label}
+                      {isMapped ? "✓" : "✕"} {req.label}
+                      {isMapped ? `: ${mappedCol}` : " (Thiếu)"}
                     </span>
                   );
                 })}
@@ -1817,11 +1852,252 @@ export default function MultiTenantSupplierConfigsPage() {
               <span className="text-[10px] text-slate-500 font-mono">
                 Đã ánh xạ:{" "}
                 <strong className="text-emerald-700">
-                  {Object.keys(supForm.field_mapping).length}
+                  {CANONICAL_FIELDS.filter((cf) => Boolean(supForm.field_mapping[cf.key])).length}/{CANONICAL_FIELDS.length}
                 </strong>{" "}
                 trường chuẩn
               </span>
             </div>
+
+            {/* Bảng tổng quan 19 trường chuẩn: nhìn 1 phát biết ngay trường nào ĐÃ GÁN & trường nào CẦN GÁN */}
+            {availableDetectedFields.length > 0 && displaySampleRows.length === 0 && (
+              <div className="border-b border-slate-200 bg-slate-50/80 px-3 py-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+                    Ánh xạ trường chuẩn
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Chọn cột NCC tương ứng; các trường có dấu ★ là bắt buộc.
+                  </span>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  {CANONICAL_FIELDS.map((cf) => {
+                    const mappedCol = supForm.field_mapping[cf.key] || "";
+                    const isRequired = [
+                      "order_number",
+                      "order_date",
+                      "customer_name",
+                      "product_code",
+                      "quantity",
+                      "promo_quantity",
+                      "unit_price",
+                      "discount_amount",
+                    ].includes(cf.key);
+                    const sampleVal = mappedCol
+                      ? displaySampleRows[0]?.[mappedCol]
+                      : undefined;
+                    return (
+                      <div
+                        key={cf.key}
+                        className={`rounded border px-2.5 py-2 text-xs transition-colors ${
+                          mappedCol
+                            ? "border-emerald-300 bg-emerald-50/70 dark:border-emerald-400/40 dark:bg-emerald-500/10"
+                            : isRequired
+                            ? "border-red-300 bg-red-50/70 dark:border-red-400/40 dark:bg-red-500/10"
+                            : "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800"
+                        }`}
+                      >
+                        <div className="mb-1 flex items-center justify-between gap-1">
+                          <span
+                            className={`font-semibold truncate ${
+                              mappedCol
+                                ? "text-emerald-900 dark:text-emerald-200"
+                                : isRequired
+                                ? "text-red-800 dark:text-red-200"
+                                : "text-slate-700 dark:text-slate-200"
+                            }`}
+                          >
+                            {mappedCol ? "✓ " : isRequired ? "★ " : "○ "}
+                            {cf.label}
+                          </span>
+                          {mappedCol && (
+                            <button
+                              type="button"
+                              onClick={() => handleColumnMappingChange(mappedCol, "")}
+                              className="rounded px-1 text-[10px] text-slate-400 hover:bg-red-100 hover:text-red-700"
+                              title="Bỏ gán trường này"
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </div>
+                        <select
+                          value={mappedCol}
+                          onChange={(e) => {
+                            const nextCol = e.target.value;
+                            setSupForm((prev) => {
+                              const nextMap = { ...prev.field_mapping };
+                              if (!nextCol) {
+                                delete nextMap[cf.key];
+                              } else {
+                                nextMap[cf.key] = nextCol;
+                              }
+                              return { ...prev, field_mapping: nextMap };
+                            });
+                          }}
+                          className={`w-full rounded border px-2 py-1 text-[11px] font-mono focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 ${
+                            mappedCol
+                              ? "border-emerald-400 bg-white font-bold text-emerald-800 dark:border-emerald-500 dark:bg-slate-900 dark:text-emerald-200"
+                              : isRequired
+                              ? "border-red-300 bg-white text-red-700 dark:border-red-400 dark:bg-slate-900 dark:text-red-200"
+                              : "border-slate-300 bg-white text-slate-600 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-300"
+                          }`}
+                        >
+                          <option value="">-- Chưa gán --</option>
+                          {availableDetectedFields.map((df) => (
+                            <option key={df.key} value={df.key}>
+                              {df.key}
+                              {df.sample ? ` (${String(df.sample).slice(0, 22)})` : ""}
+                            </option>
+                          ))}
+                        </select>
+                        {mappedCol && sampleVal !== undefined && sampleVal !== null && (
+                          <div className="mt-1 truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                            Mẫu: {String(sampleVal)}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Bảng Xem trước dữ liệu đơn hàng chuẩn sau khi gán (chỉ hiện các trường đã ánh xạ) */}
+            {displaySampleRows.length > 0 &&
+              CANONICAL_FIELDS.some((cf) => Boolean(supForm.field_mapping[cf.key])) && (
+                <div className="border-b border-slate-300 bg-white">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50/80 px-3 py-1.5">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-emerald-900">
+                      ✓ Xem trước dữ liệu đơn hàng chuẩn sau khi gán ({displaySampleRows.length} dòng mẫu)
+                    </span>
+                    <span className="text-[10px] text-emerald-700">
+                      Kiểm tra nhanh giá trị thực tế của các trường đã ánh xạ trước khi lưu
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                    <table className="w-full border-collapse text-left">
+                      <thead className="sticky top-0 z-10 bg-slate-100 text-[10px] font-semibold text-slate-600">
+                        <tr className="border-b border-slate-200">
+                          <th className="w-8 px-2 py-1.5 text-center">#</th>
+                          {CANONICAL_FIELDS.filter((cf) => Boolean(supForm.field_mapping[cf.key])).map(
+                            (cf) => (
+                              <th
+                                key={`prev-h-${cf.key}`}
+                                className="whitespace-nowrap border-l border-slate-200 px-2.5 py-1.5"
+                              >
+                                <div className="font-bold text-slate-800">{cf.label}</div>
+                                <div className="font-mono text-[9px] font-normal text-emerald-700">
+                                  ← {supForm.field_mapping[cf.key]}
+                                </div>
+                              </th>
+                            )
+                          )}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {displaySampleRows.map((row, rIdx) => (
+                          <tr
+                            key={`prev-r-${rIdx}`}
+                            className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50"
+                          >
+                            <td className="px-2 py-1 text-center text-[10px] font-semibold text-slate-400">
+                              {rIdx + 1}
+                            </td>
+                            {CANONICAL_FIELDS.filter((cf) => Boolean(supForm.field_mapping[cf.key])).map(
+                              (cf) => {
+                                const colKey = supForm.field_mapping[cf.key];
+                                const val = row[colKey];
+                                const isNull = val === null || val === undefined || val === "";
+                                const isNum =
+                                  typeof val === "number" ||
+                                  [
+                                    "quantity",
+                                    "promo_quantity",
+                                    "unit_price",
+                                    "discount_amount",
+                                    "vat_rate",
+                                    "line_total",
+                                  ].includes(cf.key);
+                                return (
+                                  <td
+                                    key={`prev-c-${cf.key}`}
+                                    className={`whitespace-nowrap border-l border-slate-100 px-2.5 py-1 ${
+                                      isNum ? "text-right font-mono font-semibold text-slate-800" : "text-slate-700"
+                                    } ${isNull ? "italic text-slate-300" : ""}`}
+                                  >
+                                    {isNull
+                                      ? "(trống)"
+                                      : typeof val === "number"
+                                      ? val.toLocaleString("vi-VN")
+                                      : String(val)}
+                                  </td>
+                                );
+                              }
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+            {/* Thanh lọc cột cho bảng dữ liệu mẫu 110 cột */}
+            {displaySampleRows.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-1.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setColFilterMode("ALL")}
+                    className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                      colFilterMode === "ALL"
+                        ? "bg-[#14263d] text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    Tất cả cột ({availableDetectedFields.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setColFilterMode("MAPPED")}
+                    className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                      colFilterMode === "MAPPED"
+                        ? "bg-emerald-600 text-white"
+                        : "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                    }`}
+                  >
+                    Chỉ cột đã gán ({availableDetectedFields.filter((f) => mappedColumnSet.has(f.key)).length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setColFilterMode("UNMAPPED")}
+                    className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                      colFilterMode === "UNMAPPED"
+                        ? "bg-amber-600 text-white"
+                        : "bg-amber-50 text-amber-800 hover:bg-amber-100"
+                    }`}
+                  >
+                    Cột chưa gán ({availableDetectedFields.filter((f) => !mappedColumnSet.has(f.key)).length})
+                  </button>
+                  <label className="ml-2 inline-flex cursor-pointer items-center gap-1 text-[11px] text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={mappedColumnsFirst}
+                      onChange={(e) => setMappedColumnsFirst(e.target.checked)}
+                      className="h-3 w-3 rounded border-slate-300 text-sky-600"
+                    />
+                    Đưa cột đã gán lên đầu
+                  </label>
+                </div>
+                <input
+                  type="text"
+                  value={colSearch}
+                  onChange={(e) => setColSearch(e.target.value)}
+                  placeholder="Tìm tên cột API (VD: price, qty, code...)"
+                  className="w-56 rounded border border-slate-300 px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+            )}
 
             {displaySampleRows.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-500 bg-slate-50">
@@ -1833,7 +2109,7 @@ export default function MultiTenantSupplierConfigsPage() {
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto max-h-[500px] overflow-y-auto pb-4">
+              <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead className="sticky top-0 z-20 bg-slate-100 shadow-xs border-b border-slate-300">
                     {/* Dòng 1 Header: Tên cột gốc từ URL */}
@@ -1841,7 +2117,7 @@ export default function MultiTenantSupplierConfigsPage() {
                       <th className="px-2 py-2 w-10 text-center sticky left-0 bg-slate-100 z-30 border-r border-slate-300">
                         #
                       </th>
-                      {availableDetectedFields.map((f) => {
+                      {displayedDetectedFields.map((f) => {
                         const mappedKey = Object.entries(supForm.field_mapping).find(
                           ([, v]) => v === f.key
                         )?.[0];
@@ -1872,7 +2148,7 @@ export default function MultiTenantSupplierConfigsPage() {
                       <th className="px-1 py-1.5 text-center font-bold text-sky-800 sticky left-0 bg-sky-100 z-30 border-r border-slate-300">
                         Ánh xạ:
                       </th>
-                      {availableDetectedFields.map((f) => {
+                      {displayedDetectedFields.map((f) => {
                         const mappedKey = Object.entries(supForm.field_mapping).find(
                           ([, v]) => v === f.key
                         )?.[0] || "";
@@ -1936,7 +2212,7 @@ export default function MultiTenantSupplierConfigsPage() {
                         <td className="px-2 py-1.5 text-center text-[10px] text-slate-400 font-semibold sticky left-0 bg-white even:bg-amber-50/30 z-10 border-r border-slate-300">
                           {rIdx + 1}
                         </td>
-                        {availableDetectedFields.map((f) => {
+                        {displayedDetectedFields.map((f) => {
                           const val = row[f.key];
                           const isNull = val === null || val === undefined;
                           const isNumber = typeof val === "number";
@@ -1964,7 +2240,7 @@ export default function MultiTenantSupplierConfigsPage() {
               </div>
             )}
 
-            <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 text-[10px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
+            <div className="px-3 py-2 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
               <span>* Cuộn ngang bảng để xem tất cả các cột dữ liệu nhận được từ máy chủ</span>
               <span className="font-mono font-medium text-slate-700">
                 Hiển thị {displaySampleRows.length} dòng dữ liệu thực tế từ máy chủ
@@ -1972,7 +2248,7 @@ export default function MultiTenantSupplierConfigsPage() {
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 bg-slate-50 px-2 py-2 -mx-5 -mb-5 rounded-b-xl">
+          <div className="sticky bottom-0 z-30 flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2 -mx-3 -mb-3 sm:-mx-4 sm:-mb-4 rounded-b-xl shadow-[0_-4px_12px_rgba(15,23,42,0.08)]">
             <button
               onClick={() => {
                 setSupDrawerOpen(false);

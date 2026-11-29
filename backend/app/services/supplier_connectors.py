@@ -1898,7 +1898,8 @@ def fetch_asiafoods_orders(
                 data=form_data,
             )
             ct = (resp.headers.get("content-type") or "").lower()
-            session_expired = resp.status_code in (301, 302, 303, 401, 403) or (
+            # Lưu ý: AsiaFoods (DMS.ONE) trả về HTTP 404 (body rỗng) cho XHR request khi JSESSIONID hết hạn
+            session_expired = resp.status_code in (301, 302, 303, 401, 403, 404) or (
                 resp.status_code == 200 and "json" not in ct
             )
             if session_expired:
@@ -1908,10 +1909,12 @@ def fetch_asiafoods_orders(
                     cookie_header = asiafoods_login_and_get_cookie(clean_user, secret, origin)
                     config.session_cookie = encrypt_supplier_secret(cookie_header)
                     base_headers["Cookie"] = cookie_header
+                    shop_id = _resolve_asiafoods_shop_id(client, origin, base_headers, configured_shop_id, clean_user)
                     continue
                 raise RuntimeError(
-                    "Phiên đăng nhập Gấu Đỏ (JSESSIONID) đã hết hạn hoặc không hợp lệ. "
-                    "Vui lòng nhập Tài khoản & Mật khẩu để tự động đăng nhập lại, hoặc cập nhật JSESSIONID mới."
+                    "Phiên đăng nhập Gấu Đỏ (JSESSIONID) đã hết hạn hoặc không hợp lệ "
+                    f"(HTTP {resp.status_code}). Vui lòng cấu hình Tài khoản & Mật khẩu để tự động đăng nhập lại, "
+                    "hoặc cập nhật JSESSIONID mới."
                 )
             if resp.status_code != 200:
                 raise RuntimeError(f"Máy chủ Gấu Đỏ trả về HTTP {resp.status_code}.")

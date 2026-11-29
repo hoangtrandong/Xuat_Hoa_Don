@@ -181,6 +181,50 @@ def test_asiafoods_login_and_get_cookie():
     assert posted_data["lt"] == "LT-123"
 
 
+def test_asiafoods_404_on_expired_cookie_triggers_auto_relogin():
+    from app.services.supplier_connectors import encrypt_supplier_secret, fetch_asiafoods_orders
+
+    cfg = SimpleNamespace(
+        supplier_code="GAUDO",
+        supplier_name="Gấu Đỏ",
+        api_endpoint_url="https://sales.asiafoods.vn/sale-product/search-sale/search",
+        username="MAIGOLD",
+        encrypted_secret=encrypt_supplier_secret("secret_pass"),
+        session_cookie=encrypt_supplier_secret("JSESSIONID=EXPIRED-COOKIE"),
+        request_config={},
+    )
+
+    resp_404 = MagicMock(status_code=404, headers={}, text="")
+    resp_ok = MagicMock(
+        status_code=200,
+        headers={"content-type": "application/json"},
+        json=lambda: {"total": 0, "rows": []},
+    )
+    info_expired = MagicMock(status_code=302, text="")
+    info_ok = MagicMock(status_code=200, text='<input id="lstShopId" value="3001" />')
+
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.__exit__.return_value = None
+    mock_client.get.side_effect = [info_expired, info_ok]
+    mock_client.post.side_effect = [resp_404, resp_ok]
+
+    with (
+        patch("app.services.supplier_connectors.httpx.Client", return_value=mock_client),
+        patch(
+            "app.services.supplier_connectors.asiafoods_login_and_get_cookie",
+            return_value="JSESSIONID=FRESH-COOKIE",
+        ) as mock_login,
+    ):
+        rows = fetch_asiafoods_orders(cfg, date(2026, 11, 29), date(2026, 11, 29))
+
+    assert rows == []
+    assert mock_login.call_count == 1
+    assert mock_client.post.call_count == 2
+    second_post_data = mock_client.post.call_args_list[1].kwargs["data"]
+    assert second_post_data["lstShopId"] == "3001"
+
+
 def test_deleted_supplier_orders_are_hidden_and_cleaned_up():
     from sqlalchemy import create_engine, select
     from sqlalchemy.orm import sessionmaker

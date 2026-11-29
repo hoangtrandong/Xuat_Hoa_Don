@@ -1208,8 +1208,8 @@ def test_supplier_connection(
                             message = f"Kết nối Gấu Đỏ (AsiaFoods) thành công! Tìm thấy {total_found} đơn hàng (Shop {shop_id}, {used_days_label})."
                         elif r_af is not None:
                             location = r_af.headers.get("location") or ""
-                            if r_af.status_code in (301, 302, 303, 307) and "/login" in location.lower():
-                                message = "Phiên đăng nhập Gấu Đỏ không hợp lệ hoặc đã hết hạn (bị chuyển hướng về trang /login)."
+                            if (r_af.status_code in (301, 302, 303, 307) and "/login" in location.lower()) or r_af.status_code in (401, 403, 404):
+                                message = f"Phiên đăng nhập Gấu Đỏ không hợp lệ hoặc đã hết hạn (HTTP {r_af.status_code}). Vui lòng kiểm tra Tài khoản/Mật khẩu hoặc cập nhật JSESSIONID mới."
                             else:
                                 message = f"Kết nối Gấu Đỏ thất bại (HTTP {r_af.status_code}, Content-Type: {r_af.headers.get('content-type') or 'unknown'}): vui lòng kiểm tra tài khoản/mật khẩu hoặc mã Shop (lstShopId)."
             except Exception as af_err:

@@ -361,6 +361,7 @@ export default function MultiTenantSupplierConfigsPage() {
   const [supDrawerOpen, setSupDrawerOpen] = useState(false);
   const [editingSupId, setEditingSupId] = useState<number | null>(null);
   const [showSecret, setShowSecret] = useState(false);
+  const [showFieldMapping, setShowFieldMapping] = useState(false);
   const [supForm, setSupForm] = useState<{
     supplier_code: string;
     supplier_name: string;
@@ -1577,59 +1578,99 @@ export default function MultiTenantSupplierConfigsPage() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2.5">
+            {supForm.supplier_code && (
+              <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-3 py-1.5 text-[11px]">
+                {["VINAMILK", "GAUDO", "KIOTVIET", "NAZZY"].includes(supForm.supplier_code.toUpperCase()) ? (
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                    <CheckCircle2 size={13} />
+                    Connector đã tích hợp chuẩn ({supForm.supplier_code}) — chỉ cần nhập thông tin đăng nhập & lưu.
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300">
+                    <AlertCircle size={13} />
+                    API tùy chỉnh ({supForm.supplier_code}) — vui lòng nhập URL endpoint thực tế và bấm Test Kết Nối để ánh xạ cột.
+                  </span>
+                )}
+              </div>
+            )}
             <div>
-              <label className="text-xs font-medium text-gray-600">Mã Nhà Cung Cấp *</label>
+              <label className="text-xs font-medium text-gray-600 dark:text-slate-300">Mã Nhà Cung Cấp *</label>
               <input
                 value={supForm.supplier_code}
                 onChange={(e) =>
                   setSupForm({ ...supForm, supplier_code: e.target.value.toUpperCase() })
                 }
-                placeholder="VD: VINAMILK, MASAN, UNILEVER..."
-                className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                placeholder="VD: VINAMILK, GAUDO, KIOTVIET..."
+                className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-800 dark:text-slate-100"
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-gray-600">Tên Nhà Cung Cấp *</label>
+              <label className="text-xs font-medium text-gray-600 dark:text-slate-300">Tên Nhà Cung Cấp *</label>
               <input
                 value={supForm.supplier_name}
                 onChange={(e) => setSupForm({ ...supForm, supplier_name: e.target.value })}
-                className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-800 dark:text-slate-100"
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-gray-600">Phương thức kết nối</label>
+              <label className="text-xs font-medium text-gray-600 dark:text-slate-300">Phương thức kết nối</label>
               <select
                 value={supForm.connector_type}
-                onChange={(e) => setSupForm({ ...supForm, connector_type: e.target.value })}
-                className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm bg-white"
+                onChange={(e) => {
+                  const nextConn = e.target.value;
+                  setSupForm((prev) => ({
+                    ...prev,
+                    connector_type: nextConn,
+                    // Tự đồng bộ auth_type phù hợp tránh đá nhau (VD: Cookie đi với COOKIE/BASIC_AUTH, REST API đi với BEARER_TOKEN)
+                    auth_type:
+                      nextConn === "PORTAL_PLAYWRIGHT" && prev.auth_type === "BEARER_TOKEN"
+                        ? "COOKIE"
+                        : nextConn === "REST_API" && prev.auth_type === "COOKIE"
+                        ? "BEARER_TOKEN"
+                        : prev.auth_type,
+                  }));
+                }}
+                className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
               >
                 <option value="REST_API">REST API (JSON Endpoint)</option>
-                <option value="PORTAL_PLAYWRIGHT">HTTP Client (Cookie)</option>
+                <option value="PORTAL_PLAYWRIGHT">HTTP Client (Cookie / Đăng nhập Web)</option>
                 <option value="EXCEL_DYNAMIC">File Excel Động (Dynamic Column Mapping)</option>
               </select>
             </div>
             <div>
-              <label className="text-xs font-medium text-gray-600">Kiểu xác thực (Auth Type)</label>
+              <label className="text-xs font-medium text-gray-600 dark:text-slate-300">Kiểu xác thực (Auth Type)</label>
               <select
                 value={supForm.auth_type}
-                onChange={(e) => setSupForm({ ...supForm, auth_type: e.target.value })}
-                className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm bg-white"
+                onChange={(e) => {
+                  const nextAuth = e.target.value;
+                  setSupForm((prev) => ({
+                    ...prev,
+                    auth_type: nextAuth,
+                    connector_type:
+                      nextAuth === "COOKIE" && prev.connector_type === "REST_API"
+                        ? "PORTAL_PLAYWRIGHT"
+                        : nextAuth === "BEARER_TOKEN" && prev.connector_type === "PORTAL_PLAYWRIGHT"
+                        ? "REST_API"
+                        : prev.connector_type,
+                  }));
+                }}
+                className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
               >
-                <option value="BEARER_TOKEN">Bearer Token</option>
+                <option value="BASIC_AUTH">Tài khoản & Mật khẩu</option>
+                <option value="COOKIE">Session Cookie (hoặc User/Pass tự đăng nhập)</option>
+                <option value="BEARER_TOKEN">Bearer Token (JWT)</option>
                 <option value="API_KEY">Header X-API-Key</option>
-                <option value="COOKIE">Session Cookie</option>
-                <option value="BASIC_AUTH">Username / Password</option>
               </select>
             </div>
             <div className="sm:col-span-2">
-              <label className="text-xs font-medium text-gray-600">
+              <label className="text-xs font-medium text-gray-600 dark:text-slate-300">
                 URL lấy dữ liệu đơn hàng của NCC
               </label>
               <input
                 value={supForm.api_endpoint_url}
                 onChange={(e) => setSupForm({ ...supForm, api_endpoint_url: e.target.value })}
                 placeholder="https://api.supplier.com/v1/orders"
-                className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-mono"
+                className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-mono text-slate-800 dark:text-slate-100"
               />
             </div>
             {supForm.supplier_code === "NAZZY" && (
@@ -1680,12 +1721,18 @@ export default function MultiTenantSupplierConfigsPage() {
             </div>
             <div>
               <div className="flex items-center justify-between">
-                <label className="text-xs font-medium text-gray-600">
+                <label className="text-xs font-medium text-gray-600 dark:text-slate-300">
                   {supForm.supplier_code === "NAZZY"
                     ? "Mật khẩu Nazzy (txtPassword)"
                     : supForm.supplier_code === "GAUDO"
-                    ? "Mật khẩu Gấu Đỏ (hoặc JSESSIONID=...)"
-                    : "Mật khẩu / Token JWT / Cookie"}
+                    ? "Mật khẩu Gấu Đỏ"
+                    : supForm.auth_type === "BEARER_TOKEN"
+                    ? "Bearer Token (JWT)"
+                    : supForm.auth_type === "API_KEY"
+                    ? "API Key (X-API-Key)"
+                    : supForm.auth_type === "COOKIE"
+                    ? "Mật khẩu hoặc Cookie phiên"
+                    : "Mật khẩu đăng nhập"}
                 </label>
                 {supForm.has_secret && (
                   <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 border border-emerald-300">
@@ -1730,13 +1777,13 @@ export default function MultiTenantSupplierConfigsPage() {
           </div>
 
           {/* NÚT TEST KẾT NỐI & LẤY MẪU TRƯỜNG DỮ LIỆU */}
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+          <div className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <p className="text-xs font-bold text-gray-800 flex items-center gap-1.5">
+                <p className="text-xs font-bold text-gray-800 dark:text-slate-100 flex items-center gap-1.5">
                   <Sparkles size={14} className="text-amber-500" /> Kiểm tra kết nối & Phân tích cấu trúc dữ liệu
                 </p>
-                <p className="text-[11px] text-gray-500">
+                <p className="text-[11px] text-gray-500 dark:text-slate-400">
                   Gửi thử yêu cầu tới URL của NCC để lấy mẫu các trường dữ liệu thực tế và hỗ trợ ánh xạ tự động.
                 </p>
               </div>
@@ -1755,16 +1802,16 @@ export default function MultiTenantSupplierConfigsPage() {
               <div
                 className={`p-3 rounded-lg border text-xs space-y-2 ${
                   testResult.is_live
-                    ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                    ? "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
                     : testResult.success
-                    ? "bg-amber-50 border-amber-200 text-amber-800"
-                    : "bg-red-50 border-red-200 text-red-800"
+                    ? "bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200"
+                    : "bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-800 text-red-800 dark:text-red-200"
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold flex items-center gap-1.5">
                     {testResult.is_live ? (
-                      <CheckCircle2 size={14} className="text-emerald-600" />
+                      <CheckCircle2 size={14} className="text-emerald-600 dark:text-emerald-400" />
                     ) : (
                       <AlertCircle size={14} />
                     )}
@@ -1776,19 +1823,29 @@ export default function MultiTenantSupplierConfigsPage() {
           </div>
 
           {/* BẢNG DỮ LIỆU THỰC TẾ & CHỌN ÁNH XẠ TRỰC TIẾP TRÊN CỘT */}
-          <div className="border border-slate-300 rounded overflow-hidden shadow-xs bg-white">
+          <div className="border border-slate-300 dark:border-slate-700 rounded overflow-hidden shadow-xs bg-white dark:bg-slate-900">
             <div className="bg-[#14263d] px-3.5 py-2.5 text-white flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Database size={16} className="text-emerald-400" />
+              <button
+                type="button"
+                onClick={() => setShowFieldMapping((v) => !v)}
+                className="flex items-center gap-2 text-left hover:opacity-90"
+              >
+                <Database size={16} className="text-emerald-400 shrink-0" />
                 <div>
-                  <h4 className="text-xs font-bold uppercase tracking-wide">
-                    Ánh xạ trường dữ liệu nhà cung cấp
+                  <h4 className="text-xs font-bold uppercase tracking-wide flex items-center gap-1.5">
+                    Ánh xạ trường dữ liệu nhà cung cấp (Nâng cao)
+                    <ChevronDown
+                      size={14}
+                      className={`transition-transform ${showFieldMapping || displaySampleRows.length > 0 ? "rotate-180" : ""}`}
+                    />
                   </h4>
                   <p className="text-[11px] text-slate-300">
-                    Đối chiếu cột dữ liệu nhà cung cấp với trường chuẩn của hệ thống.
+                    {showFieldMapping || displaySampleRows.length > 0
+                      ? "Đối chiếu cột dữ liệu nhà cung cấp với trường chuẩn của hệ thống."
+                      : "Đã tự động cấu hình theo mẫu chuẩn — bấm để mở rộng nếu cần chỉnh sửa chi tiết."}
                   </p>
                 </div>
-              </div>
+              </button>
               <div className="flex flex-wrap items-center gap-2">
                 {testResult?.is_live ? (
                   <span className="rounded bg-emerald-600 text-white font-bold px-2.5 py-1 text-[10px] shadow-xs flex items-center gap-1">
@@ -1818,8 +1875,8 @@ export default function MultiTenantSupplierConfigsPage() {
             </div>
 
             {/* Checklist các trường bắt buộc */}
-            <div className="border-b border-slate-200 bg-sky-50/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-1.5 text-slate-700 font-semibold">
+            <div className="border-b border-slate-200 dark:border-slate-700 bg-sky-50/70 dark:bg-slate-800/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-slate-700 dark:text-slate-200 font-semibold">
                 <span>Trường bắt buộc tạo đơn:</span>
                 {[
                   { key: "order_number", label: "Số đơn" },
@@ -1839,8 +1896,8 @@ export default function MultiTenantSupplierConfigsPage() {
                       title={isMapped ? `Đã gán cột: ${mappedCol}` : "Chưa gán cột"}
                       className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-mono font-semibold ${
                         isMapped
-                          ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
-                          : "bg-red-100 text-red-800 border border-red-300"
+                          ? "bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-700"
+                          : "bg-red-100 text-red-800 border border-red-300 dark:bg-red-950/60 dark:text-red-300 dark:border-red-700"
                       }`}
                     >
                       {isMapped ? "✓" : "✕"} {req.label}
@@ -1849,18 +1906,20 @@ export default function MultiTenantSupplierConfigsPage() {
                   );
                 })}
               </div>
-              <span className="text-[10px] text-slate-500 font-mono">
+              <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
                 Đã ánh xạ:{" "}
-                <strong className="text-emerald-700">
+                <strong className="text-emerald-700 dark:text-emerald-400">
                   {CANONICAL_FIELDS.filter((cf) => Boolean(supForm.field_mapping[cf.key])).length}/{CANONICAL_FIELDS.length}
                 </strong>{" "}
                 trường chuẩn
               </span>
             </div>
 
-            {/* Bảng tổng quan 19 trường chuẩn: nhìn 1 phát biết ngay trường nào ĐÃ GÁN & trường nào CẦN GÁN */}
-            {availableDetectedFields.length > 0 && displaySampleRows.length === 0 && (
-              <div className="border-b border-slate-200 bg-slate-50/80 px-3 py-3">
+            {/* Bảng tổng quan 19 trường chuẩn (thu gọn mặc định cho gọn giao diện, mở ra khi bấm tiêu đề) */}
+            {(showFieldMapping || displaySampleRows.length > 0) &&
+              availableDetectedFields.length > 0 &&
+              displaySampleRows.length === 0 && (
+              <div className="border-b border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-900 px-3 py-3">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200">
                     Ánh xạ trường chuẩn

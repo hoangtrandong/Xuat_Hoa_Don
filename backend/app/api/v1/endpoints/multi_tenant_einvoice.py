@@ -2305,6 +2305,14 @@ def issue_einvoices(
     created_invoices: list[dict[str, Any]] = []
 
     for doc in docs:
+        from app.services.accounting_period_service import ensure_period_not_locked
+        ensure_period_not_locked(
+            db,
+            getattr(doc, "invoice_date", None) or date.today(),
+            distributor_id=dist.id,
+            company_id=doc.seller_company_id,
+            action_label="phát hành hóa đơn điện tử",
+        )
         try:
             issue_res = provider_impl.issue_invoice(
                 doc=doc,
@@ -3994,10 +4002,21 @@ def download_purchase_invoices_zip(
 def delete_purchase_invoice(
     invoice_id: int,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
+    from app.core.auth import is_admin_or_accountant_user
+    from app.services.accounting_period_service import ensure_period_not_locked
+    if not is_admin_or_accountant_user(current_user):
+        raise HTTPException(status_code=403, detail="Chỉ Quản trị viên hoặc Kế toán mới được xóa hóa đơn mua vào.")
     inv = db.get(PurchaseInvoice, invoice_id)
     if not inv:
         raise HTTPException(status_code=404, detail="Không tìm thấy hóa đơn mua vào.")
+    ensure_period_not_locked(
+        db,
+        inv.invoice_date,
+        distributor_id=inv.distributor_id,
+        action_label="xóa hóa đơn mua vào",
+    )
     db.delete(inv)
     db.commit()
     return {"deleted": True, "id": invoice_id}

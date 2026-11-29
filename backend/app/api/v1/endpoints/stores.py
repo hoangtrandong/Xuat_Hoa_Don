@@ -12,6 +12,7 @@ from typing import List
 from app.core.auth import (
     ensure_entity_in_distributor_scope,
     get_current_user,
+    require_admin_or_accountant,
     resolve_distributor_scope,
 )
 from app.core.database import get_db
@@ -214,7 +215,7 @@ def bulk_assign_route(
 def bulk_delete_stores(
     payload: BulkDeleteStoresPayload,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin_or_accountant),
 ):
     """Xóa hàng loạt Cửa hàng theo danh sách ID. Các mã KH đang gắn sẽ tự động gỡ liên kết (SET NULL)."""
     unique_ids = list(dict.fromkeys(payload.store_ids))

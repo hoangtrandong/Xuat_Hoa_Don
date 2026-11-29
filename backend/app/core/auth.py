@@ -26,7 +26,7 @@ _RESOURCE_CODES = {
     "delivery-requests", "sync", "users",
     "employee-debts", "store-debts", "cash-receipts", "debt-transfers",
     "delivery-returns", "delivery-orders", "bank-receipts", "employee-borrowing", "promotions",
-    "einvoice", "supplier-dictionaries", "invoice-products",
+    "einvoice", "supplier-dictionaries", "invoice-products", "vehicles", "accounting-periods",
 }
 
 
@@ -180,6 +180,56 @@ def is_super_admin_user(user: User | None) -> bool:
         (r.name or "").strip().lower() for r in (user.roles or []) if r and r.name
     }
     return "admin" in role_names
+
+
+_ADMIN_OR_ACCOUNTANT_ROLES = {
+    "admin",
+    "super_admin",
+    "npp_admin",
+    "manager",
+    "accountant",
+    "ke_toan",
+    "kế toán",
+    "quản trị",
+}
+
+
+def is_admin_or_accountant_user(user: User | None) -> bool:
+    """True nếu tài khoản có vai trò Quản trị hoặc Kế toán (được phép thực hiện thao tác nhạy cảm)."""
+    if user is None:
+        return False
+    if is_super_admin_user(user):
+        return True
+    if (user.username or "").strip().lower() == "admin":
+        return True
+    role_names = {
+        (r.name or "").strip().lower() for r in (user.roles or []) if r and r.name
+    }
+    return bool(role_names & _ADMIN_OR_ACCOUNTANT_ROLES)
+
+
+def require_admin_or_accountant(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Chặn thao tác nhạy cảm (cấu hình NCC, xóa hàng loạt, duyệt công nợ, quản lý tài khoản) với NV thường."""
+    if not is_admin_or_accountant_user(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Thao tác này chỉ dành cho Quản trị viên hoặc Kế toán.",
+        )
+    return current_user
+
+
+def require_super_admin(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Chặn thao tác cấp hệ thống (VD: mở khóa kỳ kế toán đã chốt) chỉ dành cho Super Admin."""
+    if not is_super_admin_user(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Thao tác này chỉ dành cho Super Admin hệ thống.",
+        )
+    return current_user
 
 
 def resolve_distributor_scope(

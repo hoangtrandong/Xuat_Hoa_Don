@@ -18,6 +18,7 @@ export const menuItems: MenuItem[] = [
       { key: "daily-cockpit", label: "Trạm Xuất HĐ Hàng Ngày", icon: "ClipboardCheck", href: "/sales/daily-cockpit" },
       { key: "sales-invoices", label: "Xuất Hóa Đơn ĐT", icon: "Receipt", href: "/sales/invoices" },
       { key: "sales-purchase-invoices", label: "Hóa Đơn Mua Vào (CQT)", icon: "PackagePlus", href: "/sales/purchase-invoices" },
+      { key: "accounting-periods", label: "Khóa kỳ kế toán", icon: "ShieldCheck", href: "/sales/accounting-periods" },
     ],
   },
   {

@@ -16,6 +16,9 @@ class VinamilkOrderSnapshot(Base):
         Index("ix_vnm_snapshot_created_date", "order_created_date"),
         Index("ix_vnm_snapshot_delivery_date", "delivery_date"),
         Index("ix_vnm_snapshot_status", "status"),
+        Index("ix_vinamilk_snap_dist_code", "distributor_code"),
+        Index("ix_vinamilk_snap_sync_source", "sync_source"),
+        Index("ix_vinamilk_snap_date_dist_src", "order_created_date", "distributor_code", "sync_source"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -29,6 +32,8 @@ class VinamilkOrderSnapshot(Base):
     status: Mapped[str | None] = mapped_column(String(80), nullable=True)
     processing_status: Mapped[str | None] = mapped_column(String(40), nullable=True, default=None)
     performed_by: Mapped[str | None] = mapped_column(String(120), nullable=True, default=None)
+    distributor_code: Mapped[str | None] = mapped_column(String(60), nullable=True, default=None)
+    sync_source: Mapped[str | None] = mapped_column(String(60), nullable=True, default=None)
     is_synthetic: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     warehouse_updated: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
     returned: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)

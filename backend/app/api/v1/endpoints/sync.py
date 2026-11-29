@@ -440,6 +440,15 @@ def _check_orders_available_for_split_merge(
         ensure_orders_not_dispatched_in_do(db, order_numbers, action_label="tách/gộp đơn")
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    from app.services.accounting_period_service import ensure_period_not_locked
+    snap_dates = db.scalars(
+        select(VinamilkOrderSnapshot.order_created_date)
+        .where(VinamilkOrderSnapshot.order_number.in_(order_numbers))
+        .distinct()
+    ).all()
+    for d in snap_dates:
+        if d is not None:
+            ensure_period_not_locked(db, d, action_label="tách/gộp đơn hàng")
 
 
 def _prepare_split_vinamilk_order(
@@ -1587,6 +1596,7 @@ def _save_snapshot(
         snapshot.synced_to = to_date
         snapshot.synced_at = datetime.utcnow()
         snapshot.raw_payload = {**row, "Nguồn đồng bộ": "VINAMILK"}
+        snapshot.sync_source = "VINAMILK"
         saved += 1
     # Tự động cập nhật mã NVBH và tên NVBH cho khách hàng tương ứng nếu chưa có
     try:
@@ -2070,15 +2080,25 @@ def list_local_vinamilk_orders(
     }
 
     payload_sync_source_upper = func.upper(
-        func.trim(func.coalesce(VinamilkOrderSnapshot.raw_payload["Nguồn đồng bộ"].as_string(), ""))
+        func.trim(
+            func.coalesce(
+                VinamilkOrderSnapshot.sync_source,
+                VinamilkOrderSnapshot.raw_payload["Nguồn đồng bộ"].as_string(),
+                "",
+            )
+        )
     )
     non_external_sync_sources = ("", "VINAMILK", "TỰ TẠO", "TÁCH/GỘP")
 
     is_default_legacy_dist = False
     if effective_dist_code:
         payload_dist_code = VinamilkOrderSnapshot.raw_payload["Mã NPP"].as_string()
-        payload_sync_source = VinamilkOrderSnapshot.raw_payload["Nguồn đồng bộ"].as_string()
+        payload_sync_source = func.coalesce(
+            VinamilkOrderSnapshot.sync_source,
+            VinamilkOrderSnapshot.raw_payload["Nguồn đồng bộ"].as_string(),
+        )
         dist_conditions = [
+            VinamilkOrderSnapshot.distributor_code == effective_dist_code,
             func.upper(VinamilkOrderSnapshot.performed_by) == effective_dist_code,
             func.upper(payload_dist_code) == effective_dist_code,
         ]
@@ -4081,6 +4101,11 @@ def _bulk_delete_orders(db: Session, payload: BulkDeleteOrdersRequest) -> dict[s
 
     if not delete_ids:
         raise HTTPException(status_code=404, detail="Không tìm thấy đơn hàng nào khớp để xóa.")
+
+    from app.services.accounting_period_service import ensure_period_not_locked
+    for snap in candidates:
+        if snap.id in delete_ids and snap.order_created_date is not None:
+            ensure_period_not_locked(db, snap.order_created_date, action_label="xóa đơn hàng")
 
     result = db.execute(
         delete(VinamilkOrderSnapshot).where(VinamilkOrderSnapshot.id.in_(delete_ids))

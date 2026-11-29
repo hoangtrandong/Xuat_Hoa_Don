@@ -948,6 +948,8 @@ def persist_canonical_orders_to_snapshots(
                     status=order.status,
                     processing_status=f"NCC:{order.supplier_code}",
                     performed_by=distributor_code,
+                    distributor_code=(distributor_code or "").strip().upper() or None,
+                    sync_source=(order.supplier_code or "").strip().upper() or None,
                     is_synthetic=False,
                     warehouse_updated=True,
                     returned=False,
@@ -984,6 +986,8 @@ def persist_canonical_orders_to_snapshots(
                 existing.delivery_date = new_delivery
                 existing.processing_status = f"NCC:{order.supplier_code}"
                 existing.performed_by = distributor_code
+                existing.distributor_code = (distributor_code or "").strip().upper() or None
+                existing.sync_source = (order.supplier_code or "").strip().upper() or None
                 existing.synced_at = now_utc
                 existing.raw_payload = normalized_payload
                 if order.order_number not in new_orders:

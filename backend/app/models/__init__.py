@@ -41,6 +41,7 @@ from app.models.multi_tenant_invoice import (
 )
 
 from app.models.supplier_dictionary import SupplierDictionary
+from app.models.accounting_period import AccountingPeriod
 
 __all__ = [
     "User", "Role", "Permission", "AuditLog",

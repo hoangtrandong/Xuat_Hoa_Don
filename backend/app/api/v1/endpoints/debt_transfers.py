@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.auth import get_current_user
+from app.core.auth import get_current_user, require_admin_or_accountant
 from app.crud import debt_ledger as crud
 from app.models.user import User
 from app.schemas.debt_ledger import (
@@ -64,7 +64,7 @@ def create_debt_transfer(
 def approve_debt_transfer(
     transfer_id: int,
     payload: DebtTransferApproveRequest | None = None,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin_or_accountant),
     db: Session = Depends(get_db),
 ):
     try:
@@ -83,7 +83,7 @@ def approve_debt_transfer(
 def reject_debt_transfer(
     transfer_id: int,
     payload: DebtTransferRejectRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin_or_accountant),
     db: Session = Depends(get_db),
 ):
     try:

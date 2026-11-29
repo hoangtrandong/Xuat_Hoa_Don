@@ -3,8 +3,10 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from app.core.auth import require_admin_or_accountant
 from app.core.database import get_db
 from app.crud import user as crud
+from app.models.user import User
 from app.schemas.user import RoleResponse, UserCreate, UserResponse, UserUpdate
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -16,7 +18,11 @@ def list_users(db: Session = Depends(get_db)):
 
 
 @router.post("/", response_model=UserResponse, status_code=201)
-def create_user(payload: UserCreate, db: Session = Depends(get_db)):
+def create_user(
+    payload: UserCreate,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin_or_accountant),
+):
     try:
         user = crud.create_user(db, payload)
     except ValueError as exc:
@@ -25,7 +31,12 @@ def create_user(payload: UserCreate, db: Session = Depends(get_db)):
 
 
 @router.patch("/{user_id}", response_model=UserResponse)
-def update_user(user_id: int, payload: UserUpdate, db: Session = Depends(get_db)):
+def update_user(
+    user_id: int,
+    payload: UserUpdate,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin_or_accountant),
+):
     try:
         user = crud.update_user(db, user_id, payload)
     except ValueError as exc:

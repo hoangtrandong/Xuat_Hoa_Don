@@ -14,7 +14,7 @@ RESOURCES = (
     "delivery-requests", "sync", "users",
     "employee-debts", "store-debts", "cash-receipts", "debt-transfers",
     "delivery-returns", "delivery-orders", "bank-receipts", "employee-borrowing", "promotions",
-    "einvoice", "supplier-dictionaries", "invoice-products",
+    "einvoice", "supplier-dictionaries", "invoice-products", "vehicles", "accounting-periods",
 )
 ENVIRONMENT_VARIABLES = (
     "INITIAL_ADMIN_USERNAME",

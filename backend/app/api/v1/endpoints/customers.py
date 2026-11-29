@@ -13,6 +13,7 @@ from typing import List, Literal
 from app.core.auth import (
     ensure_entity_in_distributor_scope,
     get_current_user,
+    require_admin_or_accountant,
     resolve_distributor_scope,
 )
 from app.core.database import get_db
@@ -654,7 +655,7 @@ class BulkDeleteCustomersPayload(BaseModel):
 def bulk_delete_customers(
     payload: BulkDeleteCustomersPayload,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin_or_accountant),
 ):
     """Xóa hàng loạt Khách hàng theo danh sách ID. Bỏ qua các KH đã phát sinh đơn hàng hoặc ràng buộc dữ liệu."""
     unique_ids = list(dict.fromkeys(payload.customer_ids))

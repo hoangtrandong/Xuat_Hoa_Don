@@ -606,6 +606,10 @@ export default function SalesOrdersPage() {
   const [isSplitDrawerOpen, setIsSplitDrawerOpen] = useState(false);
   const [splitOrderSearch, setSplitOrderSearch] = useState("");
   const [selectedSplitOrderNumber, setSelectedSplitOrderNumber] = useState("");
+  const [splitOrderOptions, setSplitOrderOptions] = useState<(GroupedOrderSummary & { lineCount?: number })[]>([]);
+  const [splitSelectedOrderDetail, setSplitSelectedOrderDetail] = useState<GroupedOrderSummary | null>(null);
+  const [isLoadingSplitOrderList, setIsLoadingSplitOrderList] = useState(false);
+  const [isLoadingSplitOrderLines, setIsLoadingSplitOrderLines] = useState(false);
   const [splitCount, setSplitCount] = useState(2);
   const [splitAllocs, setSplitAllocs] = useState<SplitAllocMap>({});
   const [splitCustomers, setSplitCustomers] = useState<SplitCustomerSelection[]>([]);
@@ -995,8 +999,13 @@ return Array.from(map.values());
   }, [workflowOrders, effectiveIsAdmin, todayInputStr]);
 
   const selectedSplitOrderGroup = useMemo(
-    () => eligibleOrderGroups.find((g) => g.orderNumber === selectedSplitOrderNumber) ?? null,
-    [eligibleOrderGroups, selectedSplitOrderNumber]
+    () =>
+      (splitSelectedOrderDetail && splitSelectedOrderDetail.orderNumber === selectedSplitOrderNumber
+        ? splitSelectedOrderDetail
+        : null) ??
+      eligibleOrderGroups.find((g) => g.orderNumber === selectedSplitOrderNumber) ??
+      null,
+    [splitSelectedOrderDetail, eligibleOrderGroups, selectedSplitOrderNumber]
   );
 
   // Khởi tạo bảng phân bổ số lượng và khách hàng khi chọn đơn cần tách
@@ -1032,11 +1041,55 @@ return Array.from(map.values());
     setSplitDeliveryEmployees(Array.from({ length: count }, () => ""));
   }
 
-  function handleSelectSplitOrder(orderNumber: string) {
+  async function handleSelectSplitOrder(orderNumber: string) {
     setSelectedSplitOrderNumber(orderNumber);
     setSplitError("");
-    const group = eligibleOrderGroups.find((g) => g.orderNumber === orderNumber) ?? null;
-    initializeSplitAllocations(group, splitCount);
+    if (!orderNumber) {
+      setSplitSelectedOrderDetail(null);
+      initializeSplitAllocations(null, splitCount);
+      return;
+    }
+    const existing = eligibleOrderGroups.find((g) => g.orderNumber === orderNumber);
+    if (existing && existing.lines.length > 0) {
+      setSplitSelectedOrderDetail(existing);
+      initializeSplitAllocations(existing, splitCount);
+      return;
+    }
+    setSplitSelectedOrderDetail(null);
+    initializeSplitAllocations(null, splitCount);
+    setIsLoadingSplitOrderLines(true);
+    try {
+      const rows = await loadOrderLines(orderNumber, activeDistributorCode || undefined);
+      const filteredRows = rows.filter(
+        (r) => displayRemoteValue(r["Số đơn hàng"]).trim() === orderNumber
+      );
+      if (filteredRows.length === 0) {
+        setSplitError(`Không tìm thấy chi tiết sản phẩm cho đơn ${orderNumber}.`);
+        return;
+      }
+      const first = filteredRows[0];
+      const detail: GroupedOrderSummary = {
+        orderNumber,
+        customerCode: displayRemoteValue(first["Mã KH"]).trim(),
+        customerName: displayRemoteValue(first["Tên KH"]).trim(),
+        customerAddress: displayRemoteValue(first["Địa chỉ"]).trim(),
+        staffCode: displayRemoteValue(first["Mã NVBH"]).trim(),
+        staffName: displayRemoteValue(first["Tên NVBH"]).trim(),
+        createdAt: displayRemoteValue(first["Ngày tạo"]).trim(),
+        deliveryDate: displayRemoteValue(first["Ngày giao"]).trim(),
+        totalValue: filteredRows.reduce((s, r) => s + numericValue(r["Giá trị"]), 0),
+        totalDiscount: filteredRows.reduce((s, r) => s + numericValue(r["Số tiền CK"]), 0),
+        totalQty: filteredRows.reduce((s, r) => s + numericValue(r["Số lượng"]), 0),
+        totalPromoQty: filteredRows.reduce((s, r) => s + numericValue(r["Số lượng KM"]), 0),
+        lines: filteredRows,
+      };
+      setSplitSelectedOrderDetail(detail);
+      initializeSplitAllocations(detail, splitCount);
+    } catch (error) {
+      setSplitError(error instanceof Error ? error.message : "Không tải được chi tiết đơn hàng.");
+    } finally {
+      setIsLoadingSplitOrderLines(false);
+    }
   }
 
   function handleChangeSplitCount(newCount: number) {
@@ -3054,18 +3107,68 @@ return Array.from(map.values());
   async function openSplitDrawer() {
     setSplitError("");
     setIsSplitDrawerOpen(true);
-    setWorkflowOrders([]);
-    setIsLoadingDeliveryEmployees(true);
+    setSelectedSplitOrderNumber("");
+    setSplitSelectedOrderDetail(null);
+    initializeSplitAllocations(null, splitCount);
+    setIsLoadingSplitOrderList(true);
     setDeliveryEmployeeError("");
+    const needEmployees = deliveryEmployees.length === 0;
+    if (needEmployees) setIsLoadingDeliveryEmployees(true);
     try {
-      const [employees, orders] = await Promise.all([loadDeliveryEmployees(), loadOrderLines()]);
-      setWorkflowOrders(orders);
-      setDeliveryEmployees(employees);
-      if (!employees.length) setDeliveryEmployeeError("Không tìm thấy nhân viên đang hoạt động.");
+      const params = new URLSearchParams({
+        from_date: fromDate,
+        to_date: toDate,
+        skip: "0",
+        limit: "1000",
+      });
+      if (activeDistributorCode) {
+        params.set("distributor_code", activeDistributorCode);
+      }
+      const [employees, groupedRes] = await Promise.all([
+        needEmployees ? loadDeliveryEmployees() : Promise.resolve(deliveryEmployees),
+        apiFetch(`${API_URL}/sync/vinamilk-orders/grouped?${params}`),
+      ]);
+      if (needEmployees) {
+        setDeliveryEmployees(employees);
+        if (!employees.length) setDeliveryEmployeeError("Không tìm thấy nhân viên đang hoạt động.");
+      }
+      const payload = (await groupedRes.json().catch(() => ({}))) as { rows?: RemoteOrder[]; detail?: string };
+      if (!groupedRes.ok || !Array.isArray(payload.rows)) {
+        throw new Error(payload.detail ?? "Không thể tải danh sách đơn hàng để tách.");
+      }
+      const summaries: (GroupedOrderSummary & { lineCount?: number })[] = [];
+      for (const rawRow of payload.rows) {
+        const row = addProcessingStatus(normalizeRemoteOrder(rawRow));
+        const orderNum = displayRemoteValue(row["Số đơn hàng"]).trim();
+        if (!orderNum) continue;
+        if (row["_is_synthetic"] === true) continue;
+        if (hasRemoteValue(row["_replaced_order_number"])) continue;
+        if (Array.isArray(row["_replaced_by_order_numbers"]) && row["_replaced_by_order_numbers"].length > 0) continue;
+        if (hasRemoteValue(row["_pending_split_request_id"])) continue;
+        if (!effectiveIsAdmin && !isOrderToday(row)) continue;
+        summaries.push({
+          orderNumber: orderNum,
+          customerCode: displayRemoteValue(row["Mã KH"]).trim(),
+          customerName: displayRemoteValue(row["Tên KH"]).trim(),
+          customerAddress: displayRemoteValue(row["Địa chỉ"]).trim(),
+          staffCode: displayRemoteValue(row["Mã NVBH"]).trim(),
+          staffName: displayRemoteValue(row["Tên NVBH"]).trim(),
+          createdAt: displayRemoteValue(row["Ngày tạo"]).trim(),
+          deliveryDate: displayRemoteValue(row["Ngày giao"]).trim(),
+          totalValue: numericValue(row["Giá trị"]),
+          totalDiscount: numericValue(row["Số tiền CK"]),
+          totalQty: numericValue(row["Số lượng"]),
+          totalPromoQty: numericValue(row["Số lượng KM"]),
+          lines: [],
+          lineCount: Number(rawRow._product_count ?? 0),
+        });
+      }
+      setSplitOrderOptions(summaries);
     } catch (error) {
-      setDeliveryEmployeeError(error instanceof Error ? error.message : "Không tải được danh sách NVGH.");
+      setSplitError(error instanceof Error ? error.message : "Không tải được danh sách đơn hàng.");
     } finally {
-      setIsLoadingDeliveryEmployees(false);
+      setIsLoadingSplitOrderList(false);
+      if (needEmployees) setIsLoadingDeliveryEmployees(false);
     }
   }
 
@@ -3495,7 +3598,8 @@ return Array.from(map.values());
   const firstVisibleOrder = listTotal === 0 ? 0 : (listPage - 1) * pageSize + 1;
   const lastVisibleOrder = Math.min(listPage * pageSize, listTotal);
 
-  const filteredSplitOrderOptions = eligibleOrderGroups.filter((group) => {
+  const splitOrderSourceList = splitOrderOptions.length > 0 ? splitOrderOptions : eligibleOrderGroups;
+  const filteredSplitOrderOptions = splitOrderSourceList.filter((group) => {
     if (!splitOrderSearch.trim()) return true;
     const q = splitOrderSearch.trim().toLocaleLowerCase("vi");
     return (
@@ -4725,16 +4829,19 @@ return Array.from(map.values());
               />
             </label>
             <label className="block text-[10px] font-semibold text-slate-600">
-              Đơn gốc ({filteredSplitOrderOptions.length})
+              Đơn gốc ({isLoadingSplitOrderList ? "Đang tải..." : filteredSplitOrderOptions.length})
               <select
                 value={selectedSplitOrderNumber}
-                onChange={(e) => handleSelectSplitOrder(e.target.value)}
-                className="mt-0.5 block w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-sky-500 focus:outline-none"
+                onChange={(e) => void handleSelectSplitOrder(e.target.value)}
+                disabled={isLoadingSplitOrderList}
+                className="mt-0.5 block w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-sky-500 focus:outline-none disabled:opacity-60"
               >
-                <option value="">-- Chọn đơn hàng cần tách --</option>
+                <option value="">
+                  {isLoadingSplitOrderList ? "-- Đang tải danh sách đơn... --" : "-- Chọn đơn hàng cần tách --"}
+                </option>
                 {filteredSplitOrderOptions.map((group) => (
                   <option key={group.orderNumber} value={group.orderNumber}>
-                    {group.orderNumber} — {group.customerName || group.customerCode} ({group.lines.length} SP · {formatVNDFull(group.totalValue)})
+                    {group.orderNumber} — {group.customerName || group.customerCode} ({("lineCount" in group && typeof group.lineCount === "number" && group.lineCount > 0 ? group.lineCount : group.lines.length)} SP · {formatVNDFull(group.totalValue)})
                   </option>
                 ))}
               </select>
@@ -5287,7 +5394,12 @@ return Array.from(map.values());
                 </div>
               </div>
             );
-          })() : (
+          })() : isLoadingSplitOrderLines ? (
+            <div className="flex items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 p-8 text-xs text-slate-600">
+              <Loader2 size={16} className="animate-spin text-sky-600" />
+              Đang tải chi tiết sản phẩm của đơn <strong>{selectedSplitOrderNumber}</strong>...
+            </div>
+          ) : (
             <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-8 text-center text-xs text-slate-500">
               Chọn đơn gốc để bắt đầu phân bổ tách đơn.
             </div>

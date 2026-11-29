@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import re
 import unicodedata
 from collections import defaultdict
 from pathlib import Path

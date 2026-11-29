@@ -61,9 +61,9 @@ type DeliveryRequest = {
 };
 
 const statusLabel: Record<string, string> = {
-  DRAFT: "Chờ Admin duyệt",
-  SUBMITTED: "Đã duyệt - chờ kho nhận",
-  RECEIVED: "Đã nhận - đang xuất kho",
+  DRAFT: "Chờ duyệt",
+  SUBMITTED: "Chờ xuất kho",
+  RECEIVED: "Chờ xuất kho",
   COMPLETED: "Đã xuất kho",
   CANCELLED: "Đã hủy yêu cầu",
 };
@@ -71,13 +71,13 @@ const statusLabel: Record<string, string> = {
 const statusVariant: Record<string, "default" | "info" | "warning" | "success" | "danger"> = {
   DRAFT: "default",
   SUBMITTED: "warning",
-  RECEIVED: "info",
+  RECEIVED: "warning",
   COMPLETED: "success",
   CANCELLED: "danger",
 };
 
 export default function DeliveryQueuePage() {
-  const [rows, setRows] = useState<DeliveryRequest[]>([]);
+  const [allRows, setAllRows] = useState<DeliveryRequest[]>([]);
   const [selected, setSelected] = useState<DeliveryRequest | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<DeliveryRequest | null>(null);
   const [locationCodes, setLocationCodes] = useState<Record<number, string>>({});
@@ -88,14 +88,16 @@ export default function DeliveryQueuePage() {
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const [statusFilter, setStatusFilter] = useState<"SUBMITTED" | "RECEIVED">("SUBMITTED");
+  const [tab, setTab] = useState<"PENDING" | "COMPLETED">("PENDING");
   const [printModalOpen, setPrintModalOpen] = useState(false);
 
   // Polling mỗi 5s để cập nhật trạng thái thời gian thực.
   useEffect(() => {
-    const timer = window.setTimeout(() => load(), 5000);
-    return () => window.clearTimeout(timer);
-  }, [statusFilter]);
+    const timer = window.setInterval(() => {
+      void load();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   async function load() {
     try {
@@ -103,17 +105,15 @@ export default function DeliveryQueuePage() {
       if (!response.ok) throw new Error("Không thể tải hàng đợi yêu cầu.");
       const data: DeliveryRequest[] = await response.json();
       const sorted = data.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-      
-      const filtered = sorted.filter(r => r.status === statusFilter);
-      setRows(filtered);
+      setAllRows(sorted);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Không thể tải dữ liệu.");
     }
   }
 
   useEffect(() => {
-    load();
-  }, [statusFilter]);
+    void load();
+  }, []);
 
   useEffect(() => {
     apiFetch(`${API_URL}/inventory/warehouses/`)
@@ -126,22 +126,23 @@ export default function DeliveryQueuePage() {
       .catch(() => {});
   }, []);
 
-  async function transition(id: number, action: "receive" | "complete" | "cancel") {
+  async function transition(id: number, action: "complete" | "cancel") {
     setError(""); setMessage(""); setLoading(true);
     try {
       const response = await apiFetch(`${API_URL}/delivery-requests/${id}/${action}`, { method: "POST" });
       const result = await response.json().catch(() => ({})) as { detail?: string };
       if (!response.ok) {
-        const actionStr = action === "receive" ? "nhận" : action === "complete" ? "hoàn thành" : "hủy";
+        const actionStr = action === "complete" ? "xuất kho" : "hủy";
         throw new Error(result.detail ?? `Không thể ${actionStr} yêu cầu.`);
       }
-      const successMsg = action === "receive" ? "Đã nhận yêu cầu, tiến hành xuất kho." : 
-                       action === "complete" ? "Đã xuất kho hoàn thành, tồn kho đã trừ." : 
-                       "Đã hủy yêu cầu thành công.";
+      const successMsg =
+        action === "complete"
+          ? "Đã xác nhận xuất kho hoàn tất, tồn kho đã trừ và Lệnh giao hàng đã chuyển sang Đang đi giao."
+          : "Đã hủy yêu cầu thành công.";
       setMessage(successMsg);
       setSelected(null);
       setSelectedDetail(null);
-      load();
+      void load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Thao tác thất bại.");
     } finally {
@@ -186,9 +187,16 @@ export default function DeliveryQueuePage() {
     return `${cartons}T ${boxes}H (${safeQuantity} hộp)`;
   }
 
-  const submittedCount = rows.filter((r) => r.status === "SUBMITTED").length;
-  const receivedCount = rows.filter((r) => r.status === "RECEIVED").length;
-  const totalItems = rows.reduce((sum, r) => sum + r.items.length, 0);
+  const pendingRows = allRows.filter((r) => r.status === "SUBMITTED" || r.status === "RECEIVED");
+  const completedRows = allRows.filter((r) => r.status === "COMPLETED");
+  const rows = tab === "PENDING" ? pendingRows : completedRows;
+  const pendingSkuCount = pendingRows.reduce((sum, r) => sum + r.items.length, 0);
+  const completedTodayCount = completedRows.filter((r) => {
+    if (!r.completed_at) return false;
+    const d = new Date(r.completed_at);
+    const now = new Date();
+    return d.toDateString() === now.toDateString();
+  }).length;
 
   const columns: Column<DeliveryRequest>[] = [
     { key: "code", title: "Mã yêu cầu", sortable: true },
@@ -224,31 +232,31 @@ return (
     <div className="space-y-6">
       <PageHeader
         title="Hàng đợi xuất kho"
-        subtitle="Nhận yêu cầu giao hàng từ admin và xác nhận sau khi xuất kho hoàn thành"
+        subtitle="Xem kế hoạch bốc hàng FEFO, in phiếu soạn hàng và xác nhận xuất kho trong 1 bước"
       />
 
       {error && <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg px-4 py-3 text-sm">{error}</div>}
       {message && <div className="bg-emerald-50 text-emerald-700 rounded-lg px-4 py-3 text-sm">{message}</div>}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard label="Đã duyệt - chờ kho nhận" value={submittedCount} icon={<ClipboardList size={20} />} color="bg-amber-50 text-amber-600" />
-        <StatCard label="Đã nhận - đang xuất kho" value={receivedCount} icon={<Package size={20} />} color="bg-sky-50 text-sky-600" />
-        <StatCard label="Tổng SKU chờ xử lý" value={totalItems} icon={<Truck size={20} />} color="bg-purple-50 text-purple-600" />
-        <StatCard label="Tổng yêu cầu" value={rows.length} icon={<CheckCircle2 size={20} />} color="bg-emerald-50 text-emerald-600" />
+        <StatCard label="Chờ xuất kho" value={pendingRows.length} icon={<ClipboardList size={20} />} color="bg-amber-50 text-amber-600" />
+        <StatCard label="Tổng SKU chờ xuất" value={pendingSkuCount} icon={<Package size={20} />} color="bg-purple-50 text-purple-600" />
+        <StatCard label="Đã xuất hôm nay" value={completedTodayCount} icon={<Truck size={20} />} color="bg-sky-50 text-sky-600" />
+        <StatCard label="Tổng đã xuất kho" value={completedRows.length} icon={<CheckCircle2 size={20} />} color="bg-emerald-50 text-emerald-600" />
       </div>
 
       <div className="flex space-x-2 border-b border-gray-200 pb-2">
         <button
-          onClick={() => setStatusFilter("SUBMITTED")}
-          className={`px-4 py-2 text-sm font-medium rounded-t-lg ${statusFilter === "SUBMITTED" ? "bg-blue-50 text-blue-600 border-b-2 border-blue-600" : "text-gray-500 hover:text-gray-700 hover:bg-gray-50"}`}
+          onClick={() => setTab("PENDING")}
+          className={`px-4 py-2 text-sm font-medium rounded-t-lg ${tab === "PENDING" ? "bg-blue-50 text-blue-600 border-b-2 border-blue-600" : "text-gray-500 hover:text-gray-700 hover:bg-gray-50"}`}
         >
-          Đã duyệt - chờ kho nhận
+          Chờ xuất kho ({pendingRows.length})
         </button>
         <button
-          onClick={() => setStatusFilter("RECEIVED")}
-          className={`px-4 py-2 text-sm font-medium rounded-t-lg ${statusFilter === "RECEIVED" ? "bg-blue-50 text-blue-600 border-b-2 border-blue-600" : "text-gray-500 hover:text-gray-700 hover:bg-gray-50"}`}
+          onClick={() => setTab("COMPLETED")}
+          className={`px-4 py-2 text-sm font-medium rounded-t-lg ${tab === "COMPLETED" ? "bg-blue-50 text-blue-600 border-b-2 border-blue-600" : "text-gray-500 hover:text-gray-700 hover:bg-gray-50"}`}
         >
-          Đã nhận - đang xuất kho
+          Đã xuất kho ({completedRows.length})
         </button>
       </div>
 
@@ -258,7 +266,7 @@ return (
         searchKeys={["code", "created_by", "note"]}
         searchPlaceholder="Tìm mã yêu cầu, người tạo..."
         onRowClick={openRequest}
-        emptyMessage="Không có yêu cầu xuất kho nào cần xử lý"
+        emptyMessage={tab === "PENDING" ? "Không có yêu cầu xuất kho nào đang chờ xử lý" : "Chưa có phiếu xuất kho nào đã hoàn tất"}
       />
 <Drawer
         size="5xl"
@@ -299,18 +307,7 @@ return (
               >
                 Đóng
               </button>
-              {selected.status === "SUBMITTED" && (
-                <button
-                  type="button"
-                  onClick={() => void transition(selected.id, "receive")}
-                  disabled={loading}
-                  className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-300"
-                >
-                  <CheckCircle2 size={13} />
-                  {loading ? "Đang xử lý..." : "Nhận yêu cầu"}
-                </button>
-              )}
-              {selected.status === "RECEIVED" && (
+              {(selected.status === "SUBMITTED" || selected.status === "RECEIVED") && (
                 <button
                   type="button"
                   onClick={() => {
@@ -318,17 +315,17 @@ return (
                     let confirmText = "Xác nhận hoàn tất xuất kho?";
                     if (summaries && summaries.length > 0) {
                       const totalAmt = summaries.reduce((sum: number, s: any) => sum + Number(s.amount || 0), 0);
-                      confirmText = `Xác nhận xuất kho thành công? Hệ thống sẽ trừ kho và tự động ghi nhận ${totalAmt.toLocaleString("vi-VN")} đ vào công nợ của ${summaries.length} nhân viên giao hàng.`;
+                      confirmText = `Xác nhận xuất kho thành công? Hệ thống sẽ trừ kho, tự động ghi nhận ${totalAmt.toLocaleString("vi-VN")} đ vào công nợ của ${summaries.length} NVGH và chuyển DO sang Đang đi giao.`;
                     }
                     if (confirm(confirmText)) {
                       void transition(selected.id, "complete");
                     }
                   }}
                   disabled={loading}
-                  className="inline-flex items-center gap-1.5 rounded bg-emerald-600 hover:bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-300"
+                  className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-300"
                 >
                   <CheckCircle2 size={13} />
-                  {loading ? "Đang xử lý..." : "Xuất xong"}
+                  {loading ? "Đang xử lý..." : "Xác nhận xuất kho"}
                 </button>
               )}
             </div>

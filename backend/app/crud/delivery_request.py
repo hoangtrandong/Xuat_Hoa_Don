@@ -589,7 +589,7 @@ def transition(
     expected = {
         "submit": {"DRAFT"},
         "receive": {"SUBMITTED"},
-        "complete": {"RECEIVED"},
+        "complete": {"SUBMITTED", "RECEIVED"},
         "cancel": {"DRAFT", "SUBMITTED", "RECEIVED"}
     }
     if action not in expected or request.status not in expected[action]:
@@ -687,6 +687,8 @@ def transition(
                             created_by=request.created_by,
                         ))
 
+            if request.received_at is None:
+                request.received_at = now
             request.status, request.completed_at = "COMPLETED", now
             from app.models.inventory import DeliveryOrder
             for linked_do in db.scalars(

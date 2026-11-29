@@ -1,7 +1,7 @@
 "use client";
 // src/app/warehouse/inventory/page.tsx
 import { useEffect, useRef, useState } from "react";
-import { Boxes, CircleDollarSign, TriangleAlert, ArrowDownUp, Warehouse as WarehouseIcon, SlidersHorizontal, Download, Package, Upload, Trash2, CheckCircle2, AlertTriangle, Loader2, X } from "lucide-react";
+import { Boxes, CircleDollarSign, TriangleAlert, ArrowDownUp, Warehouse as WarehouseIcon, SlidersHorizontal, Download, Package, Upload, Trash2, CheckCircle2, AlertTriangle, Loader2, X, Plus, MapPin } from "lucide-react";
 import PageHeader from "@/components/ui/PageHeader";
 import StatCard from "@/components/ui/StatCard";
 import DataTable, { Column } from "@/components/ui/DataTable";
@@ -13,6 +13,10 @@ import { formatVND, formatDateTime, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { API_URL, apiFetch } from "@/lib/api";
 import { downloadExcel } from "@/lib/excel";
+import { useDistributorContext } from "@/lib/distributor-context";
+
+const inputCls =
+  "w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:bg-slate-100";
 
 interface ApiStockLevel {
   product_id: number;
@@ -139,11 +143,22 @@ const adjustTypes: Array<{ value: LedgerType; label: string }> = [
 ];
 
 export default function WarehouseInventoryPage() {
+  const { isSuperAdmin } = useDistributorContext();
   const [tab, setTab] = useState("stock");
   const [categoryFilter, setCategoryFilter] = useState("Tất cả");
   const [typeFilter, setTypeFilter] = useState("Tất cả");
   const [version, setVersion] = useState(0);
   const [adjustOpen, setAdjustOpen] = useState(false);
+  const [warehouseManageOpen, setWarehouseManageOpen] = useState(false);
+  const [warehouseCreateForm, setWarehouseCreateForm] = useState({ code: "", name: "", location: "", manager: "" });
+  const [warehouseCreating, setWarehouseCreating] = useState(false);
+  const [layoutWarehouseId, setLayoutWarehouseId] = useState<number | "">("");
+  const [locationCode, setLocationCode] = useState("");
+  const [locationName, setLocationName] = useState("");
+  const [locationCreating, setLocationCreating] = useState(false);
+  const [locationUpdatingId, setLocationUpdatingId] = useState<number | null>(null);
+  const [warehouseManageError, setWarehouseManageError] = useState("");
+  const [warehouseManageSuccess, setWarehouseManageSuccess] = useState("");
 
   // Điều chỉnh form
   const [adjProduct, setAdjProduct] = useState("");
@@ -258,6 +273,98 @@ export default function WarehouseInventoryPage() {
   }, [version]);
 
   const refresh = () => setVersion((v) => v + 1);
+
+  function openWarehouseManager() {
+    setWarehouseManageError("");
+    setWarehouseManageSuccess("");
+    setLayoutWarehouseId(warehouseOptions[0]?.id ?? "");
+    setWarehouseManageOpen(true);
+  }
+
+  async function createWarehouse(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setWarehouseManageError("");
+    setWarehouseManageSuccess("");
+    setWarehouseCreating(true);
+    try {
+      const response = await apiFetch(`${API_URL}/inventory/warehouses/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(warehouseCreateForm),
+      });
+      const data = (await response.json().catch(() => ({}))) as ApiWarehouse & { detail?: string };
+      if (!response.ok) throw new Error(data.detail || "Không thể tạo kho.");
+      setWarehouseCreateForm({ code: "", name: "", location: "", manager: "" });
+      setLayoutWarehouseId(data.id);
+      setWarehouseManageSuccess(`Đã tạo kho ${data.code} - ${data.name}.`);
+      setVersion((current) => current + 1);
+    } catch (error) {
+      setWarehouseManageError(error instanceof Error ? error.message : "Lỗi tạo kho.");
+    } finally {
+      setWarehouseCreating(false);
+    }
+  }
+
+  async function createWarehouseLocation(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const targetWarehouseId = layoutWarehouseId || warehouseOptions[0]?.id;
+    if (!targetWarehouseId) {
+      setWarehouseManageError("Hãy tạo hoặc chọn kho trước khi thêm vị trí.");
+      return;
+    }
+    setWarehouseManageError("");
+    setWarehouseManageSuccess("");
+    setLocationCreating(true);
+    try {
+      const response = await apiFetch(`${API_URL}/inventory/locations/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          warehouse_id: targetWarehouseId,
+          code: locationCode,
+          name: locationName,
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as ApiLocation & { detail?: string };
+      if (!response.ok) throw new Error(data.detail || "Không thể tạo vị trí kho.");
+      setLocationCode("");
+      setLocationName("");
+      setWarehouseManageSuccess(`Đã thêm vị trí ${data.code} vào kho.`);
+      setVersion((current) => current + 1);
+    } catch (error) {
+      setWarehouseManageError(error instanceof Error ? error.message : "Lỗi tạo vị trí kho.");
+    } finally {
+      setLocationCreating(false);
+    }
+  }
+
+  async function toggleWarehouseLocation(location: ApiLocation) {
+    setWarehouseManageError("");
+    setWarehouseManageSuccess("");
+    setLocationUpdatingId(location.id);
+    try {
+      const response = await apiFetch(`${API_URL}/inventory/locations/${location.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ is_active: !location.is_active }),
+      });
+      const data = (await response.json().catch(() => ({}))) as ApiLocation & { detail?: string };
+      if (!response.ok) throw new Error(data.detail || "Không thể cập nhật trạng thái vị trí.");
+      setWarehouseManageSuccess(
+        data.is_active ? `Đã kích hoạt lại vị trí ${data.code}.` : `Đã ngưng vị trí ${data.code}.`,
+      );
+      setVersion((current) => current + 1);
+    } catch (error) {
+      setWarehouseManageError(error instanceof Error ? error.message : "Lỗi cập nhật vị trí kho.");
+    } finally {
+      setLocationUpdatingId(null);
+    }
+  }
+
+  const selectedLayoutWarehouseId = layoutWarehouseId || warehouseOptions[0]?.id || "";
+  const selectedLayoutLocations = locations
+    .filter((location) => location.warehouse_id === selectedLayoutWarehouseId)
+    .sort((a, b) => a.code.localeCompare(b.code, "vi", { numeric: true }));
 
   const filteredStock = stockLevels.filter((s) => categoryFilter === "Tất cả" || s.category === categoryFilter);
   const totalStockQuantity = filteredStock.reduce((s, i) => s + (Number(i.onHand) || 0), 0);
@@ -691,9 +798,215 @@ export default function WarehouseInventoryPage() {
               <SlidersHorizontal size={14} />
               Điều chỉnh tồn
             </button>
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={openWarehouseManager}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+              >
+                <MapPin size={14} /> Quản lý kho & vị trí
+              </button>
+            )}
           </div>
         }
       />
+
+      <Drawer
+        open={warehouseManageOpen}
+        onClose={() => setWarehouseManageOpen(false)}
+        title="Quản lý kho & layout vị trí"
+        subtitle="Tạo kho và bố trí khu vực, kệ, tầng, ô"
+        size="4xl"
+      >
+        <div className="space-y-3 bg-slate-50 p-3 sm:p-4">
+          {warehouseManageError && (
+            <div role="alert" className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {warehouseManageError}
+            </div>
+          )}
+          {warehouseManageSuccess && (
+            <div role="status" className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+              {warehouseManageSuccess}
+            </div>
+          )}
+
+          <section className="overflow-hidden border border-slate-300 bg-white">
+            <h3 className="border-b border-sky-100 bg-sky-50/60 px-3 py-2 text-[11px] font-bold uppercase text-sky-800">
+              1. Tạo kho
+            </h3>
+            <form
+              onSubmit={(event) => void createWarehouse(event)}
+              className="grid gap-x-3 gap-y-2 p-3 sm:grid-cols-2 xl:grid-cols-4"
+            >
+              <label>
+                <span className="mb-0.5 block text-[10px] font-semibold text-slate-600">Mã kho *</span>
+                <input
+                  required
+                  maxLength={10}
+                  value={warehouseCreateForm.code}
+                  onChange={(event) => setWarehouseCreateForm({ ...warehouseCreateForm, code: event.target.value })}
+                  placeholder="VD: KHO-HCM"
+                  className={inputCls}
+                />
+              </label>
+              <label>
+                <span className="mb-0.5 block text-[10px] font-semibold text-slate-600">Tên kho *</span>
+                <input
+                  required
+                  maxLength={120}
+                  value={warehouseCreateForm.name}
+                  onChange={(event) => setWarehouseCreateForm({ ...warehouseCreateForm, name: event.target.value })}
+                  placeholder="Tên kho hiển thị"
+                  className={inputCls}
+                />
+              </label>
+              <label>
+                <span className="mb-0.5 block text-[10px] font-semibold text-slate-600">Địa điểm</span>
+                <input
+                  maxLength={200}
+                  value={warehouseCreateForm.location}
+                  onChange={(event) => setWarehouseCreateForm({ ...warehouseCreateForm, location: event.target.value })}
+                  placeholder="Địa chỉ / khu vực"
+                  className={inputCls}
+                />
+              </label>
+              <label>
+                <span className="mb-0.5 block text-[10px] font-semibold text-slate-600">Thủ kho</span>
+                <input
+                  maxLength={120}
+                  value={warehouseCreateForm.manager}
+                  onChange={(event) => setWarehouseCreateForm({ ...warehouseCreateForm, manager: event.target.value })}
+                  placeholder="Tên thủ kho"
+                  className={inputCls}
+                />
+              </label>
+              <div className="sm:col-span-2 xl:col-span-4">
+                <button
+                  type="submit"
+                  disabled={warehouseCreating}
+                  className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                >
+                  {warehouseCreating ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
+                  {warehouseCreating ? "Đang tạo kho..." : "Tạo kho"}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section className="overflow-hidden border border-slate-300 bg-white">
+            <h3 className="border-b border-sky-100 bg-sky-50/60 px-3 py-2 text-[11px] font-bold uppercase text-sky-800">
+              2. Bố trí vị trí trong kho
+            </h3>
+            <div className="grid gap-x-3 gap-y-2 border-b border-slate-200 p-3 sm:grid-cols-2">
+              <label>
+                <span className="mb-0.5 block text-[10px] font-semibold text-slate-600">Kho *</span>
+                <select
+                  required
+                  value={selectedLayoutWarehouseId}
+                  onChange={(event) => setLayoutWarehouseId(event.target.value ? Number(event.target.value) : "")}
+                  className={inputCls}
+                >
+                  <option value="">-- Chọn kho --</option>
+                  {warehouseOptions.map((warehouse) => (
+                    <option key={warehouse.id} value={warehouse.id}>
+                      {warehouse.code} - {warehouse.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <form
+                onSubmit={(event) => void createWarehouseLocation(event)}
+                className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1.5fr_auto] sm:items-end"
+              >
+                <label>
+                  <span className="mb-0.5 block text-[10px] font-semibold text-slate-600">Mã vị trí *</span>
+                  <input
+                    required
+                    maxLength={40}
+                    value={locationCode}
+                    onChange={(event) => setLocationCode(event.target.value)}
+                    placeholder="VD: A-01-K-02"
+                    className={inputCls}
+                  />
+                </label>
+                <label>
+                  <span className="mb-0.5 block text-[10px] font-semibold text-slate-600">Tên / mô tả</span>
+                  <input
+                    maxLength={120}
+                    value={locationName}
+                    onChange={(event) => setLocationName(event.target.value)}
+                    placeholder="Khu A · Kệ 01 · Tầng 02"
+                    className={inputCls}
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={locationCreating || !selectedLayoutWarehouseId}
+                  className="inline-flex h-8 items-center justify-center gap-1 rounded bg-sky-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                >
+                  {locationCreating ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
+                  Thêm vị trí
+                </button>
+              </form>
+            </div>
+
+            {warehouseOptions.length === 0 ? (
+              <p className="px-3 py-5 text-center text-xs text-slate-500">
+                Chưa có kho. Tạo kho ở mục phía trên trước khi bố trí vị trí.
+              </p>
+            ) : selectedLayoutLocations.length === 0 ? (
+              <p className="px-3 py-5 text-center text-xs text-slate-500">
+                Kho này chưa có vị trí. Có thể đặt mã theo cấu trúc khu vực-kệ-tầng-ô, ví dụ A-01-02-03.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left">
+                  <thead className="bg-slate-100 text-[10px] font-semibold uppercase text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2">Mã vị trí</th>
+                      <th className="px-3 py-2">Tên / mô tả</th>
+                      <th className="px-3 py-2">Trạng thái</th>
+                      <th className="px-3 py-2 text-right">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="text-xs">
+                    {selectedLayoutLocations.map((location) => (
+                      <tr key={location.id} className="border-b border-slate-100 even:bg-amber-50/40">
+                        <td className="px-3 py-2 font-mono font-semibold text-slate-800">{location.code}</td>
+                        <td className="px-3 py-2 text-slate-700">{location.name || "—"}</td>
+                        <td className="px-3 py-2">
+                          <Badge variant={location.is_active ? "success" : "default"}>
+                            {location.is_active ? "Đang dùng" : "Ngưng dùng"}
+                          </Badge>
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            disabled={locationUpdatingId === location.id}
+                            onClick={() => void toggleWarehouseLocation(location)}
+                            className={cn(
+                              "rounded px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                              location.is_active
+                                ? "bg-amber-100 text-amber-800 hover:bg-amber-200"
+                                : "bg-emerald-100 text-emerald-800 hover:bg-emerald-200",
+                            )}
+                          >
+                            {locationUpdatingId === location.id
+                              ? "Đang lưu..."
+                              : location.is_active
+                                ? "Ngưng sử dụng"
+                                : "Kích hoạt"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      </Drawer>
 
       {toastMsg && (
         <div className="flex items-center justify-between rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800">
@@ -743,7 +1056,23 @@ export default function WarehouseInventoryPage() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {warehouseOptions.map((w) => (
+        {warehouseOptions.length === 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-slate-300 bg-white px-4 py-4 text-xs text-slate-600 md:col-span-2">
+            <span>
+              Chưa có kho nào được cấu hình.
+              {!isSuperAdmin && " Vui lòng liên hệ Quản trị hệ thống để thêm kho."}
+            </span>
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={openWarehouseManager}
+                className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700"
+              >
+                <Plus size={13} /> Tạo kho và layout vị trí
+              </button>
+            )}
+          </div>
+        ) : warehouseOptions.map((w) => (
           <div key={w.id} className="bg-white rounded-xl border border-gray-100 shadow-sm p-4 flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center flex-shrink-0">
               <WarehouseIcon size={18} />

@@ -54,6 +54,13 @@ class Warehouse(BaseModel):
     manager: Optional[str] = None
 
 
+class WarehouseCreate(BaseModel):
+    code: str = Field(min_length=1, max_length=10)
+    name: str = Field(min_length=1, max_length=120)
+    location: Optional[str] = Field(default=None, max_length=200)
+    manager: Optional[str] = Field(default=None, max_length=120)
+
+
 class StockAdjust(BaseModel):
     type: str  # IN | OUT | ADJUST
     warehouse_id: int
@@ -82,6 +89,16 @@ class WarehouseLocation(BaseModel):
     code: str
     name: Optional[str] = None
     is_active: bool = True
+
+
+class WarehouseLocationCreate(BaseModel):
+    warehouse_id: int = Field(gt=0)
+    code: str = Field(min_length=1, max_length=40)
+    name: Optional[str] = Field(default=None, max_length=120)
+
+
+class WarehouseLocationStatusUpdate(BaseModel):
+    is_active: bool
 
 
 class InventoryLot(BaseModel):

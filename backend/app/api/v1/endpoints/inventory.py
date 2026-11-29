@@ -2,15 +2,16 @@ from datetime import datetime, date, time, timedelta
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 import re
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import Any, List
 from zipfile import BadZipFile
 from app.core.database import get_db
-from app.core.auth import get_current_user
+from app.core.auth import get_current_user, is_super_admin_user
 from app.models.user import User
 from app.schemas.inventory import (
     InventoryImportConfirm, InventoryImportItem, InventoryTransaction, StockLevel,
@@ -18,7 +19,8 @@ from app.schemas.inventory import (
     InventoryTransferCreate, InventoryTransferResponse,
     SupplierGoodsDiscrepancyResponse, SupplierGoodsDiscrepancyHistory,
     SupplierGoodsDiscrepancySuggestion, SupplierGoodsDiscrepancyOffsetConfirm,
-    SupplierGoodsDiscrepancyOffsetResponse,
+    SupplierGoodsDiscrepancyOffsetResponse, WarehouseCreate, WarehouseLocationCreate,
+    WarehouseLocationStatusUpdate,
 )
 from app.models.inventory import (
     InventoryLot as LotModel, InventoryTransaction as TransactionModel,
@@ -825,6 +827,41 @@ def list_warehouses(db: Session = Depends(get_db)):
     return db.query(WarehouseModel).order_by(WarehouseModel.id).all()
 
 
+def _require_warehouse_admin(user: User) -> None:
+    if not is_super_admin_user(user):
+        raise HTTPException(status_code=403, detail="Chỉ Quản trị hệ thống mới được quản lý kho.")
+
+
+@router.post("/warehouses/", response_model=Warehouse, status_code=status.HTTP_201_CREATED)
+def create_warehouse(
+    payload: WarehouseCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _require_warehouse_admin(current_user)
+    code = payload.code.strip().upper()
+    name = payload.name.strip()
+    if not code or not name:
+        raise HTTPException(status_code=422, detail="Mã kho và tên kho không được để trống.")
+    if db.scalar(select(WarehouseModel.id).where(func.lower(WarehouseModel.code) == code.lower())):
+        raise HTTPException(status_code=409, detail="Mã kho đã tồn tại.")
+
+    warehouse = WarehouseModel(
+        code=code,
+        name=name,
+        location=(payload.location or "").strip(),
+        manager=(payload.manager or "").strip() or None,
+    )
+    db.add(warehouse)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Mã kho đã tồn tại.")
+    db.refresh(warehouse)
+    return warehouse
+
+
 @router.get("/transactions/", response_model=List[InventoryTransaction])
 def list_transactions(skip: int = 0, limit: int = 100, product_id: int | None = None, txn_type: str | None = None, db: Session = Depends(get_db)):
     return crud.list_transactions(db, skip=skip, limit=limit, product_id=product_id, txn_type=txn_type)
@@ -836,6 +873,68 @@ def list_locations(warehouse_id: int | None = None, db: Session = Depends(get_db
     if warehouse_id is not None:
         query = query.filter(LocationModel.warehouse_id == warehouse_id)
     return query.all()
+
+
+@router.post("/locations/", response_model=WarehouseLocation, status_code=status.HTTP_201_CREATED)
+def create_warehouse_location(
+    payload: WarehouseLocationCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _require_warehouse_admin(current_user)
+    warehouse = db.get(WarehouseModel, payload.warehouse_id)
+    if warehouse is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy kho.")
+    code = payload.code.strip().upper()
+    if not code:
+        raise HTTPException(status_code=422, detail="Mã vị trí không được để trống.")
+    existing = db.scalar(
+        select(LocationModel.id).where(
+            LocationModel.warehouse_id == payload.warehouse_id,
+            func.lower(LocationModel.code) == code.lower(),
+        )
+    )
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="Mã vị trí đã tồn tại trong kho này.")
+
+    location = LocationModel(
+        warehouse_id=payload.warehouse_id,
+        code=code,
+        name=(payload.name or "").strip() or None,
+        is_active=True,
+    )
+    db.add(location)
+    db.commit()
+    db.refresh(location)
+    return location
+
+
+@router.patch("/locations/{location_id}", response_model=WarehouseLocation)
+def update_warehouse_location_status(
+    location_id: int,
+    payload: WarehouseLocationStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _require_warehouse_admin(current_user)
+    location = db.get(LocationModel, location_id)
+    if location is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy vị trí kho.")
+    if not payload.is_active and location.is_active:
+        has_stock = db.scalar(
+            select(LotModel.id)
+            .where(LotModel.location_id == location_id, LotModel.quantity_on_hand > 0)
+            .limit(1)
+        )
+        if has_stock is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Không thể ngưng vị trí còn tồn kho. Hãy chuyển hết tồn trước.",
+            )
+    location.is_active = payload.is_active
+    db.commit()
+    db.refresh(location)
+    return location
 
 
 @router.get("/lots/", response_model=List[InventoryLot])

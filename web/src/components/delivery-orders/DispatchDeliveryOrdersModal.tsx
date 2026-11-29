@@ -497,8 +497,8 @@ export default function DispatchDeliveryOrdersModal({
                                   byLoc.set(loc, (byLoc.get(loc) ?? 0) + Number(p.quantity || 0));
                                 }
                                 const entries = Array.from(byLoc.entries()).map(([loc, qty]) => {
-                                  const c = bpc > 1 ? Math.floor(qty / bpc) : qty;
-                                  const l = bpc > 1 ? qty % bpc : 0;
+                                  const c = bpc > 1 ? Math.floor(qty / bpc) : 0;
+                                  const l = bpc > 1 ? qty % bpc : qty;
                                   return { loc, c, l };
                                 });
                                 const tooltip = it.picks

@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 import math
+import re
 from typing import Any
 from uuid import uuid4
 
@@ -105,8 +106,71 @@ def _eager_do_query():
     )
 
 
+def _resolve_bpc(
+    dp: DistributorProduct | None,
+    prod: Product | None,
+    item_bpc: int | None,
+) -> int:
+    """Lấy quy cách thùng (SL/Thùng) ưu tiên từ Sản phẩm DMS → SP CQT → dòng DO."""
+    for candidate in (
+        getattr(dp, "boxes_per_carton", None) if dp else None,
+        getattr(prod, "boxes_per_carton", None) if prod else None,
+        item_bpc,
+    ):
+        if candidate and int(candidate) > 1:
+            return int(candidate)
+    return 1
+
+
+def _enrich_dos_with_invoice_products(db: Session, dos: list[DeliveryOrder]) -> list[DeliveryOrder]:
+    """Bổ sung tên/mã SP XHĐ & quy cách Thùng/Hộp từ bảng DistributorProduct (Sản phẩm DMS) cho các DO."""
+    if not dos:
+        return dos
+    skus: set[str] = set()
+    for d in dos:
+        for it in d.items or []:
+            s = (it.sku or "").strip().upper()
+            if s:
+                skus.add(s)
+    dp_by_sku: dict[str, DistributorProduct] = {}
+    if skus:
+        for dp in db.scalars(
+            select(DistributorProduct)
+            .options(selectinload(DistributorProduct.invoice_product))
+            .where(func.upper(DistributorProduct.distributor_sku).in_(skus))
+        ).all():
+            k = (dp.distributor_sku or "").strip().upper()
+            if k and (k not in dp_by_sku or dp.invoice_product_id is not None):
+                dp_by_sku[k] = dp
+
+    for d in dos:
+        for it in d.items or []:
+            k = (it.sku or "").strip().upper()
+            dp = dp_by_sku.get(k)
+            inv_p = dp.invoice_product if (dp and dp.invoice_product) else (
+                getattr(it.product, "invoice_product", None) if it.product else None
+            )
+            if inv_p:
+                it._resolved_invoice_product_code = inv_p.code
+                it._resolved_invoice_product_name = inv_p.name
+                if getattr(inv_p, "unit", None):
+                    it._resolved_unit_name = inv_p.unit
+            elif dp and dp.invoice_product_code:
+                it._resolved_invoice_product_code = dp.invoice_product_code
+                it._resolved_invoice_product_name = dp.invoice_product_name or it.product_name
+            it._resolved_boxes_per_carton = _resolve_bpc(
+                dp,
+                it.product,
+                it.boxes_per_carton,
+            )
+    return dos
+
+
 def _get_do(db: Session, do_id: int) -> DeliveryOrder | None:
-    return db.scalar(_eager_do_query().where(DeliveryOrder.id == do_id))
+    obj = db.scalar(_eager_do_query().where(DeliveryOrder.id == do_id))
+    if obj is not None:
+        _enrich_dos_with_invoice_products(db, [obj])
+    return obj
 
 
 def _build_customer_store_map(db: Session) -> dict[str, tuple[Customer, Store | None]]:
@@ -188,7 +252,7 @@ def list_delivery_orders(
             or any(q in s.lower() for s in r.suppliers)
             or any(q in (s.order_number or "").lower() for s in r.sources)
         ]
-    return rows[:limit]
+    return _enrich_dos_with_invoice_products(db, rows[:limit])
 
 
 def list_pending_orders_for_do(
@@ -911,7 +975,7 @@ def _resolve_do_items_to_invoice_products(
                 bucket = grouped.get(gkey)
                 if bucket is None:
                     stock_prod = db.get(Product, stock_prod_id)
-                    bpc = max(1, int((stock_prod.boxes_per_carton if stock_prod else it.boxes_per_carton) or 1))
+                    bpc = _resolve_bpc(dp, stock_prod, it.boxes_per_carton)
                     bucket = {
                         "product_id": stock_prod_id,
                         "invoice_product_id": inv_prod.id,
@@ -940,7 +1004,7 @@ def _resolve_do_items_to_invoice_products(
                         "product_name": it.product_name or (it.product.name if it.product else ""),
                         "mapped_to_invoice_product": False,
                         "source_dms_skus": [raw_sku] if raw_sku else [],
-                        "boxes_per_carton": max(1, int(it.boxes_per_carton or 1)),
+                        "boxes_per_carton": _resolve_bpc(dp, it.product, it.boxes_per_carton),
                         "quantity": 0,
                     }
                     grouped[gkey] = bucket
@@ -1003,8 +1067,8 @@ def preview_dispatch_dos(
                 "lot_number": lot.lot_number if lot else None,
                 "expiry_date": expiry_date,
                 "quantity": take,
-                "cartons": take // bpc,
-                "loose_boxes": take % bpc,
+                "cartons": take // bpc if bpc > 1 else 0,
+                "loose_boxes": take % bpc if bpc > 1 else take,
                 "allocation_strategy": strategy,
             })
         preview_items.append({
@@ -1016,8 +1080,8 @@ def preview_dispatch_dos(
             "source_dms_skus": row["source_dms_skus"],
             "boxes_per_carton": bpc,
             "quantity": qty,
-            "cartons": qty // bpc,
-            "loose_boxes": qty % bpc,
+            "cartons": qty // bpc if bpc > 1 else 0,
+            "loose_boxes": qty % bpc if bpc > 1 else qty,
             "available_quantity": avail,
             "planned_quantity": qty - remaining,
             "shortage_quantity": remaining,
@@ -1240,11 +1304,19 @@ def dispatch_dos_to_delivery_request(
 ALLOWED_DO_TRANSITIONS: dict[str, set[str]] = {
     "DRAFT": {"ASSIGNED", "CANCELLED"},
     "ASSIGNED": {"IN_TRANSIT", "DELIVERED", "PARTIAL_DELIVERED", "FAILED", "DRAFT", "CANCELLED"},
-    "IN_TRANSIT": {"DELIVERED", "PARTIAL_DELIVERED", "FAILED"},
+    "IN_TRANSIT": {"ASSIGNED", "DELIVERED", "PARTIAL_DELIVERED", "FAILED"},
     "PARTIAL_DELIVERED": {"DELIVERED"},
     "FAILED": {"DRAFT", "CANCELLED"},
     "DELIVERED": set(),
     "CANCELLED": set(),
+}
+
+_DR_STATUS_VI: dict[str, str] = {
+    "DRAFT": "Nháp (chưa gửi thủ kho)",
+    "SUBMITTED": "Chờ thủ kho tiếp nhận",
+    "RECEIVED": "Thủ kho đang soạn hàng (chưa xuất kho)",
+    "COMPLETED": "Đã xuất kho",
+    "CANCELLED": "Đã hủy",
 }
 
 
@@ -1271,6 +1343,25 @@ def update_delivery_order_status(
         if new_status not in allowed:
             raise ValueError(
                 f"Không thể chuyển Lệnh Giao Hàng từ trạng thái {do_obj.status} sang {new_status}."
+            )
+    if new_status in ("IN_TRANSIT", "DELIVERED", "PARTIAL_DELIVERED", "FAILED"):
+        if not do_obj.delivery_request_id:
+            raise ValueError(
+                "Lệnh Giao Hàng chưa có Phiếu xuất kho (PXK). Vui lòng xếp xe & xuất kho trước khi giao hàng."
+            )
+        linked_dr = db.get(DeliveryRequest, do_obj.delivery_request_id)
+        if not linked_dr or linked_dr.status != "COMPLETED":
+            dr_code = linked_dr.code if linked_dr else f"#{do_obj.delivery_request_id}"
+            dr_label = _DR_STATUS_VI.get(linked_dr.status, linked_dr.status) if linked_dr else "Chưa tồn tại"
+            raise ValueError(
+                f"Phiếu xuất kho {dr_code} đang ở trạng thái '{dr_label}' (chưa xuất kho). "
+                "Thủ kho cần hoàn tất xuất kho trước khi chuyển sang Đang đi giao hoặc cập nhật kết quả giao hàng."
+            )
+    if new_status == "ASSIGNED" and do_obj.status == "IN_TRANSIT":
+        linked_dr = db.get(DeliveryRequest, do_obj.delivery_request_id) if do_obj.delivery_request_id else None
+        if linked_dr and linked_dr.status == "COMPLETED":
+            raise ValueError(
+                f"Phiếu xuất kho {linked_dr.code} đã hoàn tất xuất kho, không thể đưa DO quay lại trạng thái Chờ xuất kho."
             )
     if new_status == "CANCELLED" and do_obj.delivery_request_id:
         active_dr = db.get(DeliveryRequest, do_obj.delivery_request_id)

@@ -504,6 +504,10 @@ class DeliveryOrder(Base):
         return self.delivery_request.code if self.delivery_request else None
 
     @property
+    def delivery_request_status(self) -> str | None:
+        return self.delivery_request.status if self.delivery_request else None
+
+    @property
     def store_code(self) -> str | None:
         return self.store.code if self.store else None
 
@@ -572,16 +576,25 @@ class DeliveryOrderItem(Base):
 
     @property
     def invoice_product_code(self) -> str | None:
+        override = getattr(self, "_resolved_invoice_product_code", None)
+        if override:
+            return override
         inv_p = getattr(self.product, "invoice_product", None) if self.product else None
         return inv_p.code if inv_p and inv_p.code else None
 
     @property
     def invoice_product_name(self) -> str | None:
+        override = getattr(self, "_resolved_invoice_product_name", None)
+        if override:
+            return override
         inv_p = getattr(self.product, "invoice_product", None) if self.product else None
         return inv_p.name if inv_p and inv_p.name else None
 
     @property
     def unit_name(self) -> str | None:
+        override = getattr(self, "_resolved_unit_name", None)
+        if override:
+            return override
         inv_p = getattr(self.product, "invoice_product", None) if self.product else None
         if inv_p and getattr(inv_p, "unit", None):
             return inv_p.unit
@@ -590,6 +603,9 @@ class DeliveryOrderItem(Base):
 
     @property
     def effective_boxes_per_carton(self) -> int:
+        override = getattr(self, "_resolved_boxes_per_carton", None)
+        if override and int(override) > 1:
+            return int(override)
         inv_p = getattr(self.product, "invoice_product", None) if self.product else None
         inv_bpc = int(getattr(inv_p, "boxes_per_carton", 0) or 0) if inv_p else 0
         if inv_bpc > 1:

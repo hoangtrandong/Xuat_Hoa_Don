@@ -5,7 +5,7 @@ from io import BytesIO
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from zipfile import BadZipFile
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload, joinedload
 
@@ -460,6 +460,23 @@ def _resolve_sales_managers(
     return managers
 
 
+def _sync_dms_spec_to_products(db: Session, dp: DistributorProduct) -> None:
+    """Đồng bộ quy cách thùng (boxes_per_carton) từ SP DMS sang các SP CQT/Kho liên kết."""
+    bpc = max(1, int(dp.boxes_per_carton or 1))
+    sku_u = (dp.distributor_sku or "").strip().upper()
+    conditions = []
+    if dp.invoice_product_id:
+        conditions.append(Product.invoice_product_id == dp.invoice_product_id)
+    if sku_u:
+        conditions.append(func.upper(Product.sku) == sku_u)
+        conditions.append(func.upper(Product._npp_code) == sku_u)
+    if not conditions:
+        return
+    stmt = select(Product).where(or_(*conditions))
+    for prod in db.scalars(stmt).all():
+        prod.boxes_per_carton = bpc
+
+
 def _serialize_distributor_product(
     item: DistributorProduct,
     *,
@@ -507,8 +524,6 @@ def list_distributor_products(
     current_user: User = Depends(get_current_user),
 ):
     """Danh sách mã sản phẩm DMS (cô lập theo Nhà phân phối)."""
-    from app.crud.product import _infer_boxes_per_carton
-
     scoped_dist_id = resolve_distributor_scope(current_user, distributor_id)
     stmt = (
         select(DistributorProduct)
@@ -552,8 +567,6 @@ def list_distributor_products(
     for item in items:
         sku_u = (item.distributor_sku or "").strip().upper()
         fb_price, fb_spec = prod_info_by_code.get(sku_u, (0.0, 1))
-        if fb_spec <= 1:
-            fb_spec = _infer_boxes_per_carton(sku_u, item.distributor_product_name or "")
         result.append(
             _serialize_distributor_product(
                 item,
@@ -748,14 +761,7 @@ def create_distributor_product(
             clean_inv_code = ip_obj.code
             clean_inv_name = ip_obj.name
 
-    from app.crud.product import _infer_boxes_per_carton
-
-    inferred_spec = max(
-        1,
-        int(payload.boxes_per_carton or 1)
-        if (payload.boxes_per_carton and payload.boxes_per_carton > 1)
-        else _infer_boxes_per_carton(clean_sku, payload.distributor_product_name.strip()),
-    )
+    explicit_spec = max(1, int(payload.boxes_per_carton or 1))
     new_prod = DistributorProduct(
         distributor_id=scoped_dist_id,
         distributor_name=resolved_dist_name,
@@ -769,7 +775,7 @@ def create_distributor_product(
         supplier=(payload.supplier or "").strip(),
         unit=(payload.unit or "HOP").strip().upper(),
         unit_price=max(0.0, float(payload.unit_price or 0.0)),
-        boxes_per_carton=inferred_spec,
+        boxes_per_carton=explicit_spec,
         sales_manager_codes=_serialize_sales_manager_codes(
             _parse_sales_manager_codes(payload.sales_manager_codes)
         ),
@@ -777,6 +783,9 @@ def create_distributor_product(
         status="active",
     )
     db.add(new_prod)
+    db.flush()
+    if explicit_spec > 1:
+        _sync_dms_spec_to_products(db, new_prod)
     db.commit()
     db.refresh(new_prod)
 
@@ -878,6 +887,7 @@ def update_distributor_product(
         item.unit_price = max(0.0, float(payload.unit_price))
     if payload.boxes_per_carton is not None:
         item.boxes_per_carton = max(1, int(payload.boxes_per_carton))
+        _sync_dms_spec_to_products(db, item)
     if "sales_manager_codes" in payload.model_fields_set:
         item.sales_manager_codes = _serialize_sales_manager_codes(
             _parse_sales_manager_codes(payload.sales_manager_codes)
@@ -1111,6 +1121,7 @@ def download_distributor_product_template():
         "Mã SP Xuất Hóa Đơn",
         "Tên Sản Phẩm Xuất Hóa Đơn",
         "Tỷ lệ quy đổi",
+        "Quy cách (SL/Thùng)",
         "Nhà cung cấp",
         "Mã Công ty QL",
         "Tên Công ty QL",
@@ -1119,9 +1130,9 @@ def download_distributor_product_template():
     ws.append(headers)
 
     sample_rows = [
-        [1, "Nhà Phân Phối ABC", "01TD03-THUNG", "Sữa tươi tiệt trùng có đường 180ml (Thùng 48 hộp)", "01TD03", "Sữa tươi tiệt trùng có đường 180ml", "48/1", "Vinamilk", "CT01", "Công ty TNHH Phân Phối A", "NV001, NV002, NV003"],
-        [2, "Nhà Phân Phối ABC", "07KD12", "Sữa chua ăn lựu đỏ 100g", "07KD12", "Sữa chua ăn 100g", "1/1", "Vinamilk", "", "", "NV001"],
-        [3, "Nhà Phân Phối ABC", "NZ001", "Nước giải khát Nazzy 330ml (Thùng 24 lon)", "NZ001", "Nước giải khát Nazzy 330ml", "24/1", "Nazzy", "", "", ""],
+        [1, "Nhà Phân Phối ABC", "01TD03-THUNG", "Sữa tươi tiệt trùng có đường 180ml (Thùng 48 hộp)", "01TD03", "Sữa tươi tiệt trùng có đường 180ml", "48/1", 48, "Vinamilk", "CT01", "Công ty TNHH Phân Phối A", "NV001, NV002, NV003"],
+        [2, "Nhà Phân Phối ABC", "07KD12", "Sữa chua ăn lựu đỏ 100g", "07KD12", "Sữa chua ăn 100g", "1/1", 48, "Vinamilk", "", "", "NV001"],
+        [3, "Nhà Phân Phối ABC", "900000173", "Mì Gấu Đỏ 30 gói Gà SP", "900000173", "Mì Gấu Đỏ 30 gói Gà SP", "1/1", 30, "Gấu Đỏ", "", "", ""],
     ]
     for row in sample_rows:
         ws.append(row)
@@ -1133,10 +1144,11 @@ def download_distributor_product_template():
     ws.column_dimensions["E"].width = 20
     ws.column_dimensions["F"].width = 40
     ws.column_dimensions["G"].width = 16
-    ws.column_dimensions["H"].width = 16
+    ws.column_dimensions["H"].width = 20
     ws.column_dimensions["I"].width = 16
-    ws.column_dimensions["J"].width = 32
-    ws.column_dimensions["K"].width = 28
+    ws.column_dimensions["J"].width = 16
+    ws.column_dimensions["K"].width = 32
+    ws.column_dimensions["L"].width = 28
 
     output = BytesIO()
     wb.save(output)
@@ -1203,6 +1215,7 @@ def upload_distributor_products(
         invoice_code_idx = -1
         invoice_name_idx = -1
         ratio_idx = -1
+        bpc_idx = -1
         dist_idx = -1
         supplier_idx = -1
         company_code_idx = -1
@@ -1219,6 +1232,8 @@ def upload_distributor_products(
                 name_idx = idx
             elif any(k in h for k in ["tỷ lệ quy đổi", "ty le quy doi", "quy đổi", "conversion", "ratio"]):
                 ratio_idx = idx
+            elif any(k in h for k in ["quy cách", "sl/thùng", "hộp/thùng", "gói/thùng", "boxes_per_carton", "quy cach"]):
+                bpc_idx = idx
             elif any(k in h for k in ["nhà phân phối", "distributor", "npp"]):
                 dist_idx = idx
             elif any(k in h for k in ["nhà cung cấp", "supplier", "ncc"]):
@@ -1300,6 +1315,17 @@ def upload_distributor_products(
                 else (1, 1)
             )
 
+            bpc_val: int | None = None
+            if bpc_idx != -1 and bpc_idx < len(row) and row[bpc_idx] is not None:
+                raw_bpc = str(row[bpc_idx]).strip().replace(",", ".")
+                if raw_bpc:
+                    try:
+                        parsed_bpc = int(float(raw_bpc))
+                        if parsed_bpc >= 1:
+                            bpc_val = parsed_bpc
+                    except ValueError:
+                        pass
+
             dist_val = (
                 str(row[dist_idx] or "").strip()
                 if dist_idx != -1 and dist_idx < len(row) and row[dist_idx] is not None
@@ -1337,6 +1363,9 @@ def upload_distributor_products(
                 if ratio_idx != -1:
                     item.conversion_num = conv_num
                     item.conversion_den = conv_den
+                if bpc_val is not None:
+                    item.boxes_per_carton = bpc_val
+                    _sync_dms_spec_to_products(db, item)
                 if dist_val:
                     item.distributor_name = dist_val
                 if manager_codes_idx != -1:
@@ -1356,6 +1385,7 @@ def upload_distributor_products(
                     invoice_product_name=invoice_name_val or None,
                     conversion_num=conv_num,
                     conversion_den=conv_den,
+                    boxes_per_carton=bpc_val or 1,
                     supplier=supplier_val,
                     unit="HOP",
                     sales_manager_codes=manager_codes_serialized,
@@ -1365,6 +1395,9 @@ def upload_distributor_products(
                     updated_at=now,
                 )
                 db.add(new_item)
+                db.flush()
+                if bpc_val and bpc_val > 1:
+                    _sync_dms_spec_to_products(db, new_item)
                 existing_products[upsert_key] = new_item
                 added += 1
 

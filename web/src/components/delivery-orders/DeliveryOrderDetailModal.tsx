@@ -92,6 +92,7 @@ export interface DeliveryOrderRecord {
   employee_name: string | null;
   delivery_request_id: number | null;
   delivery_request_code: string | null;
+  delivery_request_status?: string | null;
   status: string;
   total_amount: number;
   total_qty: number;
@@ -306,8 +307,9 @@ export default function DeliveryOrderDetailModal({
     if (!win) return;
     const rowsHtml = aggregatedSkuRows
       .map((r, i) => {
-        const cartons = r.boxes_per_carton > 1 ? Math.floor(r.quantity / r.boxes_per_carton) : r.quantity;
-        const loose = r.boxes_per_carton > 1 ? r.quantity % r.boxes_per_carton : 0;
+        const isCartonUnit = /thùng|thung|carton|ctn/i.test(r.unit_name || "");
+        const cartons = r.boxes_per_carton > 1 ? Math.floor(r.quantity / r.boxes_per_carton) : isCartonUnit ? r.quantity : 0;
+        const loose = r.boxes_per_carton > 1 ? r.quantity % r.boxes_per_carton : isCartonUnit ? 0 : r.quantity;
         const promoTag =
           r.sale_qty === 0 && r.promo_qty > 0
             ? ' <span style="background:#dcfce7;color:#166534;padding:1px 4px;border-radius:3px;font-size:10px;font-weight:bold">Hàng KM</span>'
@@ -372,7 +374,7 @@ export default function DeliveryOrderDetailModal({
         <div><b>Đơn hàng bao gồm (${record.sources.length}):</b> ${sourceNums}</div>
       </div>
       <table>
-        <thead><tr><th>TT</th><th>Tên sản phẩm (Mã XHĐ)</th><th>ĐVT</th><th>Đơn giá</th><th>SL Bán</th><th>SL KM</th><th>Tổng giao (Thùng/Hộp)</th><th>Tiền hàng</th><th>Chiết khấu</th><th>Thực thu (COD)</th></tr></thead>
+        <thead><tr><th>TT</th><th>Tên sản phẩm (Mã XHĐ)</th><th>ĐVT</th><th>Đơn giá</th><th>SL Bán</th><th>SL KM</th><th>Tổng giao (Thùng/Lẻ)</th><th>Tiền hàng</th><th>Chiết khấu</th><th>Thực thu (COD)</th></tr></thead>
         <tbody>${rowsHtml}</tbody>
         <tfoot>
           <tr><td colspan="7" style="text-align:right"><b>Tổng tiền hàng</b></td><td colspan="3" style="text-align:right;white-space:nowrap"><b>${totalsSummary.grossAmount.toLocaleString("vi-VN")} đ</b></td></tr>
@@ -380,7 +382,7 @@ export default function DeliveryOrderDetailModal({
           <tr style="background:#f8fafc"><th colspan="4" style="text-align:right">TỔNG THỰC THU (COD)</th><th>${totalsSummary.saleQty.toLocaleString("vi-VN")}</th><th>${totalsSummary.promoQty.toLocaleString("vi-VN")}</th><th>${totalsSummary.totalQty.toLocaleString("vi-VN")}</th><th colspan="3" style="text-align:right;font-size:13px;white-space:nowrap">${totalsSummary.netAmount.toLocaleString("vi-VN")} đ</th></tr>
         </tfoot>
       </table>
-      <div class="note">* Hàng khuyến mại không thu tiền; quý khách vui lòng kiểm đếm đủ số Thùng/Hộp trước khi ký nhận.</div>
+      <div class="note">* Hàng khuyến mại không thu tiền; quý khách vui lòng kiểm đếm đủ số lượng Thùng/Lẻ trước khi ký nhận.</div>
       <div class="sign">
         <div><b>Người lập phiếu</b><br><br><br>${creatorLabel}</div>
         <div><b>Nhân viên giao hàng</b><br><br><br>${record.employee_name || "(Ký, ghi rõ họ tên)"}</div>
@@ -583,10 +585,11 @@ export default function DeliveryOrderDetailModal({
                   <tr>
                     <th className="px-2 py-1.5">Mã SP XHĐ</th>
                     <th className="px-2 py-1.5">Tên sản phẩm XHĐ</th>
+                    <th className="px-2 py-1.5 text-center">ĐVT</th>
                     <th className="px-2 py-1.5 text-right">Đơn giá</th>
                     <th className="px-2 py-1.5 text-center">SL Bán</th>
                     <th className="px-2 py-1.5 text-center text-emerald-700">SL KM</th>
-                    <th className="px-2 py-1.5 text-center">Tổng giao (Thùng/Hộp)</th>
+                    <th className="px-2 py-1.5 text-center">Tổng giao (Thùng/Lẻ)</th>
                     <th className="px-2 py-1.5 text-right">Tiền hàng</th>
                     <th className="px-2 py-1.5 text-right">Chiết khấu</th>
                     <th className="px-2 py-1.5 text-right">Thực thu (COD)</th>
@@ -594,8 +597,9 @@ export default function DeliveryOrderDetailModal({
                 </thead>
                 <tbody>
                   {aggregatedSkuRows.map((r) => {
-                    const cartons = r.boxes_per_carton > 1 ? Math.floor(r.quantity / r.boxes_per_carton) : r.quantity;
-                    const loose = r.boxes_per_carton > 1 ? r.quantity % r.boxes_per_carton : 0;
+                    const isCartonUnit = /thùng|thung|carton|ctn/i.test(r.unit_name || "");
+                    const cartons = r.boxes_per_carton > 1 ? Math.floor(r.quantity / r.boxes_per_carton) : isCartonUnit ? r.quantity : 0;
+                    const loose = r.boxes_per_carton > 1 ? r.quantity % r.boxes_per_carton : isCartonUnit ? 0 : r.quantity;
                     const isPromoOnly = r.sale_qty === 0 && r.promo_qty > 0;
                     return (
                       <tr
@@ -613,6 +617,9 @@ export default function DeliveryOrderDetailModal({
                             </span>
                           )}
                         </td>
+                        <td className="px-2 py-1.5 text-center font-medium text-slate-600">
+                          {r.unit_name || "—"}
+                        </td>
                         <td className="px-2 py-1.5 text-right whitespace-nowrap text-slate-700">
                           {r.unit_price > 0 ? formatVNDFull(r.unit_price) : "—"}
                         </td>
@@ -624,7 +631,7 @@ export default function DeliveryOrderDetailModal({
                         </td>
                         <td
                           className="px-2 py-1.5 text-center font-mono font-bold text-slate-800"
-                          title={`Tổng: ${formatNumber(r.quantity)} (Quy cách: ${r.boxes_per_carton} hộp/thùng)`}
+                          title={`Tổng: ${formatNumber(r.quantity)} ${r.unit_name || "đơn vị"} (Quy cách: ${r.boxes_per_carton} ${r.unit_name || "đơn vị"}/thùng)`}
                         >
                           {cartons}/{loose}
                         </td>
@@ -643,7 +650,7 @@ export default function DeliveryOrderDetailModal({
                 </tbody>
                 <tfoot className="border-t border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-600">
                   <tr>
-                    <td colSpan={3} className="px-2 py-1.5 uppercase">
+                    <td colSpan={4} className="px-2 py-1.5 uppercase">
                       Tổng cộng (Tiền hàng / CK / Thực thu COD)
                     </td>
                     <td className="px-2 py-1.5 text-center font-bold text-slate-800">
@@ -678,52 +685,86 @@ export default function DeliveryOrderDetailModal({
               <div className="text-[10px] font-bold uppercase text-slate-600">
                 Cập nhật kết quả giao hàng
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {record.status === "ASSIGNED" && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleStatusChange("IN_TRANSIT")}
-                    className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-700"
-                  >
-                    Bắt đầu đi giao
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleStatusChange("DELIVERED")}
-                  className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
-                >
-                  <CheckCircle2 size={13} />
-                  Giao thành công
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleStatusChange("PARTIAL_DELIVERED")}
-                  className="rounded bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-700"
-                >
-                  Giao 1 phần
-                </button>
-                <div className="flex flex-1 min-w-[200px] items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={failReason}
-                    onChange={(e) => setFailReason(e.target.value)}
-                    placeholder="Lý do thất bại (nếu giao thất bại)..."
-                    className={inputCls}
-                  />
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleStatusChange("FAILED")}
-                    className="shrink-0 rounded bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-700"
-                  >
-                    Giao thất bại
-                  </button>
+              {record.delivery_request_status !== "COMPLETED" ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs text-amber-800">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle size={14} className="shrink-0 text-amber-600" />
+                    <span>
+                      Phiếu xuất kho{" "}
+                      <strong className="font-mono">{record.delivery_request_code || "—"}</strong>{" "}
+                      chưa hoàn tất xuất kho (
+                      <strong>
+                        {record.delivery_request_status === "SUBMITTED"
+                          ? "Chờ thủ kho tiếp nhận"
+                          : record.delivery_request_status === "RECEIVED"
+                            ? "Thủ kho đang soạn hàng"
+                            : record.delivery_request_status === "DRAFT"
+                              ? "Nháp (chưa gửi thủ kho)"
+                              : record.delivery_request_status || "Chưa xuất kho"}
+                      </strong>
+                      ). Thủ kho cần xác nhận xuất kho trước khi đi giao — hệ thống sẽ tự chuyển sang{" "}
+                      <strong>Đang đi giao</strong> ngay khi xuất kho.
+                    </span>
+                  </div>
+                  {record.status === "IN_TRANSIT" && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleStatusChange("ASSIGNED")}
+                      className="shrink-0 rounded bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-700 disabled:bg-slate-300"
+                    >
+                      Đưa về Chờ xuất kho
+                    </button>
+                  )}
                 </div>
-              </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  {record.status === "ASSIGNED" && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleStatusChange("IN_TRANSIT")}
+                      className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-700"
+                    >
+                      Bắt đầu đi giao
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleStatusChange("DELIVERED")}
+                    className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+                  >
+                    <CheckCircle2 size={13} />
+                    Giao thành công
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleStatusChange("PARTIAL_DELIVERED")}
+                    className="rounded bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-700"
+                  >
+                    Giao 1 phần
+                  </button>
+                  <div className="flex flex-1 min-w-[200px] items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={failReason}
+                      onChange={(e) => setFailReason(e.target.value)}
+                      placeholder="Lý do thất bại (nếu giao thất bại)..."
+                      className={inputCls}
+                    />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleStatusChange("FAILED")}
+                      className="shrink-0 rounded bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-700"
+                    >
+                      Giao thất bại
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -55,6 +55,7 @@ class DeliveryOrderOut(BaseModel):
     employee_name: Optional[str] = None
     delivery_request_id: Optional[int] = None
     delivery_request_code: Optional[str] = None
+    delivery_request_status: Optional[str] = None
     status: str
     total_amount: float = 0.0
     total_qty: int = 0

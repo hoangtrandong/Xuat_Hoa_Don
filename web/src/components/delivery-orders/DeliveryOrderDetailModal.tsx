@@ -34,8 +34,11 @@ export interface DeliveryOrderItemRecord {
   sku: string;
   product_name: string;
   boxes_per_carton: number;
+  sale_qty?: number;
+  promo_qty?: number;
   quantity: number;
   unit_price: number;
+  discount_amount?: number;
   amount: number;
 }
 
@@ -92,38 +95,76 @@ export default function DeliveryOrderDetailModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  // Gộp hàng hóa cùng SKU để NVGH bốc hàng & in phiếu DO Tổng nhanh gọn
+  // Gộp hàng hóa cùng mã SP DMS để hiển thị chuẩn: SL Bán | SL KM | Tổng giao (Thùng/Lẻ) | Tiền hàng | Chiết khấu | Thực thu COD
   const aggregatedSkuRows = useMemo(() => {
     if (!record) return [];
     const map = new Map<
-      number,
+      string,
       {
+        key: string;
         product_id: number;
         sku: string;
         product_name: string;
         boxes_per_carton: number;
+        sale_qty: number;
+        promo_qty: number;
         quantity: number;
+        gross_amount: number;
+        discount_amount: number;
         amount: number;
       }
     >();
     for (const it of record.items) {
-      const existing = map.get(it.product_id);
+      const qty = Number(it.quantity || 0);
+      const rawSale = Number(it.sale_qty ?? 0);
+      const rawPromo = Number(it.promo_qty ?? 0);
+      const saleQty = rawSale === 0 && rawPromo === 0 ? qty : rawSale;
+      const promoQty = rawPromo;
+      const netAmt = Number(it.amount || 0);
+      const discAmt = Number(it.discount_amount || 0);
+      const grossAmt = netAmt + discAmt;
+      const gkey = `${(it.sku || "").trim().toUpperCase()}|${it.product_id}`;
+
+      const existing = map.get(gkey);
       if (existing) {
-        existing.quantity += Number(it.quantity || 0);
-        existing.amount += Number(it.amount || 0);
+        existing.sale_qty += saleQty;
+        existing.promo_qty += promoQty;
+        existing.quantity += qty;
+        existing.gross_amount += grossAmt;
+        existing.discount_amount += discAmt;
+        existing.amount += netAmt;
       } else {
-        map.set(it.product_id, {
+        map.set(gkey, {
+          key: gkey,
           product_id: it.product_id,
           sku: it.sku,
           product_name: it.product_name,
           boxes_per_carton: Math.max(1, Number(it.boxes_per_carton || 1)),
-          quantity: Number(it.quantity || 0),
-          amount: Number(it.amount || 0),
+          sale_qty: saleQty,
+          promo_qty: promoQty,
+          quantity: qty,
+          gross_amount: grossAmt,
+          discount_amount: discAmt,
+          amount: netAmt,
         });
       }
     }
     return Array.from(map.values());
   }, [record]);
+
+  const totalsSummary = useMemo(() => {
+    return aggregatedSkuRows.reduce(
+      (acc, r) => ({
+        saleQty: acc.saleQty + r.sale_qty,
+        promoQty: acc.promoQty + r.promo_qty,
+        totalQty: acc.totalQty + r.quantity,
+        grossAmount: acc.grossAmount + r.gross_amount,
+        discountAmount: acc.discountAmount + r.discount_amount,
+        netAmount: acc.netAmount + r.amount,
+      }),
+      { saleQty: 0, promoQty: 0, totalQty: 0, grossAmount: 0, discountAmount: 0, netAmount: 0 }
+    );
+  }, [aggregatedSkuRows]);
 
   if (!record) return null;
 
@@ -214,13 +255,17 @@ export default function DeliveryOrderDetailModal({
       .map((r, i) => {
         const cartons = Math.floor(r.quantity / r.boxes_per_carton);
         const loose = r.quantity % r.boxes_per_carton;
+        const promoTag = r.sale_qty === 0 && r.promo_qty > 0 ? ' <span style="background:#dcfce7;color:#166534;padding:1px 4px;border-radius:3px;font-size:10px;font-weight:bold">Hàng KM</span>' : "";
         return `<tr>
           <td style="text-align:center">${i + 1}</td>
           <td>${r.sku}</td>
-          <td>${r.product_name}</td>
-          <td style="text-align:center">${cartons}T ${loose}L</td>
-          <td style="text-align:center"><b>${r.quantity}</b></td>
-          <td style="text-align:right">${r.amount.toLocaleString("vi-VN")} đ</td>
+          <td>${r.product_name}${promoTag}</td>
+          <td style="text-align:center">${r.sale_qty.toLocaleString("vi-VN")}</td>
+          <td style="text-align:center;color:#15803d;font-weight:bold">${r.promo_qty > 0 ? r.promo_qty.toLocaleString("vi-VN") : "—"}</td>
+          <td style="text-align:center"><b>${r.quantity.toLocaleString("vi-VN")}</b> (${cartons}T ${loose}L)</td>
+          <td style="text-align:right">${r.gross_amount.toLocaleString("vi-VN")} đ</td>
+          <td style="text-align:right;color:#dc2626">${r.discount_amount > 0 ? `-${r.discount_amount.toLocaleString("vi-VN")} đ` : "—"}</td>
+          <td style="text-align:right"><b>${r.amount.toLocaleString("vi-VN")} đ</b></td>
         </tr>`;
       })
       .join("");
@@ -231,9 +276,10 @@ export default function DeliveryOrderDetailModal({
         h1 { font-size: 16px; margin: 0 0 6px; text-transform: uppercase; }
         .meta { margin-bottom: 12px; line-height: 1.6; }
         table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-        th, td { border: 1px solid #cbd5e1; padding: 6px; }
+        th, td { border: 1px solid #cbd5e1; padding: 5px 6px; }
         th { background: #f1f5f9; font-size: 11px; }
-        .sign { display: flex; justify-content: space-between; margin-top: 36px; text-align: center; }
+        .note { margin-top: 8px; font-size: 11px; font-style: italic; color: #475569; }
+        .sign { display: flex; justify-content: space-between; margin-top: 32px; text-align: center; }
         .sign div { width: 30%; }
       </style></head><body>
       <h1>${record.is_master ? "PHIẾU GIAO HÀNG TỔNG (MASTER DO)" : "PHIẾU GIAO HÀNG (DO)"} — ${record.code}</h1>
@@ -244,10 +290,15 @@ export default function DeliveryOrderDetailModal({
         <div><b>Đơn hàng bao gồm (${record.sources.length}):</b> ${sourceNums}</div>
       </div>
       <table>
-        <thead><tr><th>TT</th><th>Mã NPP</th><th>Tên sản phẩm</th><th>Thùng / Lẻ</th><th>Tổng SL</th><th>Thành tiền</th></tr></thead>
+        <thead><tr><th>TT</th><th>Mã SP (DMS)</th><th>Tên sản phẩm</th><th>SL Bán</th><th>SL KM</th><th>Tổng giao (Thùng/Lẻ)</th><th>Tiền hàng</th><th>Chiết khấu</th><th>Thực thu (COD)</th></tr></thead>
         <tbody>${rowsHtml}</tbody>
-        <tfoot><tr><th colspan="4" style="text-align:right">TỔNG CỘNG THU HỘ (COD)</th><th>${record.total_qty}</th><th style="text-align:right">${Number(record.total_amount).toLocaleString("vi-VN")} đ</th></tr></tfoot>
+        <tfoot>
+          <tr><td colspan="6" style="text-align:right"><b>Tổng tiền hàng</b></td><td colspan="3" style="text-align:right"><b>${totalsSummary.grossAmount.toLocaleString("vi-VN")} đ</b></td></tr>
+          <tr><td colspan="6" style="text-align:right;color:#dc2626"><b>Chiết khấu / Giảm giá</b></td><td colspan="3" style="text-align:right;color:#dc2626"><b>${totalsSummary.discountAmount > 0 ? `-${totalsSummary.discountAmount.toLocaleString("vi-VN")} đ` : "0 đ"}</b></td></tr>
+          <tr style="background:#f8fafc"><th colspan="3" style="text-align:right">TỔNG THỰC THU (COD)</th><th>${totalsSummary.saleQty.toLocaleString("vi-VN")}</th><th>${totalsSummary.promoQty.toLocaleString("vi-VN")}</th><th>${totalsSummary.totalQty.toLocaleString("vi-VN")}</th><th colspan="3" style="text-align:right;font-size:13px">${totalsSummary.netAmount.toLocaleString("vi-VN")} đ</th></tr>
+        </tfoot>
       </table>
+      <div class="note">* Hàng khuyến mại không thu tiền; quý khách vui lòng kiểm đếm đủ số Thùng/Lẻ trước khi ký nhận.</div>
       <div class="sign">
         <div><b>Người lập phiếu</b><br><br><br>${record.created_by || ""}</div>
         <div><b>Nhân viên giao hàng</b><br><br><br>${record.employee_name || ""}</div>
@@ -446,39 +497,89 @@ export default function DeliveryOrderDetailModal({
               <table className="w-full border-collapse text-left">
                 <thead className="bg-slate-100 text-[10px] font-semibold text-slate-600">
                   <tr>
-                    <th className="px-2 py-1.5">Mã NPP</th>
-                    <th className="px-2 py-1.5">Tên sản phẩm</th>
-                    <th className="px-2 py-1.5 text-center">Quy đổi (Thùng/Lẻ)</th>
-                    <th className="px-2 py-1.5 text-center">Tổng SL</th>
-                    <th className="px-2 py-1.5 text-right">Thành tiền</th>
+                    <th className="px-2 py-1.5">Mã SP (DMS)</th>
+                    <th className="px-2 py-1.5">Tên sản phẩm (DMS)</th>
+                    <th className="px-2 py-1.5 text-center">SL Bán</th>
+                    <th className="px-2 py-1.5 text-center text-emerald-700">SL KM</th>
+                    <th className="px-2 py-1.5 text-center">Tổng giao (Thùng/Lẻ)</th>
+                    <th className="px-2 py-1.5 text-right">Tiền hàng</th>
+                    <th className="px-2 py-1.5 text-right">Chiết khấu</th>
+                    <th className="px-2 py-1.5 text-right">Thực thu (COD)</th>
                   </tr>
                 </thead>
                 <tbody>
                   {aggregatedSkuRows.map((r) => {
                     const cartons = Math.floor(r.quantity / r.boxes_per_carton);
                     const loose = r.quantity % r.boxes_per_carton;
+                    const isPromoOnly = r.sale_qty === 0 && r.promo_qty > 0;
                     return (
                       <tr
-                        key={r.product_id}
+                        key={r.key}
                         className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50"
                       >
                         <td className="px-2 py-1.5 font-mono font-semibold text-slate-700">
                           {r.sku}
                         </td>
-                        <td className="px-2 py-1.5 text-slate-800">{r.product_name}</td>
-                        <td className="px-2 py-1.5 text-center text-slate-600">
-                          {cartons}T {loose}L
+                        <td className="px-2 py-1.5 text-slate-800">
+                          <span>{r.product_name}</span>
+                          {isPromoOnly && (
+                            <span className="ml-1.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">
+                              Hàng KM
+                            </span>
+                          )}
                         </td>
-                        <td className="px-2 py-1.5 text-center font-bold text-slate-800">
-                          {formatNumber(r.quantity)}
+                        <td className="px-2 py-1.5 text-center font-semibold text-slate-700">
+                          {formatNumber(r.sale_qty)}
                         </td>
-                        <td className="px-2 py-1.5 text-right font-semibold text-slate-800">
+                        <td className="px-2 py-1.5 text-center font-bold text-emerald-700">
+                          {r.promo_qty > 0 ? formatNumber(r.promo_qty) : "—"}
+                        </td>
+                        <td className="px-2 py-1.5 text-center">
+                          <span className="font-bold text-slate-800">{formatNumber(r.quantity)}</span>
+                          <span className="ml-1 text-[10px] text-slate-500">
+                            ({cartons}T {loose}L)
+                          </span>
+                        </td>
+                        <td className="px-2 py-1.5 text-right text-slate-700">
+                          {formatVNDFull(r.gross_amount)}
+                        </td>
+                        <td className="px-2 py-1.5 text-right text-red-600">
+                          {r.discount_amount > 0 ? `-${formatVNDFull(r.discount_amount)}` : "—"}
+                        </td>
+                        <td className="px-2 py-1.5 text-right font-bold text-slate-900">
                           {formatVNDFull(r.amount)}
                         </td>
                       </tr>
                     );
                   })}
                 </tbody>
+                <tfoot className="border-t border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-600">
+                  <tr>
+                    <td colSpan={2} className="px-2 py-1.5 uppercase">
+                      Tổng cộng (Tiền hàng / CK / Thực thu COD)
+                    </td>
+                    <td className="px-2 py-1.5 text-center font-bold text-slate-800">
+                      {formatNumber(totalsSummary.saleQty)}
+                    </td>
+                    <td className="px-2 py-1.5 text-center font-bold text-emerald-700">
+                      {formatNumber(totalsSummary.promoQty)}
+                    </td>
+                    <td className="px-2 py-1.5 text-center font-bold text-slate-900">
+                      {formatNumber(totalsSummary.totalQty)}
+                    </td>
+                    <td className="px-2 py-1.5 text-right font-semibold text-slate-700">
+                      {formatVNDFull(totalsSummary.grossAmount)}
+                    </td>
+                    <td className="px-2 py-1.5 text-right font-semibold text-red-600">
+                      {totalsSummary.discountAmount > 0
+                        ? `-${formatVNDFull(totalsSummary.discountAmount)}`
+                        : "0 đ"}
+                    </td>
+                    <td className="px-2 py-1.5 text-right text-xs font-bold text-rose-700">
+                      {formatVNDFull(totalsSummary.netAmount)}
+                    </td>
+                  </tr>
+                </tfoot>
               </table>
             )}
           </div>

@@ -25,8 +25,11 @@ class DeliveryOrderItemOut(BaseModel):
     sku: str
     product_name: str
     boxes_per_carton: int = 1
+    sale_qty: int = 0
+    promo_qty: int = 0
     quantity: int
     unit_price: float = 0.0
+    discount_amount: float = 0.0
     amount: float = 0.0
 
 
@@ -156,8 +159,11 @@ class DispatchPreviewPickOut(BaseModel):
 
 class DispatchPreviewItemOut(BaseModel):
     product_id: int
+    invoice_product_id: Optional[int] = None
     sku: str
     product_name: str
+    mapped_to_invoice_product: bool = False
+    source_dms_skus: List[str] = Field(default_factory=list)
     boxes_per_carton: int = 1
     quantity: int
     cartons: int = 0

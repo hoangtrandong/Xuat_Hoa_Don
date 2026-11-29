@@ -41,8 +41,11 @@ interface DispatchPreviewPick {
 
 interface DispatchPreviewItem {
   product_id: number;
+  invoice_product_id?: number | null;
   sku: string;
   product_name: string;
+  mapped_to_invoice_product?: boolean;
+  source_dms_skus?: string[];
   boxes_per_carton: number;
   quantity: number;
   cartons: number;
@@ -392,12 +395,20 @@ export default function DispatchDeliveryOrdersModal({
               </div>
             )}
 
+            {preview && preview.warnings.length > 0 && (
+              <div className="border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
+                {preview.warnings.map((w, i) => (
+                  <div key={i}>⚠ {w}</div>
+                ))}
+              </div>
+            )}
+
             <div className="max-h-56 overflow-y-auto">
               <table className="w-full border-collapse text-left">
                 <thead className="sticky top-0 bg-slate-100 text-[10px] font-semibold text-slate-600">
                   <tr>
-                    <th className="px-2 py-1.5">Mã NPP</th>
-                    <th className="px-2 py-1.5">Sản phẩm</th>
+                    <th className="px-2 py-1.5">Mã SP XHĐ</th>
+                    <th className="px-2 py-1.5">Tên sản phẩm XHĐ (Quy đổi từ DMS)</th>
                     <th className="px-2 py-1.5 text-center">SL Yêu cầu</th>
                     <th className="px-2 py-1.5 text-center">Tồn khả dụng</th>
                     <th className="px-2 py-1.5 text-center">Kết quả</th>
@@ -409,13 +420,13 @@ export default function DispatchDeliveryOrdersModal({
                     <tr>
                       <td colSpan={6} className="py-6 text-center text-xs text-slate-500">
                         <Loader2 size={14} className="mr-1.5 inline animate-spin text-sky-600" />
-                        Đang kiểm tra tồn kho &amp; chạy phân bổ FEFO...
+                        Đang quy đổi sang Mã SP XHĐ &amp; chạy phân bổ FEFO...
                       </td>
                     </tr>
                   ) : !preview || preview.items.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-6 text-center text-xs text-slate-400">
-                        Chọn Kho xuất để kiểm tra tồn kho &amp; lô FEFO.
+                        Chọn Kho xuất để kiểm tra tồn kho &amp; lô FEFO theo Mã SP XHĐ.
                       </td>
                     </tr>
                   ) : (
@@ -423,15 +434,27 @@ export default function DispatchDeliveryOrdersModal({
                       const ok = it.shortage_quantity === 0;
                       return (
                         <tr
-                          key={it.product_id}
+                          key={`${it.invoice_product_id ?? "raw"}-${it.product_id}-${it.sku}`}
                           className={`border-b border-slate-100 text-[11px] ${
                             ok ? "even:bg-amber-50/40" : "bg-red-50/70"
                           }`}
                         >
                           <td className="px-2 py-1.5 font-mono font-semibold text-slate-700">
-                            {it.sku}
+                            <div>{it.sku}</div>
+                            {!it.mapped_to_invoice_product && (
+                              <span className="inline-block rounded bg-amber-100 px-1 py-0.2 text-[9px] font-semibold text-amber-800">
+                                Chưa map XHĐ
+                              </span>
+                            )}
                           </td>
-                          <td className="px-2 py-1.5 text-slate-800">{it.product_name}</td>
+                          <td className="px-2 py-1.5 text-slate-800">
+                            <div className="font-medium">{it.product_name}</div>
+                            {(it.source_dms_skus || []).length > 0 && (
+                              <div className="text-[10px] text-slate-500">
+                                Quy đổi từ DMS: {(it.source_dms_skus || []).join(", ")}
+                              </div>
+                            )}
+                          </td>
                           <td className="px-2 py-1.5 text-center font-semibold">
                             {formatNumber(it.quantity)}
                             <div className="text-[10px] font-normal text-slate-500">

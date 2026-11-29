@@ -545,8 +545,11 @@ class DeliveryOrderItem(Base):
     sku: Mapped[str] = mapped_column(String(60))
     product_name: Mapped[str] = mapped_column(String(255))
     boxes_per_carton: Mapped[int] = mapped_column(Integer, default=1)
+    sale_qty: Mapped[int] = mapped_column(Integer, default=0)
+    promo_qty: Mapped[int] = mapped_column(Integer, default=0)
     quantity: Mapped[int] = mapped_column(Integer)
     unit_price: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
+    discount_amount: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
     amount: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
 
     delivery_order: Mapped["DeliveryOrder"] = relationship(back_populates="items")

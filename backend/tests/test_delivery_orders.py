@@ -13,7 +13,15 @@ from app.models.inventory import (
     Warehouse,
     WarehouseLocation,
 )
-from app.models.product import Product, ProductCategory, ProductGroup, ProductGroupItem, ProductUnit
+from app.models.product import (
+    DistributorProduct,
+    InvoiceProduct,
+    Product,
+    ProductCategory,
+    ProductGroup,
+    ProductGroupItem,
+    ProductUnit,
+)
 from app.models.vinamilk import VinamilkOrderSnapshot
 from app.services.delivery_order_service import (
     auto_create_dos_for_orders,
@@ -50,10 +58,25 @@ def db():
 
         loc = WarehouseLocation(warehouse_id=wh.id, code="A-01", name="Ke A1", is_active=True)
         cust = Customer(code="KH01", name="Tap Hoa Minh Anh", type="RETAIL", store_id=store.id, status="active")
+        inv_p2 = InvoiceProduct(code="XHD-SP02", name="Sua Chua XHD 100g", unit_name="Hop", supplier="Nazzy")
+        session.add(inv_p2)
+        session.flush()
+
         p1 = Product(sku="SP01", name="Sua Tuoi 1L", supplier="Vinamilk", category_id=cat.id, unit_id=unit.id, boxes_per_carton=12)
-        p2 = Product(sku="SP02", name="Sua Chua 100g", supplier="Nazzy", category_id=cat.id, unit_id=unit.id, boxes_per_carton=48)
+        p2 = Product(sku="SP02", name="Sua Chua 100g", supplier="Nazzy", category_id=cat.id, unit_id=unit.id, boxes_per_carton=48, invoice_product_id=inv_p2.id)
         session.add_all([loc, cust, p1, p2])
         session.flush()
+
+        session.add(DistributorProduct(
+            distributor_sku="SP02",
+            distributor_product_name="Sua Chua 100g DMS",
+            invoice_product_id=inv_p2.id,
+            invoice_product_code=inv_p2.code,
+            invoice_product_name=inv_p2.name,
+            conversion_num=1,
+            conversion_den=1,
+            supplier="Nazzy",
+        ))
 
         g1 = ProductGroup(name="Sua Tuoi 1L", representative_product_id=p1.id)
         g2 = ProductGroup(name="Sua Chua 100g", representative_product_id=p2.id)
@@ -171,6 +194,10 @@ def test_create_merge_unmerge_split_and_dispatch_delivery_orders(db):
     )
     assert preview["can_submit"] is True
     assert len(preview["items"]) == 1
+    assert preview["items"][0]["sku"] == "XHD-SP02"
+    assert preview["items"][0]["product_name"] == "Sua Chua XHD 100g"
+    assert preview["items"][0]["mapped_to_invoice_product"] is True
+    assert preview["items"][0]["source_dms_skus"] == ["SP02"]
     assert preview["items"][0]["shortage_quantity"] == 0
     assert len(preview["items"][0]["picks"]) == 1
     assert preview["employee_debt"]["employee_code"] == "NV-GH1"

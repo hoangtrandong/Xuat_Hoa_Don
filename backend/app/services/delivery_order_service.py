@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+import math
 from typing import Any
 from uuid import uuid4
 
@@ -11,6 +12,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.crud import delivery_request as dr_crud
+from app.crud.delivery_request import _fefo_picks
 from app.crud.npp import NppDirectory, canonical_product_id
 from app.models.customer import Customer, Store
 from app.models.employee import Employee
@@ -21,7 +23,7 @@ from app.models.inventory import (
     DeliveryRequest,
     DeliveryRequestOrder,
 )
-from app.models.product import Product
+from app.models.product import DistributorProduct, InvoiceProduct, Product
 from app.models.vinamilk import VinamilkOrderReplacement, VinamilkOrderSnapshot
 from app.schemas.delivery_request import (
     DeliveryRequestCreate,
@@ -59,19 +61,33 @@ def _to_decimal(value: Any) -> Decimal:
         return Decimal("0")
 
 
-def _snapshot_qty_amount(snap: VinamilkOrderSnapshot) -> tuple[int, Decimal]:
+def _snapshot_line_metrics(snap: VinamilkOrderSnapshot) -> tuple[int, int, int, Decimal, Decimal, Decimal]:
+    """Trả về (sale_qty, promo_qty, total_qty, gross_amount, discount_amount, net_amount)."""
     payload = snap.raw_payload if isinstance(snap.raw_payload, dict) else {}
-    qty = _to_decimal(
+    sale_d = _to_decimal(
         next((payload[k] for k in ("Số lượng", "quantity", "qty") if payload.get(k) not in (None, "")), 0)
     )
-    promo = _to_decimal(
+    promo_d = _to_decimal(
         next((payload[k] for k in ("Số lượng KM", "promotionQuantity", "freeQuantity") if payload.get(k) not in (None, "")), 0)
     )
-    amt = _to_decimal(
+    gross_d = _to_decimal(
         next((payload[k] for k in ("Giá trị", "totalValue", "amount") if payload.get(k) not in (None, "")), 0)
     )
-    total = qty + promo
-    return max(0, int(round(float(total)))), amt
+    disc_d = _to_decimal(
+        next((payload[k] for k in ("Số tiền CK", "discountAmount", "discount", "Tiền chiết khấu") if payload.get(k) not in (None, "")), 0)
+    )
+    sale_qty = max(0, int(round(float(sale_d))))
+    promo_qty = max(0, int(round(float(promo_d))))
+    total_qty = sale_qty + promo_qty
+    gross = max(Decimal("0"), gross_d)
+    disc = max(Decimal("0"), disc_d)
+    net = max(Decimal("0"), gross - disc)
+    return sale_qty, promo_qty, total_qty, gross, disc, net
+
+
+def _snapshot_qty_amount(snap: VinamilkOrderSnapshot) -> tuple[int, Decimal]:
+    _, _, total_qty, _, _, net = _snapshot_line_metrics(snap)
+    return total_qty, net
 
 
 def _eager_do_query():
@@ -327,34 +343,35 @@ def create_dos_from_orders(
         total_qty = 0
         total_amt = 0.0
         for snap in snaps:
-            qty, amt = _snapshot_qty_amount(snap)
+            sale_qty, promo_qty, qty, gross_amt, disc_amt, net_amt = _snapshot_line_metrics(snap)
             if qty <= 0:
                 continue
             code = (snap.product_code or "").strip().upper()
             prod = product_lookup.get(code)
             if not prod:
                 raise ValueError(f"Đơn {canonical_num}: mã SP {snap.product_code} chưa tồn tại trong danh mục sản phẩm.")
-            try:
-                canon_id = canonical_product_id(db, prod.id)
-            except ValueError:
-                canon_id = prod.id
-            canon_prod = db.get(Product, canon_id) or prod
-            sku, prod_name = directory.label(canon_id, canon_prod.sku, canon_prod.name)
-            bpc = max(1, int(canon_prod.boxes_per_carton or 1))
-            amt_f = round(float(amt), 2)
-            unit_price = round(amt_f / qty, 2) if qty > 0 else 0.0
+            dms_sku = (snap.product_code or prod.sku or "").strip()
+            dms_name = (snap.product_name or prod.name or "").strip()
+            bpc = max(1, int(prod.boxes_per_carton or 1))
+            disc_f = round(float(disc_amt), 2)
+            net_f = round(float(net_amt), 2)
+            gross_f = round(float(gross_amt), 2)
+            unit_price = round(gross_f / sale_qty, 2) if sale_qty > 0 else (round(net_f / qty, 2) if qty > 0 else 0.0)
             order_items.append({
                 "source_order_number": canonical_num,
-                "product_id": canon_id,
-                "sku": sku,
-                "product_name": prod_name,
+                "product_id": prod.id,
+                "sku": dms_sku,
+                "product_name": dms_name,
                 "boxes_per_carton": bpc,
+                "sale_qty": sale_qty,
+                "promo_qty": promo_qty,
                 "quantity": qty,
                 "unit_price": unit_price,
-                "amount": amt_f,
+                "discount_amount": disc_f,
+                "amount": net_f,
             })
             total_qty += qty
-            total_amt = round(total_amt + amt_f, 2)
+            total_amt = round(total_amt + net_f, 2)
 
         if not order_items:
             raise ValueError(f"Đơn {canonical_num} không có dòng hàng hóa hợp lệ (số lượng > 0).")
@@ -586,8 +603,11 @@ def merge_delivery_orders(
                 sku=it.sku,
                 product_name=it.product_name,
                 boxes_per_carton=it.boxes_per_carton,
+                sale_qty=int(it.sale_qty or 0),
+                promo_qty=int(it.promo_qty or 0),
                 quantity=it.quantity,
                 unit_price=it.unit_price,
+                discount_amount=float(it.discount_amount or 0),
                 amount=it.amount,
             ))
         d.status = "CANCELLED"
@@ -661,8 +681,11 @@ def unmerge_delivery_order(
                 sku=it.sku,
                 product_name=it.product_name,
                 boxes_per_carton=it.boxes_per_carton,
+                sale_qty=int(it.sale_qty or 0),
+                promo_qty=int(it.promo_qty or 0),
                 quantity=it.quantity,
                 unit_price=it.unit_price,
+                discount_amount=float(it.discount_amount or 0),
                 amount=it.amount,
             ))
         new_ids.append(child.id)
@@ -785,13 +808,136 @@ def split_delivery_order(
     return [_get_do(db, orig.id), _get_do(db, new_do.id)]
 
 
+def _resolve_do_items_to_invoice_products(
+    db: Session,
+    dos: list[DeliveryOrder],
+    warehouse_id: int,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Quy đổi toàn bộ sản phẩm DMS trên các DO sang Mã & Tên SP XHĐ (InvoiceProduct) để kiểm kho & chạy FEFO."""
+    dms_skus = {
+        (it.sku or "").strip().upper()
+        for d in dos
+        for it in d.items
+        if it.sku
+    }
+    dp_by_sku: dict[str, DistributorProduct] = {}
+    if dms_skus:
+        dp_rows = db.scalars(
+            select(DistributorProduct)
+            .options(selectinload(DistributorProduct.invoice_product))
+            .where(func.upper(DistributorProduct.distributor_sku).in_(dms_skus))
+        ).all()
+        for dp in dp_rows:
+            k = (dp.distributor_sku or "").strip().upper()
+            if k and (k not in dp_by_sku or dp.invoice_product_id is not None):
+                dp_by_sku[k] = dp
+
+    # Map InvoiceProduct.id -> Product.id đại diện tồn kho (ưu tiên Product có sẵn tồn kho tại warehouse_id)
+    inv_prod_ids: set[int] = set()
+    for dp in dp_by_sku.values():
+        if dp.invoice_product_id:
+            inv_prod_ids.add(dp.invoice_product_id)
+    for d in dos:
+        for it in d.items:
+            if it.product and it.product.invoice_product_id:
+                inv_prod_ids.add(it.product.invoice_product_id)
+
+    products_by_inv_id: dict[int, list[Product]] = defaultdict(list)
+    if inv_prod_ids:
+        linked_prods = db.scalars(
+            select(Product).where(Product.invoice_product_id.in_(inv_prod_ids))
+        ).all()
+        for p in linked_prods:
+            if p.invoice_product_id:
+                products_by_inv_id[p.invoice_product_id].append(p)
+
+    warnings: list[str] = []
+    warned_skus: set[str] = set()
+    grouped: dict[str, dict[str, Any]] = {}
+
+    for d in dos:
+        for it in d.items:
+            raw_sku = (it.sku or "").strip()
+            sku_key = raw_sku.upper()
+            dp = dp_by_sku.get(sku_key)
+            inv_prod: InvoiceProduct | None = dp.invoice_product if (dp and dp.invoice_product) else None
+            conv_num = max(1, int(dp.conversion_num or 1)) if dp else 1
+            conv_den = max(1, int(dp.conversion_den or 1)) if dp else 1
+
+            if inv_prod is None and it.product and it.product.invoice_product_id:
+                inv_prod = db.get(InvoiceProduct, it.product.invoice_product_id)
+
+            raw_qty = int(it.quantity or 0)
+            if raw_qty <= 0:
+                continue
+            converted_qty = (
+                max(1, math.ceil(raw_qty * conv_num / conv_den))
+                if conv_num != conv_den
+                else raw_qty
+            )
+
+            if inv_prod is not None:
+                # Chọn Product.id có tồn kho khả dụng lớn nhất trong nhóm sản phẩm gắn với InvoiceProduct này
+                candidates = products_by_inv_id.get(inv_prod.id, [])
+                stock_prod_id = it.product_id
+                if candidates:
+                    best_pid = candidates[0].id
+                    best_avail = -1
+                    for cand in candidates:
+                        av = dr_crud.available_for_product(db, warehouse_id, cand.id)
+                        if av > best_avail:
+                            best_avail = av
+                            best_pid = cand.id
+                    stock_prod_id = best_pid
+                gkey = f"INV:{inv_prod.id}"
+                bucket = grouped.get(gkey)
+                if bucket is None:
+                    stock_prod = db.get(Product, stock_prod_id)
+                    bpc = max(1, int((stock_prod.boxes_per_carton if stock_prod else it.boxes_per_carton) or 1))
+                    bucket = {
+                        "product_id": stock_prod_id,
+                        "invoice_product_id": inv_prod.id,
+                        "sku": inv_prod.code,
+                        "product_name": inv_prod.name,
+                        "mapped_to_invoice_product": True,
+                        "source_dms_skus": [],
+                        "boxes_per_carton": bpc,
+                        "quantity": 0,
+                    }
+                    grouped[gkey] = bucket
+                bucket["quantity"] += converted_qty
+                if raw_sku and raw_sku not in bucket["source_dms_skus"]:
+                    bucket["source_dms_skus"].append(raw_sku)
+            else:
+                if raw_sku and sku_key not in warned_skus:
+                    warned_skus.add(sku_key)
+                    warnings.append(f"Mã DMS {raw_sku} ({it.product_name}) chưa được gán vào Mã SP XHĐ.")
+                gkey = f"RAW:{it.product_id}"
+                bucket = grouped.get(gkey)
+                if bucket is None:
+                    bucket = {
+                        "product_id": it.product_id,
+                        "invoice_product_id": None,
+                        "sku": raw_sku or (it.product.sku if it.product else str(it.product_id)),
+                        "product_name": it.product_name or (it.product.name if it.product else ""),
+                        "mapped_to_invoice_product": False,
+                        "source_dms_skus": [raw_sku] if raw_sku else [],
+                        "boxes_per_carton": max(1, int(it.boxes_per_carton or 1)),
+                        "quantity": 0,
+                    }
+                    grouped[gkey] = bucket
+                bucket["quantity"] += converted_qty
+
+    return list(grouped.values()), warnings
+
+
 def preview_dispatch_dos(
     db: Session,
     delivery_order_ids: list[int],
     warehouse_id: int,
     employee_id: int | None = None,
 ) -> dict[str, Any]:
-    """Kiểm tra tồn kho khả dụng, lập kế hoạch FEFO theo Lô/Vị trí/HSD & check hạn mức công nợ NVGH trước khi gửi yêu cầu tới thủ kho."""
+    """Quy đổi sản phẩm trên DO sang Mã SP XHĐ, kiểm tra tồn kho khả dụng, lập kế hoạch FEFO & check công nợ NVGH."""
     unique_ids = list(dict.fromkeys(delivery_order_ids))
     if not unique_ids:
         raise ValueError("Vui lòng chọn ít nhất 1 Lệnh Giao Hàng.")
@@ -807,61 +953,57 @@ def preview_dispatch_dos(
         if d.status != "DRAFT" or d.delivery_request_id is not None:
             errors.append(f"Lệnh {d.code} đã được xếp xe hoặc không ở trạng thái Mới tạo.")
 
-    qty_by_prod: dict[int, int] = defaultdict(int)
-    total_qty = 0
-    total_amount = 0.0
-    total_orders = 0
-    for d in dos:
-        for it in d.items:
-            qty_by_prod[it.product_id] += int(it.quantity)
-        total_qty += int(d.total_qty or 0)
-        total_amount = round(total_amount + float(d.total_amount or 0), 2)
-        total_orders += int(d.order_count or len(d.sources) or 1)
+    total_qty = sum(int(d.total_qty or 0) for d in dos)
+    total_amount = round(sum(float(d.total_amount or 0) for d in dos), 2)
+    total_orders = sum(int(d.order_count or len(d.sources) or 1) for d in dos)
 
-    req_items = [
-        DeliveryRequestItemCreate(product_id=pid, quantity=qty)
-        for pid, qty in qty_by_prod.items()
-        if qty > 0
-    ]
-    if not req_items:
+    resolved_rows, map_warnings = _resolve_do_items_to_invoice_products(db, dos, warehouse_id)
+    warnings.extend(map_warnings)
+
+    if not resolved_rows:
         errors.append("Không có mặt hàng nào để xuất kho.")
 
-    plan_rows = []
-    if req_items:
-        plan_payload = DeliveryRequestCreate(warehouse_id=warehouse_id, items=req_items)
-        plan_rows = dr_crud.plan(db, plan_payload)
-
     preview_items: list[dict[str, Any]] = []
-    for row in plan_rows:
-        avail = dr_crud.available_for_product(db, warehouse_id, row.product_id)
-        if row.shortage_quantity > 0:
+    for row in resolved_rows:
+        pid = row["product_id"]
+        qty = row["quantity"]
+        bpc = row["boxes_per_carton"]
+        picks, remaining = _fefo_picks(db, warehouse_id, pid, qty)
+        avail = dr_crud.available_for_product(db, warehouse_id, pid)
+        if remaining > 0:
             errors.append(
-                f"Sản phẩm {row.sku} ({row.product_name}) thiếu {row.shortage_quantity} hộp (yêu cầu {row.quantity}, khả dụng FEFO {row.planned_quantity})."
+                f"SP XHĐ {row['sku']} ({row['product_name']}) thiếu {remaining} đơn vị (yêu cầu {qty}, khả dụng FEFO {qty - remaining})."
             )
+        pick_out = []
+        for location_id, lot_id, expiry_date, take, strategy in picks:
+            from app.models.inventory import InventoryLot, WarehouseLocation
+            loc = db.get(WarehouseLocation, location_id) if location_id is not None else None
+            lot = db.get(InventoryLot, lot_id) if lot_id is not None else None
+            pick_out.append({
+                "lot_id": lot_id,
+                "location_code": loc.code if loc else None,
+                "lot_number": lot.lot_number if lot else None,
+                "expiry_date": expiry_date,
+                "quantity": take,
+                "cartons": take // bpc,
+                "loose_boxes": take % bpc,
+                "allocation_strategy": strategy,
+            })
         preview_items.append({
-            "product_id": row.product_id,
-            "sku": row.sku,
-            "product_name": row.product_name,
-            "boxes_per_carton": row.boxes_per_carton,
-            "quantity": row.quantity,
-            "cartons": row.cartons,
-            "loose_boxes": row.loose_boxes,
+            "product_id": pid,
+            "invoice_product_id": row["invoice_product_id"],
+            "sku": row["sku"],
+            "product_name": row["product_name"],
+            "mapped_to_invoice_product": row["mapped_to_invoice_product"],
+            "source_dms_skus": row["source_dms_skus"],
+            "boxes_per_carton": bpc,
+            "quantity": qty,
+            "cartons": qty // bpc,
+            "loose_boxes": qty % bpc,
             "available_quantity": avail,
-            "planned_quantity": row.planned_quantity,
-            "shortage_quantity": row.shortage_quantity,
-            "picks": [
-                {
-                    "lot_id": p.lot_id,
-                    "location_code": p.location_code,
-                    "lot_number": p.lot_number,
-                    "expiry_date": p.expiry_date,
-                    "quantity": p.quantity,
-                    "cartons": p.cartons,
-                    "loose_boxes": p.loose_boxes,
-                    "allocation_strategy": p.allocation_strategy,
-                }
-                for p in row.picks
-            ],
+            "planned_quantity": qty - remaining,
+            "shortage_quantity": remaining,
+            "picks": pick_out,
         })
 
     employee_debt = None
@@ -951,47 +1093,34 @@ def dispatch_dos_to_delivery_request(
     if not emp:
         raise ValueError("Không tìm thấy nhân viên giao hàng (NVGH).")
 
-    # 1. Tổng hợp SKU cần xuất kho cho cả chuyến xe & tự động lập kế hoạch FEFO (Lô / Vị trí / HSD)
-    qty_by_prod: dict[int, int] = defaultdict(int)
-    for d in dos:
-        for it in d.items:
-            qty_by_prod[it.product_id] += int(it.quantity)
-
-    base_plan_items = [
-        DeliveryRequestItemCreate(product_id=prod_id, quantity=qty)
-        for prod_id, qty in qty_by_prod.items()
-        if qty > 0
-    ]
-    fefo_plan_rows = dr_crud.plan(
-        db,
-        DeliveryRequestCreate(warehouse_id=warehouse_id, items=base_plan_items),
-    ) if base_plan_items else []
-    planned_by_prod: dict[int, list[dict[str, Any]]] = {}
-    for prow in fefo_plan_rows:
-        if submit_to_warehouse and prow.shortage_quantity > 0:
+    # 1. Quy đổi toàn bộ SKU trên DO sang Mã SP XHĐ & lập kế hoạch FEFO (Lô / Vị trí / HSD)
+    resolved_rows, _ = _resolve_do_items_to_invoice_products(db, dos, warehouse_id)
+    req_items: list[DeliveryRequestItemCreate] = []
+    for row in resolved_rows:
+        pid = row["product_id"]
+        qty = row["quantity"]
+        picks, remaining = _fefo_picks(db, warehouse_id, pid, qty)
+        if submit_to_warehouse and remaining > 0:
             raise ValueError(
-                f"Sản phẩm {prow.sku} ({prow.product_name}) thiếu {prow.shortage_quantity} đơn vị tồn kho FEFO."
+                f"SP XHĐ {row['sku']} ({row['product_name']}) thiếu {remaining} đơn vị tồn kho FEFO."
             )
-        planned_by_prod[prow.product_id] = [
+        planned = [
             {
-                "location_id": p.location_id,
-                "lot_id": p.lot_id,
-                "quantity": p.quantity,
+                "location_id": location_id,
+                "lot_id": lot_id,
+                "quantity": take,
             }
-            for p in prow.picks
-            if p.location_id is not None and p.quantity > 0
+            for location_id, lot_id, _, take, _ in picks
+            if location_id is not None and take > 0
         ]
-
-    req_items = [
-        DeliveryRequestItemCreate(
-            product_id=prod_id,
-            quantity=qty,
-            employee_allocations={emp.code: {"quantity": qty}},
-            planned_allocations=planned_by_prod.get(prod_id) or None,
+        req_items.append(
+            DeliveryRequestItemCreate(
+                product_id=pid,
+                quantity=qty,
+                employee_allocations={emp.code: {"quantity": qty}},
+                planned_allocations=planned or None,
+            )
         )
-        for prod_id, qty in qty_by_prod.items()
-        if qty > 0
-    ]
 
     # 2. Tạo danh sách DeliveryRequestOrder cho từng đơn hàng con trên các DO
     req_orders: list[DeliveryRequestOrderCreate] = []

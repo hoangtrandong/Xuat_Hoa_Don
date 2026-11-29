@@ -4000,7 +4000,7 @@ return Array.from(map.values());
           </div>
         }
       >
-        <div className="space-y-2.5 bg-slate-50/60 p-3">
+        <div className="space-y-3 bg-slate-50/60 p-3 sm:p-4">
           {detailError && <p role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-xs text-red-700">{detailError}</p>}
           {detailLoading && (
             <div className="flex items-center gap-2 py-6 text-xs text-slate-500">
@@ -4049,7 +4049,7 @@ return Array.from(map.values());
               <>
                 {/* Khối 1: Thông tin chung đơn hàng */}
                 <div className="overflow-hidden border border-slate-300 bg-white">
-                  <div className="flex items-center justify-between border-b border-sky-100 bg-sky-50/60 px-3 py-1.5">
+                  <div className="flex items-center justify-between border-b border-sky-100 bg-sky-50/60 px-3 py-2">
                     <span className="text-[11px] font-bold uppercase text-sky-800">Thông tin chung đơn hàng</span>
                     {orderStatus && (
                       <span className="rounded bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-800">
@@ -4057,66 +4057,66 @@ return Array.from(map.values());
                       </span>
                     )}
                   </div>
-                  <div className="grid gap-x-4 gap-y-1.5 border-b border-slate-200 px-3 py-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="grid gap-x-4 gap-y-2 border-b border-slate-200 px-3 py-2.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
                     <div>
-                      <span className="block text-[10px] font-semibold text-slate-500">Khách hàng</span>
+                      <span className="block text-[11px] font-semibold text-slate-500">Khách hàng</span>
                       <span className="font-semibold text-slate-800">
                         {customerCode ? `${formatCustomerCode(customerCode)} · ` : ""}
                         {customerName || "—"}
                       </span>
                     </div>
                     <div>
-                      <span className="block text-[10px] font-semibold text-slate-500">Nhà phân phối</span>
+                      <span className="block text-[11px] font-semibold text-slate-500">Nhà phân phối</span>
                       <span className="font-medium text-slate-800">{distributorName || "—"}</span>
                     </div>
                     <div>
-                      <span className="block text-[10px] font-semibold text-slate-500">Ngày tạo / Ngày giao</span>
+                      <span className="block text-[11px] font-semibold text-slate-500">Ngày tạo / Ngày giao</span>
                       <span className="font-medium tabular-nums text-slate-800">
                         {createdDate || "—"}
                         {deliveryDate && deliveryDate !== createdDate ? ` · Giao: ${deliveryDate}` : ""}
                       </span>
                     </div>
                     <div>
-                      <span className="block text-[10px] font-semibold text-slate-500">Nhân viên bán hàng</span>
+                      <span className="block text-[11px] font-semibold text-slate-500">Nhân viên bán hàng</span>
                       <span className="font-medium text-slate-800">
                         {staffName || staffCode ? `${staffName || staffCode}${staffName && staffCode ? ` (${staffCode})` : ""}` : "—"}
                       </span>
                     </div>
                     {customerAddress && (
                       <div className="sm:col-span-2 lg:col-span-4">
-                        <span className="text-[10px] font-semibold text-slate-500">Địa chỉ: </span>
+                        <span className="text-[11px] font-semibold text-slate-500">Địa chỉ: </span>
                         <span className="text-xs text-slate-700">{customerAddress}</span>
                       </div>
                     )}
                   </div>
-                  <div className="grid grid-cols-3 divide-x divide-slate-200 bg-slate-50/70 px-3 py-2 text-xs">
+                  <div className="grid grid-cols-3 divide-x divide-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs">
                     <div className="pr-3">
-                      <span className="block text-[10px] font-semibold text-slate-500">Tổng tiền hàng</span>
-                      <span className="text-sm font-bold tabular-nums text-slate-800">{formatVNDFull(totalGoodsValue)}</span>
+                      <span className="block text-[11px] font-semibold text-slate-500">Tổng tiền hàng</span>
+                      <span className="text-base font-bold tabular-nums text-slate-800">{formatVNDFull(totalGoodsValue)}</span>
                     </div>
                     <div className="px-3">
-                      <span className="block text-[10px] font-semibold text-slate-500">Chiết khấu</span>
-                      <span className="text-sm font-bold tabular-nums text-red-600">
+                      <span className="block text-[11px] font-semibold text-slate-500">Chiết khấu</span>
+                      <span className="text-base font-bold tabular-nums text-red-600">
                         {totalDiscountVal > 0 ? `-${formatVNDFull(totalDiscountVal)}` : "0 đ"}
                       </span>
                     </div>
                     <div className="pl-3">
-                      <span className="block text-[10px] font-semibold text-slate-500">Phải thanh toán</span>
-                      <span className="text-sm font-bold tabular-nums text-sky-700">{formatVNDFull(netPayable)}</span>
+                      <span className="block text-[11px] font-semibold text-slate-500">Phải thanh toán</span>
+                      <span className="text-base font-bold tabular-nums text-sky-700">{formatVNDFull(netPayable)}</span>
                     </div>
                   </div>
                 </div>
 
                 {/* Khối 2: Danh sách sản phẩm đặt hàng */}
                 <div className="overflow-hidden border border-slate-300 bg-white">
-                  <div className="flex items-center justify-between border-b border-sky-100 bg-sky-50/60 px-3 py-1.5">
+                  <div className="flex items-center justify-between border-b border-sky-100 bg-sky-50/60 px-3 py-2">
                     <span className="text-[11px] font-bold uppercase text-sky-800">
                       Danh sách sản phẩm đặt hàng ({saleLines.length})
                     </span>
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full border-collapse text-left">
-                      <thead className="bg-slate-100 text-[10px] font-semibold uppercase text-slate-600">
+                      <thead className="bg-slate-100 text-[11px] font-semibold uppercase text-slate-600">
                         <tr>
                           <th className="w-9 px-2 py-1.5 text-center">TT</th>
                           <th className="px-2 py-1.5">Mã SP</th>
@@ -4128,7 +4128,7 @@ return Array.from(map.values());
                           <th className="px-2 py-1.5 text-right">Thành tiền</th>
                         </tr>
                       </thead>
-                      <tbody className="text-[11px]">
+                      <tbody className="text-xs">
                         {saleLines.length === 0 ? (
                           <tr>
                             <td colSpan={8} className="px-3 py-5 text-center text-xs text-slate-400">
@@ -4145,7 +4145,7 @@ return Array.from(map.values());
                             const price = numericValue(line["Đơn giá"] || line["Giá bán"]);
                             const value = numericValue(line["Giá trị"]);
                             return (
-                              <tr key={orderRowKey(line, idx)} className="border-b border-slate-100 even:bg-amber-50/40 hover:bg-sky-50/50">
+                              <tr key={orderRowKey(line, idx)} className="border-b border-slate-100 even:bg-amber-50/40 hover:bg-sky-50/50 text-[12px]">
                                 <td className="px-2 py-1.5 text-center text-slate-500">{idx + 1}</td>
                                 <td className="whitespace-nowrap px-2 py-1.5 font-mono font-semibold text-sky-800">{code || "—"}</td>
                                 <td className="px-2 py-1.5 font-medium text-slate-800">{name || "—"}</td>
@@ -4168,7 +4168,7 @@ return Array.from(map.values());
                         )}
                       </tbody>
                       {saleLines.length > 0 && (
-                        <tfoot className="border-t border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-600">
+                        <tfoot className="border-t border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
                           <tr>
                             <td colSpan={7} className="px-2 py-1.5 text-right">Tổng tiền hàng</td>
                             <td className="whitespace-nowrap px-2 py-1.5 text-right font-bold tabular-nums text-slate-900">
@@ -4184,12 +4184,12 @@ return Array.from(map.values());
                 {/* Khối 3: Khuyến mại & Chiết khấu nhận được */}
                 {allPromoLines.length > 0 && (
                   <div className="overflow-hidden border border-slate-300 bg-white">
-                    <div className="border-b border-emerald-100 bg-emerald-50/70 px-3 py-1.5 text-[11px] font-bold uppercase text-emerald-800">
+                    <div className="border-b border-sky-100 bg-sky-50/60 px-3 py-2 text-[11px] font-bold uppercase text-sky-800">
                       Khuyến mại &amp; Chiết khấu nhận được ({allPromoLines.length})
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full border-collapse text-left">
-                        <thead className="bg-slate-100 text-[10px] font-semibold uppercase text-slate-600">
+                        <thead className="bg-slate-100 text-[11px] font-semibold uppercase text-slate-600">
                           <tr>
                             <th className="w-9 px-2 py-1.5 text-center">TT</th>
                             <th className="px-2 py-1.5">Tên chương trình KM</th>
@@ -4198,7 +4198,7 @@ return Array.from(map.values());
                             <th className="px-2 py-1.5 text-right">SL KM / Tiền CK</th>
                           </tr>
                         </thead>
-                        <tbody className="text-[11px]">
+                        <tbody className="text-xs">
                           {allPromoLines.map((line, idx) => {
                             const programName = displayRemoteValue(line["Tên CTKM"] || line["Mã CTKM"]).trim();
                             const code = displayRemoteValue(line["Mã sản phẩm"]).trim();
@@ -4220,12 +4220,12 @@ return Array.from(map.values());
                                 <td className="whitespace-nowrap px-2 py-1.5 text-right">
                                   <div className="inline-flex items-center justify-end gap-1.5">
                                     {promoQty > 0 && (
-                                      <span className="rounded bg-emerald-100 px-2 py-0.5 font-semibold tabular-nums text-emerald-800">
+                                      <span className="rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-800">
                                         {formatNumber(promoQty)} {unit || "Hộp"}
                                       </span>
                                     )}
                                     {ck > 0 && (
-                                      <span className="rounded bg-red-100 px-2 py-0.5 font-semibold tabular-nums text-red-700">
+                                      <span className="rounded bg-red-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-red-700">
                                         -{formatVNDFull(ck)}
                                       </span>
                                     )}
@@ -6038,7 +6038,7 @@ return Array.from(map.values());
 
       {/* Modal Đổi mã khách hàng đặt đơn (chuẩn CreateOrderForm) */}
       {changeCustomerOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3">
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-3">
           <div className="w-full max-w-lg overflow-hidden border border-slate-400 bg-white shadow-2xl">
             <header className="flex items-center justify-between bg-[#14263d] px-3 py-2 text-white">
               <div className="flex items-center gap-2">

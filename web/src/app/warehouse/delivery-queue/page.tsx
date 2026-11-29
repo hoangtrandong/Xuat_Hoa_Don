@@ -592,6 +592,8 @@ return (
           open={printModalOpen}
           onClose={() => setPrintModalOpen(false)}
           request={selectedDetail ?? selected}
+          warehouseName={warehouseNames[selected.warehouse_id]}
+          locationCodes={locationCodes}
         />
       )}
     </div>

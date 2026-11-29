@@ -16,12 +16,14 @@ interface DeliveryItem {
   requested_quantity_raw?: string | null;
   employee_allocations?: Record<string, unknown> | null;
   allocations?: {
+    location_id?: number | null;
     location_code?: string | null;
     lot_number?: string | null;
     expiry_date?: string | null;
     allocated_quantity: number;
   }[];
   planned_allocations?: {
+    location_id?: number | null;
     location_code?: string | null;
     lot_number?: string | null;
     expiry_date?: string | null;
@@ -73,6 +75,7 @@ interface Props {
   onClose: () => void;
   request: DeliveryRequestData | null;
   warehouseName?: string;
+  locationCodes?: Record<number, string>;
 }
 
 function paymentMethodLabel(order: DeliveryOrder): string {
@@ -83,7 +86,7 @@ function paymentMethodLabel(order: DeliveryOrder): string {
   return "Chưa thanh toán";
 }
 
-export default function DeliveryDispatchPrintModal({ open, onClose, request, warehouseName }: Props) {
+export default function DeliveryDispatchPrintModal({ open, onClose, request, warehouseName, locationCodes }: Props) {
   const printRef = useRef<HTMLDivElement>(null);
 
   if (!open || !request) return null;
@@ -272,20 +275,29 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
                       Lẻ (H)
                     </th>
                     <th className="py-2 px-2 border-r border-gray-300 w-20 text-right">Tổng hộp</th>
-                    <th className="py-2 px-2 border-r border-gray-300 w-32">Vị trí kho / Lô</th>
+                    <th className="py-2 px-2 border-r border-gray-300 w-44">Vị trí / Lô / HSD</th>
                     <th className="py-2 px-2 w-16 text-center">Ký nhận</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-200">
                   {request.items.map((item, idx) => {
                     const { cartons, looseBoxes, bpc } = splitCartons(item.quantity, item.boxes_per_carton);
-                    const picks = item.planned_allocations || item.allocations || [];
-                    const locationsSummary = picks.length > 0
-                      ? picks
-                          .map((p) => `${p.location_code || "Khu kệ"}${p.lot_number ? ` (Lô ${p.lot_number})` : ""}`)
-                          .slice(0, 2)
-                          .join(", ")
-                      : "Kho chính";
+                    const rawPicks =
+                      item.allocations && item.allocations.length > 0
+                        ? item.allocations.map((a) => ({
+                            location_id: a.location_id,
+                            location_code: a.location_code,
+                            lot_number: a.lot_number,
+                            expiry_date: a.expiry_date,
+                            qty: a.allocated_quantity,
+                          }))
+                        : (item.planned_allocations || []).map((p) => ({
+                            location_id: p.location_id,
+                            location_code: p.location_code,
+                            lot_number: p.lot_number,
+                            expiry_date: p.expiry_date,
+                            qty: p.quantity,
+                          }));
 
                     return (
                       <tr key={item.id ?? idx} className="hover:bg-gray-50/50">
@@ -302,8 +314,28 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
                         <td className="py-2 px-2 border-r border-gray-300 text-right text-gray-700">
                           {formatNumber(item.quantity)}
                         </td>
-                        <td className="py-2 px-2 border-r border-gray-300 text-gray-500 text-[11px] truncate max-w-[140px]" title={locationsSummary}>
-                          {locationsSummary}
+                        <td className="py-2 px-2 border-r border-gray-300 text-gray-700 text-[11px] leading-snug">
+                          {rawPicks.length > 0 ? (
+                            <div className="space-y-1">
+                              {rawPicks.map((p, pIdx) => {
+                                const loc =
+                                  p.location_code ||
+                                  (p.location_id && locationCodes?.[p.location_id]) ||
+                                  (p.location_id ? `Vị trí #${p.location_id}` : "Kho chính");
+                                const hsd = p.expiry_date ? formatDate(p.expiry_date) : null;
+                                return (
+                                  <div key={pIdx} className="flex flex-wrap items-center gap-x-1.5">
+                                    <span className="font-mono font-bold text-gray-900">{loc}</span>
+                                    {p.lot_number && <span>· Lô: <strong>{p.lot_number}</strong></span>}
+                                    {hsd && <span>· HSD: <strong>{hsd}</strong></span>}
+                                    {rawPicks.length > 1 && <span className="text-gray-500">({formatNumber(p.qty)} H)</span>}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <span className="text-gray-400">Chưa phân bổ</span>
+                          )}
                         </td>
                         <td className="py-2 px-2 text-center text-gray-300">
                           [ &nbsp; ]

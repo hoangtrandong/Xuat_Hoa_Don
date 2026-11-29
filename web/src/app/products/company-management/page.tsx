@@ -149,6 +149,7 @@ export default function DmsProductCatalogPage() {
   const [mapSelectedIpId, setMapSelectedIpId] = useState<number | null>(null);
   const [mapConvNum, setMapConvNum] = useState<number>(1);
   const [mapConvDen, setMapConvDen] = useState<number>(1);
+  const [showMapConversion, setShowMapConversion] = useState<boolean>(false);
   const [savingMap, setSavingMap] = useState<boolean>(false);
 
   // Modal Chi tiết & Gán Nhân viên quản lý bán hàng
@@ -335,11 +336,14 @@ export default function DmsProductCatalogPage() {
   }, [invoiceProducts, mapSearch]);
 
   function openQuickMapModal(row: DistributorProductRow) {
+    const num = Math.max(1, row.conversion_num || 1);
+    const den = Math.max(1, row.conversion_den || 1);
     setMappingRow(row);
     setMapSearch("");
     setMapSelectedIpId(row.invoice_product_id);
-    setMapConvNum(Math.max(1, row.conversion_num || 1));
-    setMapConvDen(Math.max(1, row.conversion_den || 1));
+    setMapConvNum(num);
+    setMapConvDen(den);
+    setShowMapConversion(num !== 1 || den !== 1);
   }
 
   async function handleSaveQuickMap() {
@@ -1763,7 +1767,7 @@ export default function DmsProductCatalogPage() {
             </header>
 
             <div className="flex-1 space-y-3 overflow-y-auto p-3">
-              <div className="rounded border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs text-sky-900">
+              <div className="rounded border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
                 <div>
                   <strong>Mã SP DMS:</strong> <span className="font-mono">{mappingRow.distributor_sku}</span> ({mappingRow.unit || "HOP"})
                 </div>
@@ -1772,38 +1776,7 @@ export default function DmsProductCatalogPage() {
                 </div>
               </div>
 
-              {/* Tỷ lệ quy đổi */}
-              <div className="grid gap-3 rounded border border-slate-200 bg-slate-50 p-2.5 sm:grid-cols-2">
-                <div>
-                  <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                    Tử số quy đổi (1 ĐVT DMS bằng bao nhiêu ĐVT xuất HĐ?)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={mapConvNum}
-                    onChange={(e) => setMapConvNum(Math.max(1, Number(e.target.value) || 1))}
-                    className={inputCls}
-                  />
-                </div>
-                <div>
-                  <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                    Mẫu số quy đổi (mặc định = 1)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={mapConvDen}
-                    onChange={(e) => setMapConvDen(Math.max(1, Number(e.target.value) || 1))}
-                    className={inputCls}
-                  />
-                </div>
-                <div className="text-[10px] text-slate-600 sm:col-span-2">
-                  Công thức: <strong>SL xuất HĐ = SL trên đơn DMS × ({mapConvNum} / {mapConvDen})</strong>. Ví dụ: bán 1 Thùng = 48 Hộp thì nhập Tử = 48, Mẫu = 1.
-                </div>
-              </div>
-
-              {/* Tìm & chọn SP xuất hóa đơn */}
+              {/* Tìm & chọn SP xuất hóa đơn (ưu tiên thao tác chính lên trên) */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label className="text-[10px] font-semibold uppercase text-slate-600">
@@ -1829,7 +1802,7 @@ export default function DmsProductCatalogPage() {
                     className={`${inputCls} pl-7`}
                   />
                 </div>
-                <div className="max-h-56 overflow-y-auto rounded border border-slate-200">
+                <div className="max-h-64 overflow-y-auto rounded border border-slate-200">
                   {filteredInvoiceProducts.length === 0 ? (
                     <div className="p-4 text-center text-xs text-slate-500">
                       Không tìm thấy SP xuất hóa đơn nào. Hãy thêm tại mục <strong>Danh sách SP xuất hóa đơn</strong>.
@@ -1862,13 +1835,85 @@ export default function DmsProductCatalogPage() {
                   )}
                 </div>
               </div>
+
+              {/* Quy đổi ĐVT (thu gọn mặc định 1:1, chỉ mở khi khác đơn vị) */}
+              {(() => {
+                const selectedIp = invoiceProducts.find((ip) => ip.id === mapSelectedIpId) ?? null;
+                const dmsUnit = mappingRow.unit || "HOP";
+                const invUnit = selectedIp?.unit_name || "ĐVT XHĐ";
+                const isDefaultRatio = mapConvNum === 1 && mapConvDen === 1;
+                return (
+                  <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-slate-600">
+                        Quy đổi ĐVT:{" "}
+                        <strong className={isDefaultRatio ? "text-slate-800" : "text-amber-700"}>
+                          {isDefaultRatio ? "1:1 (Giữ nguyên số lượng)" : `1 ${dmsUnit} = ${mapConvNum}/${mapConvDen} ${invUnit}`}
+                        </strong>
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {!isDefaultRatio && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMapConvNum(1);
+                              setMapConvDen(1);
+                            }}
+                            className="text-[10px] font-semibold text-slate-500 hover:underline"
+                          >
+                            Đặt lại 1:1
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowMapConversion((v) => !v)}
+                          className="text-[10px] font-semibold text-sky-700 hover:underline"
+                        >
+                          {showMapConversion ? "Thu gọn ▴" : "Tùy chỉnh quy đổi ▾"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {showMapConversion && (
+                      <div className="mt-2 space-y-1.5 border-t border-slate-200 pt-2">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700">
+                          <span className="font-semibold">1 {dmsUnit} (DMS) =</span>
+                          <input
+                            type="number"
+                            min={1}
+                            aria-label="Tử số quy đổi"
+                            value={mapConvNum}
+                            onChange={(e) => setMapConvNum(Math.max(1, Number(e.target.value) || 1))}
+                            className="w-16 rounded border border-slate-300 bg-white px-2 py-1 text-center text-xs font-bold text-slate-800"
+                          />
+                          <span className="font-bold text-slate-500">/</span>
+                          <input
+                            type="number"
+                            min={1}
+                            aria-label="Mẫu số quy đổi"
+                            value={mapConvDen}
+                            onChange={(e) => setMapConvDen(Math.max(1, Number(e.target.value) || 1))}
+                            className="w-16 rounded border border-slate-300 bg-white px-2 py-1 text-center text-xs font-bold text-slate-800"
+                          />
+                          <span className="font-semibold">{invUnit} (XHĐ)</span>
+                        </div>
+                        <p className="text-[10px] text-slate-500">
+                          VD: 1 Thùng DMS = 48 Hộp XHĐ → nhập <strong>48 / 1</strong>. Ngược lại 1 Hộp DMS = 1/48 Thùng XHĐ → nhập <strong>1 / 48</strong>.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             <footer className="flex items-center justify-between gap-3 border-t border-slate-300 bg-slate-100 px-3 py-2">
-              <span className="text-[10px] text-slate-500">
-                {mapSelectedIpId
-                  ? `Đang chọn ID #${mapSelectedIpId} (tỷ lệ ${mapConvNum}/${mapConvDen})`
-                  : "Chưa chọn SP xuất hóa đơn"}
+              <span className="truncate text-[10px] text-slate-600">
+                {(() => {
+                  const selectedIp = invoiceProducts.find((ip) => ip.id === mapSelectedIpId) ?? null;
+                  if (!selectedIp) return "Chưa chọn SP xuất hóa đơn";
+                  return `Đang chọn: ${selectedIp.code} (${selectedIp.unit_name})${mapConvNum !== 1 || mapConvDen !== 1 ? ` · tỷ lệ ${mapConvNum}/${mapConvDen}` : ""}`;
+                })()}
               </span>
               <div className="flex items-center gap-2">
                 <button

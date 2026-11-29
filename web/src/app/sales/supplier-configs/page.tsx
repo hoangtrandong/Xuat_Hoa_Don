@@ -120,6 +120,97 @@ const CANONICAL_FIELDS: Array<{ key: string; label: string; group: string }> = [
   { key: "staff_name", label: "Tên NVBH", group: "Nhân viên" },
 ];
 
+const API_FIELD_VI_LABELS: Record<string, string> = {
+  ordernumber: "Số đơn hàng",
+  so_don_hang: "Số đơn hàng",
+  orderno: "Số đơn hàng",
+  docnumber: "Số đơn hàng",
+  code: "Mã / Số đơn",
+  refordernumber: "Số đơn tham chiếu",
+  orderdate: "Ngày đơn hàng",
+  ngay_dat: "Ngày đơn hàng",
+  billsdate: "Ngày đơn hàng",
+  createdate: "Ngày tạo đơn",
+  createdat: "Ngày tạo đơn",
+  deliverydate: "Ngày giao hàng",
+  ngay_giao: "Ngày giao hàng",
+  shipdate: "Ngày giao hàng",
+  customercode: "Mã khách hàng",
+  ma_khach_hang: "Mã khách hàng",
+  outletcode: "Mã khách hàng",
+  customername: "Tên khách hàng",
+  ten_khach_hang: "Tên khách hàng",
+  outletname: "Tên khách hàng",
+  customertaxcode: "Mã số thuế KH",
+  taxcode: "Mã số thuế KH",
+  mst_khach: "Mã số thuế KH",
+  address: "Địa chỉ giao hàng",
+  customeraddress: "Địa chỉ giao hàng",
+  dia_chi_giao: "Địa chỉ giao hàng",
+  staffcode: "Mã NVBH",
+  salesstaffcode: "Mã NVBH",
+  ma_nvbh: "Mã NVBH",
+  staffname: "Tên NVBH",
+  salesstaffname: "Tên NVBH",
+  ten_nvbh: "Tên NVBH",
+  deliverycode: "Mã NVGH",
+  deliveryname: "Tên NVGH",
+  productcode: "Mã sản phẩm (SKU)",
+  ma_sku: "Mã sản phẩm (SKU)",
+  productid: "ID sản phẩm",
+  productname: "Tên sản phẩm",
+  ten_hang_hoa: "Tên sản phẩm",
+  unit: "Đơn vị tính",
+  uom: "Đơn vị tính",
+  uom1: "Đơn vị tính",
+  don_vi_tinh: "Đơn vị tính",
+  quantity: "Số lượng bán",
+  so_luong_ban: "Số lượng bán",
+  promo_quantity: "Số lượng KM",
+  promoquantity: "Số lượng KM",
+  so_luong_tang: "Số lượng KM",
+  isfreeitem: "Hàng tặng KM",
+  unitprice: "Đơn giá",
+  price: "Đơn giá",
+  priceview: "Đơn giá hiển thị",
+  pricenow: "Đơn giá bán",
+  don_gia_chua_vat: "Đơn giá chưa VAT",
+  discountamount: "Tiền chiết khấu dòng",
+  chiet_khau_dong: "Tiền chiết khấu dòng",
+  totaldiscount: "Tổng chiết khấu đơn",
+  orderdiscount: "Chiết khấu đơn hàng",
+  discountpromotion: "Chiết khấu KM",
+  amount: "Giá trị dòng",
+  totalvalue: "Tổng giá trị đơn",
+  linetotal: "Thành tiền dòng",
+  tong_tien_dong: "Thành tiền dòng",
+  vatrate: "Thuế suất GTGT (%)",
+  vat: "Thuế suất GTGT (%)",
+  thue_gtgt: "Thuế suất GTGT (%)",
+  promotioncode: "Mã CTKM",
+  programcode: "Mã CTKM",
+  promotionname: "Tên CTKM",
+  programname: "Tên CTKM",
+  suppliername: "Nhà cung cấp",
+  shopcode: "Mã cửa hàng / NPP",
+  shopname: "Tên cửa hàng / NPP",
+  status: "Trạng thái",
+  orderstatus: "Trạng thái đơn",
+  convfact: "Hệ số quy đổi (Thùng/Hộp)",
+  id: "ID bản ghi",
+  note: "Ghi chú",
+  description: "Mô tả",
+};
+
+function getVietnameseApiFieldLabel(rawKey: string): string {
+  const clean = (rawKey || "").trim();
+  if (!clean) return "";
+  const direct = API_FIELD_VI_LABELS[clean.toLowerCase()];
+  if (direct) return direct;
+  const compact = clean.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return API_FIELD_VI_LABELS[compact] || clean;
+}
+
 function FieldMappingCombobox({
   fieldKey,
   fieldLabel,
@@ -321,7 +412,9 @@ export default function MultiTenantSupplierConfigsPage() {
     effectiveDistributorId,
     setSelectedDistributorId: setGlobalDistributorId,
     refreshDistributors,
+    isSuperAdmin,
   } = useDistributorContext();
+  const [showAdvancedTech, setShowAdvancedTech] = useState(false);
   const isNppScoped = Boolean(authSession.distributorId);
   const [activeTab, setActiveTab] = useState<"suppliers" | "invoices" | "distributors">("suppliers");
   const [distributors, setDistributors] = useState<DistributorItem[]>([]);
@@ -392,6 +485,7 @@ export default function MultiTenantSupplierConfigsPage() {
   const [colFilterMode, setColFilterMode] = useState<"ALL" | "MAPPED" | "UNMAPPED">("ALL");
   const [colSearch, setColSearch] = useState("");
   const [mappedColumnsFirst, setMappedColumnsFirst] = useState(true);
+  const [hideEmptyColumns, setHideEmptyColumns] = useState(true);
   const [testResult, setTestResult] = useState<{
     success: boolean;
     is_live: boolean;
@@ -427,13 +521,60 @@ export default function MultiTenantSupplierConfigsPage() {
     return s;
   }, [supForm.field_mapping]);
 
+  const displaySampleRows = useMemo(() => {
+    if (testResult?.sample_rows && testResult.sample_rows.length > 0) {
+      return testResult.sample_rows.slice(0, 10);
+    }
+    if (testResult?.sample_row && Object.keys(testResult.sample_row).length > 0) {
+      return [testResult.sample_row];
+    }
+    return [];
+  }, [testResult]);
+
+  const nonEmptyColumnSet = useMemo(() => {
+    const s = new Set<string>();
+    const hasVal = (v: unknown): boolean => {
+      if (v === null || v === undefined) return false;
+      if (typeof v === "string") return v.trim() !== "";
+      if (Array.isArray(v)) return v.length > 0;
+      if (typeof v === "object") return Object.keys(v as Record<string, unknown>).length > 0;
+      return true;
+    };
+    if (displaySampleRows.length > 0) {
+      for (const f of availableDetectedFields) {
+        if (displaySampleRows.some((row) => hasVal(row[f.key]))) {
+          s.add(f.key);
+        }
+      }
+    } else {
+      for (const f of availableDetectedFields) {
+        if (hasVal(f.sample)) s.add(f.key);
+      }
+    }
+    return s;
+  }, [availableDetectedFields, displaySampleRows]);
+
+  const emptyColumnCount = useMemo(
+    () =>
+      availableDetectedFields.filter(
+        (f) => !nonEmptyColumnSet.has(f.key) && !mappedColumnSet.has(f.key),
+      ).length,
+    [availableDetectedFields, nonEmptyColumnSet, mappedColumnSet],
+  );
+
   const displayedDetectedFields = useMemo(() => {
     const q = colSearch.trim().toLowerCase();
     const list = availableDetectedFields.filter((f) => {
       const isMapped = mappedColumnSet.has(f.key);
+      if (hideEmptyColumns && !isMapped && !nonEmptyColumnSet.has(f.key)) return false;
       if (colFilterMode === "MAPPED" && !isMapped) return false;
       if (colFilterMode === "UNMAPPED" && isMapped) return false;
-      if (q && !f.key.toLowerCase().includes(q) && !String(f.sample || "").toLowerCase().includes(q)) {
+      if (
+        q &&
+        !f.key.toLowerCase().includes(q) &&
+        !getVietnameseApiFieldLabel(f.key).toLowerCase().includes(q) &&
+        !String(f.sample || "").toLowerCase().includes(q)
+      ) {
         return false;
       }
       return true;
@@ -444,17 +585,15 @@ export default function MultiTenantSupplierConfigsPage() {
       const bm = mappedColumnSet.has(b.key) ? 0 : 1;
       return am - bm;
     });
-  }, [availableDetectedFields, mappedColumnSet, colFilterMode, colSearch, mappedColumnsFirst]);
-
-  const displaySampleRows = useMemo(() => {
-    if (testResult?.sample_rows && testResult.sample_rows.length > 0) {
-      return testResult.sample_rows.slice(0, 10);
-    }
-    if (testResult?.sample_row && Object.keys(testResult.sample_row).length > 0) {
-      return [testResult.sample_row];
-    }
-    return [];
-  }, [testResult]);
+  }, [
+    availableDetectedFields,
+    mappedColumnSet,
+    nonEmptyColumnSet,
+    hideEmptyColumns,
+    colFilterMode,
+    colSearch,
+    mappedColumnsFirst,
+  ]);
 
   const handleColumnMappingChange = (colKey: string, newCanonicalKey: string) => {
     setSupForm((prev) => {
@@ -1557,23 +1696,32 @@ export default function MultiTenantSupplierConfigsPage() {
         size="wide"
       >
         <div className="p-3 sm:p-4 space-y-3 sm:space-y-4 text-slate-800 dark:text-slate-100">
-          <div className="bg-sky-50 border border-sky-200 rounded-xl p-3.5 text-xs text-sky-900">
-            <strong>Chọn nhanh mẫu Nhà cung cấp (Preset):</strong> Hệ thống sẽ tự điền URL mẫu và bộ tên trường dữ liệu chuẩn của hãng đó.
+          <div className="bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded-xl p-3.5 text-xs text-sky-900 dark:text-sky-100">
+            <strong>
+              {isSuperAdmin
+                ? "Chọn Nhà cung cấp (Preset):"
+                : "Chọn Nhà cung cấp muốn kết nối đồng bộ đơn hàng:"}
+            </strong>{" "}
+            {isSuperAdmin
+              ? "Hệ thống tự điền sẵn cấu hình chuẩn của từng hãng."
+              : "Hệ thống đã cấu hình sẵn chuẩn kết nối — bạn chỉ cần chọn hãng và nhập tài khoản đăng nhập."}
             <div className="flex flex-wrap gap-2 mt-2">
-              {Object.keys(presets).map((code) => (
-                <button
-                  key={code}
-                  type="button"
-                  onClick={() => applySupplierPreset(code)}
-                  className={`px-3 py-1 rounded-lg font-semibold border transition-colors ${
-                    supForm.supplier_code === code
-                      ? "bg-sky-600 text-white border-sky-600"
-                      : "bg-white text-sky-700 border-sky-300 hover:bg-sky-100"
-                  }`}
-                >
-                  {code}
-                </button>
-              ))}
+              {Object.keys(presets)
+                .filter((code) => isSuperAdmin || ["VINAMILK", "GAUDO", "KIOTVIET", "NAZZY"].includes(code.toUpperCase()))
+                .map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => applySupplierPreset(code)}
+                    className={`px-3 py-1.5 rounded-lg font-semibold border transition-colors ${
+                      supForm.supplier_code === code
+                        ? "bg-sky-600 text-white border-sky-600"
+                        : "bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 border-sky-300 dark:border-sky-700 hover:bg-sky-100 dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    {code}
+                  </button>
+                ))}
             </div>
           </div>
 
@@ -1591,88 +1739,107 @@ export default function MultiTenantSupplierConfigsPage() {
                     API tùy chỉnh ({supForm.supplier_code}) — vui lòng nhập URL endpoint thực tế và bấm Test Kết Nối để ánh xạ cột.
                   </span>
                 )}
+                {isSuperAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvancedTech((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Settings size={11} />
+                    {showAdvancedTech ? "Ẩn cấu hình kỹ thuật" : "Cấu hình kỹ thuật (Super Admin)"}
+                  </button>
+                )}
               </div>
             )}
-            <div>
-              <label className="text-xs font-medium text-gray-600 dark:text-slate-300">Mã Nhà Cung Cấp *</label>
-              <input
-                value={supForm.supplier_code}
-                onChange={(e) =>
-                  setSupForm({ ...supForm, supplier_code: e.target.value.toUpperCase() })
-                }
-                placeholder="VD: VINAMILK, GAUDO, KIOTVIET..."
-                className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-800 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-medium text-gray-600 dark:text-slate-300">Tên Nhà Cung Cấp *</label>
-              <input
-                value={supForm.supplier_name}
-                onChange={(e) => setSupForm({ ...supForm, supplier_name: e.target.value })}
-                className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-800 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-medium text-gray-600 dark:text-slate-300">Phương thức kết nối</label>
-              <select
-                value={supForm.connector_type}
-                onChange={(e) => {
-                  const nextConn = e.target.value;
-                  setSupForm((prev) => ({
-                    ...prev,
-                    connector_type: nextConn,
-                    // Tự đồng bộ auth_type phù hợp tránh đá nhau (VD: Cookie đi với COOKIE/BASIC_AUTH, REST API đi với BEARER_TOKEN)
-                    auth_type:
-                      nextConn === "PORTAL_PLAYWRIGHT" && prev.auth_type === "BEARER_TOKEN"
-                        ? "COOKIE"
-                        : nextConn === "REST_API" && prev.auth_type === "COOKIE"
-                        ? "BEARER_TOKEN"
-                        : prev.auth_type,
-                  }));
-                }}
-                className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
-              >
-                <option value="REST_API">REST API (JSON Endpoint)</option>
-                <option value="PORTAL_PLAYWRIGHT">HTTP Client (Cookie / Đăng nhập Web)</option>
-                <option value="EXCEL_DYNAMIC">File Excel Động (Dynamic Column Mapping)</option>
-              </select>
-            </div>
-            <div>
-              <label className="text-xs font-medium text-gray-600 dark:text-slate-300">Kiểu xác thực (Auth Type)</label>
-              <select
-                value={supForm.auth_type}
-                onChange={(e) => {
-                  const nextAuth = e.target.value;
-                  setSupForm((prev) => ({
-                    ...prev,
-                    auth_type: nextAuth,
-                    connector_type:
-                      nextAuth === "COOKIE" && prev.connector_type === "REST_API"
-                        ? "PORTAL_PLAYWRIGHT"
-                        : nextAuth === "BEARER_TOKEN" && prev.connector_type === "PORTAL_PLAYWRIGHT"
-                        ? "REST_API"
-                        : prev.connector_type,
-                  }));
-                }}
-                className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
-              >
-                <option value="BASIC_AUTH">Tài khoản & Mật khẩu</option>
-                <option value="COOKIE">Session Cookie (hoặc User/Pass tự đăng nhập)</option>
-                <option value="BEARER_TOKEN">Bearer Token (JWT)</option>
-                <option value="API_KEY">Header X-API-Key</option>
-              </select>
-            </div>
-            <div className="sm:col-span-2">
-              <label className="text-xs font-medium text-gray-600 dark:text-slate-300">
-                URL lấy dữ liệu đơn hàng của NCC
-              </label>
-              <input
-                value={supForm.api_endpoint_url}
-                onChange={(e) => setSupForm({ ...supForm, api_endpoint_url: e.target.value })}
-                placeholder="https://api.supplier.com/v1/orders"
-                className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-mono text-slate-800 dark:text-slate-100"
-              />
-            </div>
+            {isSuperAdmin && (
+              <>
+                <div>
+                  <label className="text-xs font-medium text-gray-600 dark:text-slate-300">Mã Nhà Cung Cấp *</label>
+                  <input
+                    value={supForm.supplier_code}
+                    onChange={(e) =>
+                      setSupForm({ ...supForm, supplier_code: e.target.value.toUpperCase() })
+                    }
+                    placeholder="VD: VINAMILK, GAUDO, KIOTVIET..."
+                    className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-gray-600 dark:text-slate-300">Tên Nhà Cung Cấp *</label>
+                  <input
+                    value={supForm.supplier_name}
+                    onChange={(e) => setSupForm({ ...supForm, supplier_name: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              </>
+            )}
+            {isSuperAdmin &&
+              (showAdvancedTech ||
+                !["VINAMILK", "GAUDO", "KIOTVIET", "NAZZY"].includes((supForm.supplier_code || "").toUpperCase())) && (
+              <>
+                <div>
+                  <label className="text-xs font-medium text-gray-600 dark:text-slate-300">Phương thức kết nối</label>
+                  <select
+                    value={supForm.connector_type}
+                    onChange={(e) => {
+                      const nextConn = e.target.value;
+                      setSupForm((prev) => ({
+                        ...prev,
+                        connector_type: nextConn,
+                        auth_type:
+                          nextConn === "PORTAL_PLAYWRIGHT" && prev.auth_type === "BEARER_TOKEN"
+                            ? "COOKIE"
+                            : nextConn === "REST_API" && prev.auth_type === "COOKIE"
+                            ? "BEARER_TOKEN"
+                            : prev.auth_type,
+                      }));
+                    }}
+                    className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
+                  >
+                    <option value="REST_API">REST API (JSON Endpoint)</option>
+                    <option value="PORTAL_PLAYWRIGHT">HTTP Client (Cookie / Đăng nhập Web)</option>
+                    <option value="EXCEL_DYNAMIC">File Excel Động (Dynamic Column Mapping)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-gray-600 dark:text-slate-300">Kiểu xác thực (Auth Type)</label>
+                  <select
+                    value={supForm.auth_type}
+                    onChange={(e) => {
+                      const nextAuth = e.target.value;
+                      setSupForm((prev) => ({
+                        ...prev,
+                        auth_type: nextAuth,
+                        connector_type:
+                          nextAuth === "COOKIE" && prev.connector_type === "REST_API"
+                            ? "PORTAL_PLAYWRIGHT"
+                            : nextAuth === "BEARER_TOKEN" && prev.connector_type === "PORTAL_PLAYWRIGHT"
+                            ? "REST_API"
+                            : prev.connector_type,
+                      }));
+                    }}
+                    className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
+                  >
+                    <option value="BASIC_AUTH">Tài khoản & Mật khẩu</option>
+                    <option value="COOKIE">Session Cookie (hoặc User/Pass tự đăng nhập)</option>
+                    <option value="BEARER_TOKEN">Bearer Token (JWT)</option>
+                    <option value="API_KEY">Header X-API-Key</option>
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-medium text-gray-600 dark:text-slate-300">
+                    URL lấy dữ liệu đơn hàng của NCC
+                  </label>
+                  <input
+                    value={supForm.api_endpoint_url}
+                    onChange={(e) => setSupForm({ ...supForm, api_endpoint_url: e.target.value })}
+                    placeholder="https://api.supplier.com/v1/orders"
+                    className="mt-1 w-full rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-mono text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              </>
+            )}
             {supForm.supplier_code === "NAZZY" && (
               <div className="sm:col-span-2 rounded-lg border border-sky-300 bg-sky-50/70 p-3">
                 <div className="flex items-center justify-between">
@@ -1822,7 +1989,8 @@ export default function MultiTenantSupplierConfigsPage() {
             )}
           </div>
 
-          {/* BẢNG DỮ LIỆU THỰC TẾ & CHỌN ÁNH XẠ TRỰC TIẾP TRÊN CỘT */}
+          {/* BẢNG DỮ LIỆU THỰC TẾ & CHỌN ÁNH XẠ TRỰC TIẾP TRÊN CỘT (Chỉ hiện cho Super Admin) */}
+          {isSuperAdmin && (
           <div className="border border-slate-300 dark:border-slate-700 rounded overflow-hidden shadow-xs bg-white dark:bg-slate-900">
             <div className="bg-[#14263d] px-3.5 py-2.5 text-white flex flex-wrap items-center justify-between gap-3">
               <button
@@ -2002,12 +2170,16 @@ export default function MultiTenantSupplierConfigsPage() {
                           }`}
                         >
                           <option value="">-- Chưa gán --</option>
-                          {availableDetectedFields.map((df) => (
-                            <option key={df.key} value={df.key}>
-                              {df.key}
-                              {df.sample ? ` (${String(df.sample).slice(0, 22)})` : ""}
-                            </option>
-                          ))}
+                          {availableDetectedFields.map((df) => {
+                            const viLabel = getVietnameseApiFieldLabel(df.key);
+                            const labelText = viLabel !== df.key ? `${viLabel} (${df.key})` : df.key;
+                            return (
+                              <option key={df.key} value={df.key}>
+                                {labelText}
+                                {df.sample ? ` — ${String(df.sample).slice(0, 20)}` : ""}
+                              </option>
+                            );
+                          })}
                         </select>
                         {mappedCol && sampleVal !== undefined && sampleVal !== null && (
                           <div className="mt-1 truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
@@ -2101,9 +2273,9 @@ export default function MultiTenantSupplierConfigsPage() {
                 </div>
               )}
 
-            {/* Thanh lọc cột cho bảng dữ liệu mẫu 110 cột */}
+            {/* Thanh lọc cột cho bảng dữ liệu mẫu */}
             {displaySampleRows.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-1.5 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px]">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
@@ -2111,10 +2283,10 @@ export default function MultiTenantSupplierConfigsPage() {
                     className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
                       colFilterMode === "ALL"
                         ? "bg-[#14263d] text-white"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
                     }`}
                   >
-                    Tất cả cột ({availableDetectedFields.length})
+                    Cột hiển thị ({displayedDetectedFields.length})
                   </button>
                   <button
                     type="button"
@@ -2122,7 +2294,7 @@ export default function MultiTenantSupplierConfigsPage() {
                     className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
                       colFilterMode === "MAPPED"
                         ? "bg-emerald-600 text-white"
-                        : "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                        : "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100"
                     }`}
                   >
                     Chỉ cột đã gán ({availableDetectedFields.filter((f) => mappedColumnSet.has(f.key)).length})
@@ -2133,12 +2305,21 @@ export default function MultiTenantSupplierConfigsPage() {
                     className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
                       colFilterMode === "UNMAPPED"
                         ? "bg-amber-600 text-white"
-                        : "bg-amber-50 text-amber-800 hover:bg-amber-100"
+                        : "bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 hover:bg-amber-100"
                     }`}
                   >
-                    Cột chưa gán ({availableDetectedFields.filter((f) => !mappedColumnSet.has(f.key)).length})
+                    Cột chưa gán ({availableDetectedFields.filter((f) => !mappedColumnSet.has(f.key) && (!hideEmptyColumns || nonEmptyColumnSet.has(f.key))).length})
                   </button>
-                  <label className="ml-2 inline-flex cursor-pointer items-center gap-1 text-[11px] text-slate-600">
+                  <label className="ml-2 inline-flex cursor-pointer items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={hideEmptyColumns}
+                      onChange={(e) => setHideEmptyColumns(e.target.checked)}
+                      className="h-3 w-3 rounded border-slate-300 text-sky-600"
+                    />
+                    Ẩn cột không có dữ liệu ({emptyColumnCount})
+                  </label>
+                  <label className="ml-2 inline-flex cursor-pointer items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
                     <input
                       type="checkbox"
                       checked={mappedColumnsFirst}
@@ -2153,7 +2334,7 @@ export default function MultiTenantSupplierConfigsPage() {
                   value={colSearch}
                   onChange={(e) => setColSearch(e.target.value)}
                   placeholder="Tìm tên cột API (VD: price, qty, code...)"
-                  className="w-56 rounded border border-slate-300 px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none"
+                  className="w-56 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 py-1 text-xs text-slate-800 dark:text-slate-100 focus:border-sky-500 focus:outline-none"
                 />
               </div>
             )}
@@ -2188,11 +2369,21 @@ export default function MultiTenantSupplierConfigsPage() {
                             }`}
                           >
                             <div className="flex items-center justify-between gap-1">
-                              <span className="font-mono font-bold text-sky-900 truncate" title={f.key}>
-                                {f.key}
-                              </span>
+                              <div className="min-w-0">
+                                <div
+                                  className="font-semibold text-sky-900 dark:text-sky-200 truncate text-[11px]"
+                                  title={`${getVietnameseApiFieldLabel(f.key)} (${f.key})`}
+                                >
+                                  {getVietnameseApiFieldLabel(f.key)}
+                                </div>
+                                {getVietnameseApiFieldLabel(f.key) !== f.key && (
+                                  <div className="font-mono text-[9px] text-slate-400 truncate">
+                                    {f.key}
+                                  </div>
+                                )}
+                              </div>
                               {f.type && (
-                                <span className="text-[9px] text-slate-400 font-normal">
+                                <span className="text-[9px] text-slate-400 font-normal shrink-0">
                                   [{f.type}]
                                 </span>
                               )}
@@ -2299,15 +2490,16 @@ export default function MultiTenantSupplierConfigsPage() {
               </div>
             )}
 
-            <div className="px-3 py-2 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
+            <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-700 text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
               <span>* Cuộn ngang bảng để xem tất cả các cột dữ liệu nhận được từ máy chủ</span>
-              <span className="font-mono font-medium text-slate-700">
+              <span className="font-mono font-medium text-slate-700 dark:text-slate-200">
                 Hiển thị {displaySampleRows.length} dòng dữ liệu thực tế từ máy chủ
               </span>
             </div>
           </div>
+          )}
 
-          <div className="sticky bottom-0 z-30 flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2 -mx-3 -mb-3 sm:-mx-4 sm:-mb-4 rounded-b-xl shadow-[0_-4px_12px_rgba(15,23,42,0.08)]">
+          <div className="sticky bottom-0 z-30 flex items-center justify-end gap-2 border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 -mx-3 -mb-3 sm:-mx-4 sm:-mb-4 rounded-b-xl shadow-[0_-4px_12px_rgba(15,23,42,0.08)]">
             <button
               onClick={() => {
                 setSupDrawerOpen(false);

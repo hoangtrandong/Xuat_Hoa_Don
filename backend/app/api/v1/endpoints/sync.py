@@ -2824,9 +2824,16 @@ def list_grouped_vinamilk_orders(
     def includes(value: str, query_cf: str) -> bool:
         return not query_cf or query_cf in value.casefold()
 
-    order_search_cf, customer_cf, staff_cf, product_cf, supplier_cf = (
-        value.strip().casefold() for value in (order_search, customer, staff, product, supplier)
+    def _supplier_canon_key(value: str) -> str:
+        nfkd = unicodedata.normalize("NFKD", value.strip())
+        ascii_only = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+        ascii_only = ascii_only.replace("đ", "d").replace("Đ", "D")
+        return re.sub(r"[^a-z0-9]", "", ascii_only.casefold())
+
+    order_search_cf, customer_cf, staff_cf, product_cf = (
+        value.strip().casefold() for value in (order_search, customer, staff, product)
     )
+    supplier_canon = _supplier_canon_key(supplier) if supplier.strip() else ""
     summaries = []
     statuses = set()
     delivery_statuses = set()
@@ -2856,18 +2863,20 @@ def list_grouped_vinamilk_orders(
                 or field(line, ("_processing_status",)).upper().startswith("NCC:")
             )
         })
-        order_supplier_candidates: list[str] = []
+        order_supplier_candidates: set[str] = set()
         for candidate in (*line_suppliers, *line_sync_sources):
             c_clean = candidate.strip()
             if not c_clean:
                 continue
-            c_key = c_clean.casefold()
+            c_key = _supplier_canon_key(c_clean)
+            if not c_key:
+                continue
             if c_key not in all_suppliers_by_key:
                 all_suppliers_by_key[c_key] = c_clean
             elif all_suppliers_by_key[c_key].isupper() and not c_clean.isupper():
-                # Ưu tiên dạng chữ đẹp như "Vinamilk" thay vì "VINAMILK"
+                # Ưu tiên dạng chữ tiếng Việt đẹp như "Gấu Đỏ", "Vinamilk" thay vì "GAUDO", "VINAMILK"
                 all_suppliers_by_key[c_key] = c_clean
-            order_supplier_candidates.append(c_key)
+            order_supplier_candidates.add(c_key)
 
         statuses.add(status)
         delivery_statuses.add(delivery)
@@ -2897,7 +2906,7 @@ def list_grouped_vinamilk_orders(
             for line in lines
         ):
             continue
-        if supplier_cf and supplier_cf not in order_supplier_candidates:
+        if supplier_canon and supplier_canon not in order_supplier_candidates:
             continue
         if processing_status and status != processing_status:
             continue

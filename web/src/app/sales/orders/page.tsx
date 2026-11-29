@@ -477,6 +477,7 @@ function formatRemoteColumnValue(title: string, value: unknown, row?: RemoteOrde
     const source = displayRemoteValue(value).trim();
     const normalized = source.toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (normalized === "VINAMILK") return "Vinamilk";
+    if (normalized === "GAUDO") return "Gấu Đỏ";
     if (normalized === "NAZZY") return "Nazzy";
     if (normalized === "FRIESLANDCAMPINA" || normalized === "FC") return "FrieslandCampina";
     return source.replaceAll("_", " ");

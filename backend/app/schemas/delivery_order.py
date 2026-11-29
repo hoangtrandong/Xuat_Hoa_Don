@@ -24,7 +24,11 @@ class DeliveryOrderItemOut(BaseModel):
     product_id: int
     sku: str
     product_name: str
+    invoice_product_code: Optional[str] = None
+    invoice_product_name: Optional[str] = None
+    unit_name: Optional[str] = None
     boxes_per_carton: int = 1
+    effective_boxes_per_carton: int = 1
     sale_qty: int = 0
     promo_qty: int = 0
     quantity: int
@@ -42,6 +46,7 @@ class DeliveryOrderOut(BaseModel):
     store_code: Optional[str] = None
     store_name: Optional[str] = None
     store_route: Optional[str] = None
+    store_phone: Optional[str] = None
     customer_code: Optional[str] = None
     customer_name: Optional[str] = None
     customer_address: Optional[str] = None

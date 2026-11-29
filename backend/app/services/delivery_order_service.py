@@ -96,7 +96,12 @@ def _eager_do_query():
         selectinload(DeliveryOrder.employee),
         selectinload(DeliveryOrder.delivery_request),
         selectinload(DeliveryOrder.sources),
-        selectinload(DeliveryOrder.items).selectinload(DeliveryOrderItem.product),
+        selectinload(DeliveryOrder.items)
+        .selectinload(DeliveryOrderItem.product)
+        .selectinload(Product.invoice_product),
+        selectinload(DeliveryOrder.items)
+        .selectinload(DeliveryOrderItem.product)
+        .selectinload(Product.unit),
     )
 
 

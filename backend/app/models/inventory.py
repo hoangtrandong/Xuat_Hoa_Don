@@ -516,6 +516,10 @@ class DeliveryOrder(Base):
         return self.store.route if self.store else None
 
     @property
+    def store_phone(self) -> str | None:
+        return self.store.phone if self.store else None
+
+    @property
     def suppliers(self) -> list[str]:
         seen: list[str] = []
         for it in (self.items or []):
@@ -564,4 +568,33 @@ class DeliveryOrderItem(Base):
     amount: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
 
     delivery_order: Mapped["DeliveryOrder"] = relationship(back_populates="items")
-    product: Mapped["Product"] = relationship()
+    product: Mapped["Product"] = relationship()
+
+    @property
+    def invoice_product_code(self) -> str | None:
+        inv_p = getattr(self.product, "invoice_product", None) if self.product else None
+        return inv_p.code if inv_p and inv_p.code else None
+
+    @property
+    def invoice_product_name(self) -> str | None:
+        inv_p = getattr(self.product, "invoice_product", None) if self.product else None
+        return inv_p.name if inv_p and inv_p.name else None
+
+    @property
+    def unit_name(self) -> str | None:
+        inv_p = getattr(self.product, "invoice_product", None) if self.product else None
+        if inv_p and getattr(inv_p, "unit", None):
+            return inv_p.unit
+        u = getattr(self.product, "unit", None) if self.product else None
+        return u.name if u and u.name else None
+
+    @property
+    def effective_boxes_per_carton(self) -> int:
+        inv_p = getattr(self.product, "invoice_product", None) if self.product else None
+        inv_bpc = int(getattr(inv_p, "boxes_per_carton", 0) or 0) if inv_p else 0
+        if inv_bpc > 1:
+            return inv_bpc
+        prod_bpc = int(getattr(self.product, "boxes_per_carton", 0) or 0) if self.product else 0
+        if prod_bpc > 1:
+            return prod_bpc
+        return max(1, int(self.boxes_per_carton or 1))

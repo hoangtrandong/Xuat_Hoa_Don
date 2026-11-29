@@ -28,17 +28,6 @@ interface EmployeeOpt {
   status: string;
 }
 
-interface VehicleOpt {
-  id: number;
-  code: string;
-  plate_number: string;
-  name: string;
-  vehicle_type: string;
-  max_weight_kg: number;
-  default_driver_id: number | null;
-  is_active: boolean;
-}
-
 interface DispatchPreviewPick {
   lot_id: number | null;
   location_code: string | null;
@@ -115,12 +104,9 @@ export default function DispatchDeliveryOrdersModal({
 }: DispatchDeliveryOrdersModalProps) {
   const [warehouses, setWarehouses] = useState<WarehouseOpt[]>([]);
   const [employees, setEmployees] = useState<EmployeeOpt[]>([]);
-  const [vehicles, setVehicles] = useState<VehicleOpt[]>([]);
 
   const [warehouseId, setWarehouseId] = useState<string>("");
   const [employeeId, setEmployeeId] = useState<string>("");
-  const [vehicleId, setVehicleId] = useState<string>("");
-  const [driverId, setDriverId] = useState<string>("");
   const [routeCode, setRouteCode] = useState("");
   const [note, setNote] = useState("");
   const [submitToWarehouse, setSubmitToWarehouse] = useState(true);
@@ -145,10 +131,9 @@ export default function DispatchDeliveryOrdersModal({
     setRouteCode(routes.length > 0 ? routes.join(", ").slice(0, 60) : "");
     async function loadOptions() {
       try {
-        const [whRes, empRes, vehRes] = await Promise.all([
+        const [whRes, empRes] = await Promise.all([
           apiFetch(`${API_URL}/inventory/warehouses/`),
           apiFetch(`${API_URL}/employees/?limit=5000`),
-          apiFetch(`${API_URL}/vehicles/?active_only=true`),
         ]);
         if (whRes.ok) {
           const whs: WarehouseOpt[] = await whRes.json();
@@ -160,10 +145,6 @@ export default function DispatchDeliveryOrdersModal({
         if (empRes.ok) {
           const emps: EmployeeOpt[] = await empRes.json();
           setEmployees(emps.filter((e) => e.status === "active"));
-        }
-        if (vehRes.ok) {
-          const vehs: VehicleOpt[] = await vehRes.json();
-          setVehicles(vehs.filter((v) => v.is_active));
         }
       } catch {
         setError("Không thể tải danh sách Kho / Nhân viên.");
@@ -233,8 +214,6 @@ export default function DispatchDeliveryOrdersModal({
           delivery_order_ids: selectedDOs.map((d) => d.id),
           warehouse_id: Number(warehouseId),
           employee_id: Number(employeeId),
-          vehicle_id: vehicleId ? Number(vehicleId) : undefined,
-          driver_id: driverId ? Number(driverId) : undefined,
           route_code: routeCode.trim() || undefined,
           note: note.trim() || undefined,
           submit_to_warehouse: submitToWarehouse,
@@ -349,50 +328,7 @@ export default function DispatchDeliveryOrdersModal({
 
             <div>
               <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                3. Xe giao hàng (Tải trọng)
-              </label>
-              <select
-                value={vehicleId}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setVehicleId(val);
-                  const found = vehicles.find((v) => String(v.id) === val);
-                  if (found?.default_driver_id && !driverId) {
-                    setDriverId(String(found.default_driver_id));
-                  }
-                }}
-                className={inputCls}
-              >
-                <option value="">-- Không chọn xe --</option>
-                {vehicles.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.plate_number} - {v.name} ({v.max_weight_kg > 0 ? `${formatNumber(v.max_weight_kg)} kg` : v.vehicle_type})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                4. Tài xế phụ trách
-              </label>
-              <select
-                value={driverId}
-                onChange={(e) => setDriverId(e.target.value)}
-                className={inputCls}
-              >
-                <option value="">-- Dùng chung NVGH --</option>
-                {employees.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
-                    {emp.code} - {emp.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                Mã tuyến / Khu vực
+                3. Mã tuyến / Khu vực
               </label>
               <input
                 type="text"
@@ -405,7 +341,7 @@ export default function DispatchDeliveryOrdersModal({
 
             <div>
               <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                Ghi chú gửi thủ kho
+                4. Ghi chú gửi thủ kho
               </label>
               <input
                 type="text"
@@ -483,10 +419,10 @@ export default function DispatchDeliveryOrdersModal({
                   <tr>
                     <th className="px-2 py-1.5">Mã SP XHĐ</th>
                     <th className="px-2 py-1.5">Tên sản phẩm XHĐ (Quy đổi từ DMS)</th>
-                    <th className="px-2 py-1.5 text-center">SL Yêu cầu</th>
+                    <th className="px-2 py-1.5 text-center">SL Yêu cầu (Thùng/Hộp)</th>
                     <th className="px-2 py-1.5 text-center">Tồn khả dụng</th>
                     <th className="px-2 py-1.5 text-center">Kết quả</th>
-                    <th className="px-2 py-1.5">Lô FEFO dự kiến xuất (Vị trí · Lô · HSD · SL)</th>
+                    <th className="px-2 py-1.5">Vị trí xuất FEFO (Thùng/Hộp)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -529,11 +465,11 @@ export default function DispatchDeliveryOrdersModal({
                               </div>
                             )}
                           </td>
-                          <td className="px-2 py-1.5 text-center font-semibold">
-                            {formatNumber(it.quantity)}
-                            <div className="text-[10px] font-normal text-slate-500">
-                              ({it.cartons}T {it.loose_boxes}L)
-                            </div>
+                          <td
+                            className="px-2 py-1.5 text-center font-mono font-semibold text-slate-800"
+                            title={`Tổng: ${formatNumber(it.quantity)} (Quy cách: ${it.boxes_per_carton} hộp/thùng)`}
+                          >
+                            {it.cartons}/{it.loose_boxes}
                           </td>
                           <td className="px-2 py-1.5 text-center font-semibold text-slate-700">
                             {formatNumber(it.available_quantity)}
@@ -549,21 +485,42 @@ export default function DispatchDeliveryOrdersModal({
                               </span>
                             )}
                           </td>
-                          <td className="px-2 py-1.5 text-[10px] text-slate-600">
+                          <td className="px-2 py-1.5 text-[11px] text-slate-700">
                             {it.picks.length === 0 ? (
-                              <span className="text-red-600">Không có lô khả dụng</span>
+                              <span className="text-[10px] text-red-600">Không có lô khả dụng</span>
                             ) : (
-                              <div className="space-y-0.5">
-                                {it.picks.map((p, idx) => (
-                                  <div key={idx}>
-                                    <strong>{p.location_code || "KHO"}</strong>
-                                    {p.lot_number ? ` · Lô ${p.lot_number}` : ""}
-                                    {p.expiry_date ? ` · HSD ${fmtDateShort(p.expiry_date)}` : ""}
-                                    {" → "}
-                                    <strong className="text-sky-700">{formatNumber(p.quantity)}</strong>
+                              (() => {
+                                const bpc = Math.max(1, Number(it.boxes_per_carton || 1));
+                                const byLoc = new Map<string, number>();
+                                for (const p of it.picks) {
+                                  const loc = p.location_code || "KHO";
+                                  byLoc.set(loc, (byLoc.get(loc) ?? 0) + Number(p.quantity || 0));
+                                }
+                                const entries = Array.from(byLoc.entries()).map(([loc, qty]) => {
+                                  const c = bpc > 1 ? Math.floor(qty / bpc) : qty;
+                                  const l = bpc > 1 ? qty % bpc : 0;
+                                  return { loc, c, l };
+                                });
+                                const tooltip = it.picks
+                                  .map(
+                                    (p) =>
+                                      `${p.location_code || "KHO"}${p.lot_number ? ` · Lô ${p.lot_number}` : ""}${p.expiry_date ? ` · HSD ${fmtDateShort(p.expiry_date)}` : ""} → ${formatNumber(p.quantity)}`
+                                  )
+                                  .join("\n");
+                                return (
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono" title={tooltip}>
+                                    {entries.map((e, idx) => (
+                                      <span key={e.loc} className="whitespace-nowrap">
+                                        <strong>{e.loc}</strong>:{" "}
+                                        <strong className="text-sky-700">
+                                          {e.c}/{e.l}
+                                        </strong>
+                                        {idx < entries.length - 1 ? "," : ""}
+                                      </span>
+                                    ))}
                                   </div>
-                                ))}
-                              </div>
+                                );
+                              })()
                             )}
                           </td>
                         </tr>

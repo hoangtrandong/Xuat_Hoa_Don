@@ -49,6 +49,7 @@ export interface DeliveryOrderRecord {
   store_id: number | null;
   store_code: string | null;
   store_name: string | null;
+  store_route?: string | null;
   customer_code: string | null;
   customer_name: string | null;
   customer_address: string | null;

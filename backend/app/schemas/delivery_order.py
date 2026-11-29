@@ -41,6 +41,7 @@ class DeliveryOrderOut(BaseModel):
     store_id: Optional[int] = None
     store_code: Optional[str] = None
     store_name: Optional[str] = None
+    store_route: Optional[str] = None
     customer_code: Optional[str] = None
     customer_name: Optional[str] = None
     customer_address: Optional[str] = None
@@ -72,6 +73,7 @@ class PendingOrderForDOOut(BaseModel):
     store_id: Optional[int] = None
     store_code: Optional[str] = None
     store_name: Optional[str] = None
+    store_route: Optional[str] = None
     customer_code: Optional[str] = None
     customer_name: Optional[str] = None
     customer_address: Optional[str] = None

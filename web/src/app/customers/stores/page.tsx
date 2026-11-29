@@ -102,6 +102,13 @@ export default function StoresPage() {
   const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
 
+  // Đăng ký tuyến nhanh (inline trên cột + hàng loạt trên toolbar)
+  const [inlineRouteId, setInlineRouteId] = useState<string | null>(null);
+  const [inlineRouteValue, setInlineRouteValue] = useState("");
+  const [savingInlineRoute, setSavingInlineRoute] = useState(false);
+  const [bulkRouteValue, setBulkRouteValue] = useState("");
+  const [bulkAssigningRoute, setBulkAssigningRoute] = useState(false);
+
   // Create / Edit Modal
   const [createOpen, setCreateOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -341,6 +348,86 @@ export default function StoresPage() {
     setMessage(`Đã xóa cửa hàng ${store.code}.`);
   }
 
+  async function saveInlineRoute(store: StoreRow, nextRouteRaw: string) {
+    const nextRoute = nextRouteRaw.trim();
+    if (nextRoute === (store.route || "").trim()) {
+      setInlineRouteId(null);
+      return;
+    }
+    setSavingInlineRoute(true);
+    setError("");
+    setMessage("");
+    try {
+      const response = await apiFetch(`${API_URL}/stores/${store.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ route: nextRoute || null }),
+      });
+      const result = (await response.json().catch(() => ({}))) as { detail?: string };
+      if (!response.ok) throw new Error(result.detail ?? "Không thể cập nhật tuyến cho cửa hàng.");
+      setRows((current) =>
+        current.map((item) => (item.id === store.id ? { ...item, route: nextRoute } : item)),
+      );
+      if (detail && detail.id === store.id) {
+        setDetail({ ...detail, route: nextRoute });
+      }
+      setInlineRouteId(null);
+      setMessage(
+        nextRoute
+          ? `Đã đăng ký tuyến "${nextRoute}" cho cửa hàng ${store.code}.`
+          : `Đã gỡ tuyến của cửa hàng ${store.code}.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Lỗi cập nhật tuyến cửa hàng.");
+    } finally {
+      setSavingInlineRoute(false);
+    }
+  }
+
+  async function bulkAssignRoute(clearRoute = false) {
+    const ids = Array.from(selectedRowKeys);
+    if (ids.length === 0) return;
+    const cleanRoute = clearRoute ? "" : bulkRouteValue.trim();
+    if (!clearRoute && !cleanRoute) {
+      setError("Vui lòng nhập hoặc chọn tên Tuyến để đăng ký hàng loạt.");
+      return;
+    }
+    setBulkAssigningRoute(true);
+    setError("");
+    setMessage("");
+    try {
+      const response = await apiFetch(`${API_URL}/stores/bulk-assign-route`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          store_ids: ids.map(Number),
+          route: cleanRoute || null,
+        }),
+      });
+      const result = (await response.json().catch(() => ({}))) as {
+        updated?: number;
+        updated_ids?: number[];
+        detail?: string;
+      };
+      if (!response.ok) throw new Error(result.detail ?? "Không thể đăng ký tuyến hàng loạt.");
+      const updatedSet = new Set((result.updated_ids ?? ids).map(String));
+      setRows((current) =>
+        current.map((item) => (updatedSet.has(item.id) ? { ...item, route: cleanRoute } : item)),
+      );
+      setSelectedRowKeys(new Set());
+      if (!clearRoute) setBulkRouteValue("");
+      setMessage(
+        cleanRoute
+          ? `Đã đăng ký tuyến "${cleanRoute}" cho ${result.updated ?? updatedSet.size} cửa hàng.`
+          : `Đã gỡ tuyến cho ${result.updated ?? updatedSet.size} cửa hàng.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Lỗi đăng ký tuyến hàng loạt.");
+    } finally {
+      setBulkAssigningRoute(false);
+    }
+  }
+
   async function bulkDeleteStores() {
     const ids = Array.from(selectedRowKeys);
     if (ids.length === 0) return;
@@ -454,10 +541,84 @@ export default function StoresPage() {
     cols.push(
       {
         key: "route",
-        title: "Tuyến",
+        title: "Đăng ký tuyến",
         sortable: true,
-        render: (val) =>
-          val ? <Badge variant="info">{String(val)}</Badge> : <span className="text-gray-400">—</span>,
+        render: (_, row) => {
+          const isEditing = inlineRouteId === row.id;
+          if (isEditing) {
+            return (
+              <div
+                className="flex items-center gap-1"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  list="store-route-suggestions"
+                  value={inlineRouteValue}
+                  disabled={savingInlineRoute}
+                  onChange={(e) => setInlineRouteValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void saveInlineRoute(row, inlineRouteValue);
+                    } else if (e.key === "Escape") {
+                      setInlineRouteId(null);
+                    }
+                  }}
+                  placeholder="VD: Tuyến 1..."
+                  className="w-28 rounded border border-sky-400 bg-white px-1.5 py-0.5 text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                />
+                <button
+                  type="button"
+                  disabled={savingInlineRoute}
+                  onClick={() => void saveInlineRoute(row, inlineRouteValue)}
+                  className="rounded bg-sky-600 p-1 text-white hover:bg-sky-700 disabled:bg-slate-300"
+                  title="Lưu tuyến"
+                >
+                  {savingInlineRoute ? (
+                    <Loader2 size={11} className="animate-spin" />
+                  ) : (
+                    <CheckCircle2 size={11} />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingInlineRoute}
+                  onClick={() => setInlineRouteId(null)}
+                  className="rounded bg-slate-200 p-1 text-slate-600 hover:bg-slate-300"
+                  title="Hủy"
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            );
+          }
+          return (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setInlineRouteId(row.id);
+                setInlineRouteValue(row.route || "");
+              }}
+              className="group inline-flex items-center gap-1 rounded transition-colors hover:bg-sky-50 px-1 py-0.5"
+              title="Bấm để đăng ký hoặc đổi tuyến giao hàng cho cửa hàng này"
+            >
+              {row.route ? (
+                <>
+                  <Badge variant="info">{row.route}</Badge>
+                  <Pencil size={11} className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity" />
+                </>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded border border-dashed border-sky-300 bg-sky-50/60 px-2 py-0.5 text-[11px] font-medium text-sky-700 hover:bg-sky-100">
+                  <Route size={11} />
+                  + Đăng ký tuyến
+                </span>
+              )}
+            </button>
+          );
+        },
       },
       {
         key: "owner_name",
@@ -502,7 +663,7 @@ export default function StoresPage() {
       },
     );
     return cols;
-  }, [isAllDistributorsMode, router]);
+  }, [isAllDistributorsMode, router, inlineRouteId, inlineRouteValue, savingInlineRoute]);
 
   return (
     <div className="space-y-6">
@@ -593,26 +754,68 @@ export default function StoresPage() {
         emptyMessage="Chưa có cửa hàng nào trong phạm vi Nhà phân phối này"
         toolbar={
           <>
+            <datalist id="store-route-suggestions">
+              {routeOptions.map((rt) => (
+                <option key={rt} value={rt} />
+              ))}
+            </datalist>
             {selectedRowKeys.size > 0 && (
-              <div className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2 py-1">
-                <button
-                  type="button"
-                  disabled={bulkDeleting}
-                  onClick={() => void bulkDeleteStores()}
-                  className="inline-flex items-center gap-1.5 rounded bg-red-600 hover:bg-red-700 disabled:bg-slate-300 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap transition-colors"
-                >
-                  {bulkDeleting ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
-                  {bulkDeleting ? "Đang xóa..." : `Xóa đã chọn (${selectedRowKeys.size} CH)`}
-                </button>
-                <button
-                  type="button"
-                  disabled={bulkDeleting}
-                  onClick={() => setSelectedRowKeys(new Set())}
-                  className="rounded px-1.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 whitespace-nowrap"
-                >
-                  Bỏ chọn
-                </button>
-              </div>
+              <>
+                <div className="flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1">
+                  <Route size={13} className="text-sky-700 shrink-0" />
+                  <input
+                    type="text"
+                    list="store-route-suggestions"
+                    value={bulkRouteValue}
+                    onChange={(e) => setBulkRouteValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void bulkAssignRoute(false);
+                      }
+                    }}
+                    placeholder="Nhập / chọn tuyến..."
+                    className="w-36 rounded border border-sky-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={bulkAssigningRoute || !bulkRouteValue.trim()}
+                    onClick={() => void bulkAssignRoute(false)}
+                    className="inline-flex items-center gap-1 rounded bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap transition-colors"
+                  >
+                    {bulkAssigningRoute ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={12} />}
+                    Đăng ký tuyến ({selectedRowKeys.size})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkAssigningRoute}
+                    onClick={() => void bulkAssignRoute(true)}
+                    className="rounded px-1.5 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-100 whitespace-nowrap"
+                    title="Gỡ tuyến của các cửa hàng đã chọn"
+                  >
+                    Gỡ tuyến
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2 py-1">
+                  <button
+                    type="button"
+                    disabled={bulkDeleting}
+                    onClick={() => void bulkDeleteStores()}
+                    className="inline-flex items-center gap-1.5 rounded bg-red-600 hover:bg-red-700 disabled:bg-slate-300 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap transition-colors"
+                  >
+                    {bulkDeleting ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+                    {bulkDeleting ? "Đang xóa..." : `Xóa đã chọn (${selectedRowKeys.size} CH)`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkDeleting}
+                    onClick={() => setSelectedRowKeys(new Set())}
+                    className="rounded px-1.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 whitespace-nowrap"
+                  >
+                    Bỏ chọn
+                  </button>
+                </div>
+              </>
             )}
             <select
               value={routeFilter}
@@ -735,6 +938,7 @@ export default function StoresPage() {
                     Tuyến bán hàng / Giao hàng
                   </label>
                   <input
+                    list="store-route-suggestions"
                     placeholder="VD: Tuyến 1, Thứ 2..."
                     value={form.route}
                     onChange={(e) => setForm({ ...form, route: e.target.value })}

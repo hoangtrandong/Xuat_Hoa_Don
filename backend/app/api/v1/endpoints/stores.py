@@ -180,6 +180,38 @@ class BulkDeleteStoresPayload(BaseModel):
     store_ids: List[int]
 
 
+class BulkAssignRoutePayload(BaseModel):
+    store_ids: List[int]
+    route: str | None = None
+
+
+@router.post("/bulk-assign-route")
+def bulk_assign_route(
+    payload: BulkAssignRoutePayload,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Đăng ký / cập nhật tuyến giao hàng hàng loạt cho danh sách Cửa hàng."""
+    unique_ids = list(dict.fromkeys(payload.store_ids))
+    if not unique_ids:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn ít nhất 1 cửa hàng để đăng ký tuyến.")
+
+    clean_route = (payload.route or "").strip() or None
+    stores = db.scalars(select(StoreModel).where(StoreModel.id.in_(unique_ids))).all()
+    updated_ids: list[int] = []
+    for st in stores:
+        ensure_entity_in_distributor_scope(current_user, st.distributor_id)
+        st.route = clean_route
+        updated_ids.append(st.id)
+    db.commit()
+    return {
+        "ok": True,
+        "updated": len(updated_ids),
+        "updated_ids": updated_ids,
+        "route": clean_route,
+    }
+
+
 @router.post("/bulk-delete")
 def bulk_delete_stores(
     payload: BulkDeleteStoresPayload,

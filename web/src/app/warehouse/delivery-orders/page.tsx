@@ -203,6 +203,7 @@ export default function DeliveryOrdersPage() {
   const [toast, setToast] = useState("");
 
   const [activeTab, setActiveTab] = useState<StatusTab>("ALL");
+  const [selectedRoutes, setSelectedRoutes] = useState<string[]>([]);
   const [selectedStores, setSelectedStores] = useState<string[]>([]);
   const [selectedSuppliers, setSelectedSuppliers] = useState<string[]>([]);
   const [search, setSearch] = useState("");
@@ -263,6 +264,26 @@ export default function DeliveryOrdersPage() {
     return { total: activeOrders.length, draft, inFlight, delivered, totalCod };
   }, [activeOrders]);
 
+  const routeOptions = useMemo(() => {
+    const map = new Map<string, { value: string; label: string; count: number }>();
+    for (const o of activeOrders) {
+      const rt = (o.store_route || "").trim();
+      const value = rt || "__NONE__";
+      const label = rt || "Chưa phân tuyến";
+      const prev = map.get(value);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        map.set(value, { value, label, count: 1 });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.value === "__NONE__") return 1;
+      if (b.value === "__NONE__") return -1;
+      return b.count - a.count || a.label.localeCompare(b.label, "vi");
+    });
+  }, [activeOrders]);
+
   const storeOptions = useMemo(() => {
     const map = new Map<string, { key: string; label: string; count: number }>();
     for (const o of activeOrders) {
@@ -299,6 +320,11 @@ export default function DeliveryOrdersPage() {
       if (activeTab === "ISSUES" && !["PARTIAL_DELIVERED", "FAILED"].includes(o.status)) return false;
       if (activeTab === "MASTER" && !o.is_master) return false;
 
+      if (selectedRoutes.length > 0) {
+        const routeKey = (o.store_route || "").trim() || "__NONE__";
+        if (!selectedRoutes.includes(routeKey)) return false;
+      }
+
       if (selectedStores.length > 0) {
         const key = o.store_id ? `STORE:${o.store_id}` : `CUST:${(o.customer_code || "").toUpperCase()}`;
         if (!selectedStores.includes(key)) return false;
@@ -313,6 +339,7 @@ export default function DeliveryOrdersPage() {
       return (
         (o.code || "").toLowerCase().includes(q) ||
         (o.store_name || "").toLowerCase().includes(q) ||
+        (o.store_route || "").toLowerCase().includes(q) ||
         (o.customer_code || "").toLowerCase().includes(q) ||
         (o.customer_name || "").toLowerCase().includes(q) ||
         (o.employee_code || "").toLowerCase().includes(q) ||
@@ -322,7 +349,7 @@ export default function DeliveryOrdersPage() {
         o.sources.some((s) => (s.order_number || "").toLowerCase().includes(q))
       );
     });
-  }, [activeOrders, activeTab, selectedStores, selectedSuppliers, search]);
+  }, [activeOrders, activeTab, selectedRoutes, selectedStores, selectedSuppliers, search]);
 
   const selectedRecords = useMemo(
     () => activeOrders.filter((o) => selectedIds.includes(o.id)),
@@ -584,6 +611,16 @@ export default function DeliveryOrdersPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <MultiSelectDropdown
+            label="Tuyến"
+            options={routeOptions}
+            selected={selectedRoutes}
+            onChange={(next) => {
+              setSelectedRoutes(next);
+              setSelectedIds([]);
+            }}
+          />
+
+          <MultiSelectDropdown
             label="Cửa hàng"
             options={storeOptions.map((st) => ({
               value: st.key,
@@ -704,10 +741,17 @@ export default function DeliveryOrdersPage() {
                         </div>
                       </td>
                       <td className="px-3 py-2">
-                        <div className="font-semibold text-slate-800">
-                          {d.store_name || d.customer_name || "—"}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-slate-800">
+                            {d.store_name || d.customer_name || "—"}
+                          </span>
+                          {d.store_route && (
+                            <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.2 text-[9px] font-bold text-sky-700">
+                              {d.store_route}
+                            </span>
+                          )}
                         </div>
-                        <div className="max-w-[200px] truncate text-[10px] text-slate-500">
+                        <div className="max-w-[220px] truncate text-[10px] text-slate-500">
                           {d.customer_code ? `[${d.customer_code}] ` : ""}
                           {d.customer_address || ""}
                         </div>

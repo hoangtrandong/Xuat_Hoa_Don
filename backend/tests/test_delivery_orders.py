@@ -289,3 +289,16 @@ def test_auto_create_do_guardrails_merge_all_and_cancel_draft(db):
     assert len(merged_list) == 1
     assert merged_list[0].is_master is True
     assert merged_list[0].order_count == 2
+
+    # 5. Kiểm tra đăng ký tuyến trên Cửa hàng & lọc DO theo tuyến
+    store = session.get(Store, merged_list[0].store_id)
+    assert store is not None
+    store.route = "Tuyến 1 - Thứ 2"
+    session.commit()
+
+    dos_route_1 = list_delivery_orders(session, route="Tuyến 1 - Thứ 2")
+    assert len(dos_route_1) >= 1
+    assert all(d.store_route == "Tuyến 1 - Thứ 2" for d in dos_route_1)
+
+    dos_other_route = list_delivery_orders(session, route="Tuyến Không Tồn Tại")
+    assert len(dos_other_route) == 0

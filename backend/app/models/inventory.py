@@ -505,6 +505,10 @@ class DeliveryOrder(Base):
         return self.store.name if self.store else None
 
     @property
+    def store_route(self) -> str | None:
+        return self.store.route if self.store else None
+
+    @property
     def suppliers(self) -> list[str]:
         seen: list[str] = []
         for it in (self.items or []):

@@ -121,6 +121,14 @@ export default function DispatchDeliveryOrdersModal({
     setError("");
     setPreview(null);
     setSubmitToWarehouse(true);
+    const routes = Array.from(
+      new Set(
+        selectedDOs
+          .map((d) => (d.store_route || "").trim())
+          .filter(Boolean)
+      )
+    );
+    setRouteCode(routes.length > 0 ? routes.join(", ").slice(0, 60) : "");
     async function loadOptions() {
       try {
         const [whRes, empRes] = await Promise.all([

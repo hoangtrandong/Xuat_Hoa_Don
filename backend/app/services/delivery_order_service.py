@@ -135,6 +135,7 @@ def list_delivery_orders(
     search: str | None = None,
     employee_id: int | None = None,
     store_id: int | None = None,
+    route: str | None = None,
     supplier: str | None = None,
     is_master: bool | None = None,
     limit: int = 150,
@@ -148,8 +149,19 @@ def list_delivery_orders(
         stmt = stmt.where(DeliveryOrder.store_id == store_id)
     if is_master is not None:
         stmt = stmt.where(DeliveryOrder.is_master.is_(is_master))
-    needs_post_filter = bool((search and search.strip()) or (supplier and supplier.strip()))
+    needs_post_filter = bool(
+        (search and search.strip())
+        or (supplier and supplier.strip())
+        or (route and route.strip())
+    )
     rows = db.scalars(stmt.limit(max(limit * 3, 400) if needs_post_filter else limit)).all()
+    if route and route.strip():
+        route_q = route.strip()
+        if route_q == "__NONE__":
+            rows = [r for r in rows if not (r.store_route or "").strip()]
+        else:
+            route_lower = route_q.lower()
+            rows = [r for r in rows if (r.store_route or "").strip().lower() == route_lower]
     if supplier and supplier.strip():
         sup_q = supplier.strip().lower()
         rows = [
@@ -164,6 +176,7 @@ def list_delivery_orders(
             or q in (r.customer_code or "").lower()
             or q in (r.customer_name or "").lower()
             or q in (r.store_name or "").lower()
+            or q in (r.store_route or "").lower()
             or q in (r.employee_code or "").lower()
             or q in (r.employee_name or "").lower()
             or q in (r.delivery_request_code or "").lower()

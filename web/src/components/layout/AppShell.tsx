@@ -25,12 +25,22 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const session = useAuthSession();
   const { resolvedTheme, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [companyCode, setCompanyCode] = useState("");
   const [loginUsername, setLoginUsername] = useState("");
   const [password, setPassword] = useState("");
   const [rememberLogin, setRememberLogin] = useState(true);
   const [loginError, setLoginError] = useState("");
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("dms_last_company_code");
+      if (saved) setCompanyCode(saved);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   useEffect(() => {
     const handleAuthExpired = () => {
@@ -90,10 +100,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     setIsLoggingIn(true);
 
     try {
+      const trimmedCompany = companyCode.trim();
       const response = await fetch(resolveApiRequestUrl(`${API_URL}/auth/login`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          company_code: trimmedCompany || undefined,
           username: loginUsername.trim(),
           password,
         }),
@@ -103,10 +115,20 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         setLoginError(
           data.detail ||
             (response.status === 401
-              ? "Tên đăng nhập hoặc mật khẩu không chính xác."
+              ? "Mã DN, tên đăng nhập hoặc mật khẩu không chính xác."
               : "Không thể đăng nhập. Vui lòng thử lại sau."),
         );
         return;
+      }
+
+      try {
+        const toRemember = trimmedCompany || data.distributor_code || "";
+        if (toRemember) {
+          window.localStorage.setItem("dms_last_company_code", toRemember);
+          setCompanyCode(toRemember);
+        }
+      } catch {
+        // ignore storage errors
       }
 
       saveAuthSession(data.access_token, data.username || loginUsername.trim(), {
@@ -186,6 +208,19 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                     Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.
                   </div>
                 )}
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Mã DN / Mã NPP (hoặc MST)
+                  </label>
+                  <input
+                    autoComplete="organization"
+                    placeholder="VD: NPP-MAIGOLD hoặc MST (trống nếu Super Admin)"
+                    value={companyCode}
+                    onChange={(event) => setCompanyCode(event.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-base text-slate-900 uppercase placeholder:normal-case focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                  />
+                </div>
 
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -283,6 +318,19 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.
                 </div>
               )}
+
+              <div>
+                <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+                  Mã DN / Mã NPP (hoặc MST)
+                </label>
+                <input
+                  autoComplete="organization"
+                  placeholder="VD: NPP-MAIGOLD hoặc MST (để trống nếu là Super Admin)..."
+                  value={companyCode}
+                  onChange={(event) => setCompanyCode(event.target.value)}
+                  className={`${inputCls} uppercase placeholder:normal-case`}
+                />
+              </div>
 
               <div>
                 <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">

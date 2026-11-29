@@ -1,6 +1,6 @@
 import asyncio
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from io import BytesIO
 from typing import Any
 import httpx
@@ -1119,6 +1119,7 @@ def test_supplier_connection(
         )
         if is_asiafoods and not sample_row:
             try:
+                from datetime import timedelta
                 from urllib.parse import urlparse
                 from app.services.supplier_connectors import (
                     _normalize_asiafoods_cookie,

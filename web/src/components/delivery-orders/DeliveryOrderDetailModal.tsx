@@ -66,6 +66,7 @@ export interface DeliveryOrderRecord {
   created_by: string | null;
   created_at: string;
   updated_at: string;
+  suppliers?: string[];
   sources: DeliveryOrderSourceRecord[];
   items: DeliveryOrderItemRecord[];
 }

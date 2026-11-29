@@ -80,7 +80,7 @@ def _eager_do_query():
         selectinload(DeliveryOrder.employee),
         selectinload(DeliveryOrder.delivery_request),
         selectinload(DeliveryOrder.sources),
-        selectinload(DeliveryOrder.items),
+        selectinload(DeliveryOrder.items).selectinload(DeliveryOrderItem.product),
     )
 
 
@@ -118,6 +118,8 @@ def list_delivery_orders(
     status: str | None = None,
     search: str | None = None,
     employee_id: int | None = None,
+    store_id: int | None = None,
+    supplier: str | None = None,
     is_master: bool | None = None,
     limit: int = 150,
 ) -> list[DeliveryOrder]:
@@ -126,9 +128,18 @@ def list_delivery_orders(
         stmt = stmt.where(DeliveryOrder.status == status.strip().upper())
     if employee_id:
         stmt = stmt.where(DeliveryOrder.employee_id == employee_id)
+    if store_id:
+        stmt = stmt.where(DeliveryOrder.store_id == store_id)
     if is_master is not None:
         stmt = stmt.where(DeliveryOrder.is_master.is_(is_master))
-    rows = db.scalars(stmt.limit(limit if not search else max(limit * 3, 300))).all()
+    needs_post_filter = bool((search and search.strip()) or (supplier and supplier.strip()))
+    rows = db.scalars(stmt.limit(max(limit * 3, 400) if needs_post_filter else limit)).all()
+    if supplier and supplier.strip():
+        sup_q = supplier.strip().lower()
+        rows = [
+            r for r in rows
+            if any(sup_q in s.lower() for s in r.suppliers)
+        ]
     if search and search.strip():
         q = search.strip().lower()
         rows = [
@@ -140,9 +151,10 @@ def list_delivery_orders(
             or q in (r.employee_code or "").lower()
             or q in (r.employee_name or "").lower()
             or q in (r.delivery_request_code or "").lower()
+            or any(q in s.lower() for s in r.suppliers)
             or any(q in (s.order_number or "").lower() for s in r.sources)
-        ][:limit]
-    return rows
+        ]
+    return rows[:limit]
 
 
 def list_pending_orders_for_do(
@@ -773,6 +785,139 @@ def split_delivery_order(
     return [_get_do(db, orig.id), _get_do(db, new_do.id)]
 
 
+def preview_dispatch_dos(
+    db: Session,
+    delivery_order_ids: list[int],
+    warehouse_id: int,
+    employee_id: int | None = None,
+) -> dict[str, Any]:
+    """Kiểm tra tồn kho khả dụng, lập kế hoạch FEFO theo Lô/Vị trí/HSD & check hạn mức công nợ NVGH trước khi gửi yêu cầu tới thủ kho."""
+    unique_ids = list(dict.fromkeys(delivery_order_ids))
+    if not unique_ids:
+        raise ValueError("Vui lòng chọn ít nhất 1 Lệnh Giao Hàng.")
+
+    dos = db.scalars(_eager_do_query().where(DeliveryOrder.id.in_(unique_ids))).all()
+    if len(dos) != len(unique_ids):
+        raise ValueError("Không tìm thấy đầy đủ các Lệnh Giao Hàng đã chọn.")
+
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    for d in dos:
+        if d.status != "DRAFT" or d.delivery_request_id is not None:
+            errors.append(f"Lệnh {d.code} đã được xếp xe hoặc không ở trạng thái Mới tạo.")
+
+    qty_by_prod: dict[int, int] = defaultdict(int)
+    total_qty = 0
+    total_amount = 0.0
+    total_orders = 0
+    for d in dos:
+        for it in d.items:
+            qty_by_prod[it.product_id] += int(it.quantity)
+        total_qty += int(d.total_qty or 0)
+        total_amount = round(total_amount + float(d.total_amount or 0), 2)
+        total_orders += int(d.order_count or len(d.sources) or 1)
+
+    req_items = [
+        DeliveryRequestItemCreate(product_id=pid, quantity=qty)
+        for pid, qty in qty_by_prod.items()
+        if qty > 0
+    ]
+    if not req_items:
+        errors.append("Không có mặt hàng nào để xuất kho.")
+
+    plan_rows = []
+    if req_items:
+        plan_payload = DeliveryRequestCreate(warehouse_id=warehouse_id, items=req_items)
+        plan_rows = dr_crud.plan(db, plan_payload)
+
+    preview_items: list[dict[str, Any]] = []
+    for row in plan_rows:
+        avail = dr_crud.available_for_product(db, warehouse_id, row.product_id)
+        if row.shortage_quantity > 0:
+            errors.append(
+                f"Sản phẩm {row.sku} ({row.product_name}) thiếu {row.shortage_quantity} hộp (yêu cầu {row.quantity}, khả dụng FEFO {row.planned_quantity})."
+            )
+        preview_items.append({
+            "product_id": row.product_id,
+            "sku": row.sku,
+            "product_name": row.product_name,
+            "boxes_per_carton": row.boxes_per_carton,
+            "quantity": row.quantity,
+            "cartons": row.cartons,
+            "loose_boxes": row.loose_boxes,
+            "available_quantity": avail,
+            "planned_quantity": row.planned_quantity,
+            "shortage_quantity": row.shortage_quantity,
+            "picks": [
+                {
+                    "lot_id": p.lot_id,
+                    "location_code": p.location_code,
+                    "lot_number": p.lot_number,
+                    "expiry_date": p.expiry_date,
+                    "quantity": p.quantity,
+                    "cartons": p.cartons,
+                    "loose_boxes": p.loose_boxes,
+                    "allocation_strategy": p.allocation_strategy,
+                }
+                for p in row.picks
+            ],
+        })
+
+    employee_debt = None
+    if employee_id:
+        emp = db.get(Employee, employee_id)
+        if not emp:
+            errors.append("Không tìm thấy nhân viên giao hàng (NVGH).")
+        else:
+            from app.crud.debt_ledger import get_employee_balance
+            from app.models.inventory import DeliveryRequestEmployeeSummary
+
+            current_debt = get_employee_balance(db, emp.id)
+            pending_debt = float(
+                db.scalar(
+                    select(func.coalesce(func.sum(DeliveryRequestEmployeeSummary.amount), 0))
+                    .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestEmployeeSummary.delivery_request_id)
+                    .where(
+                        DeliveryRequestEmployeeSummary.employee_id == emp.id,
+                        DeliveryRequest.status.in_(("SUBMITTED", "RECEIVED")),
+                    )
+                )
+                or 0.0
+            )
+            debt_limit = float(emp.debt_limit if emp.debt_limit is not None else 500000000.0)
+            projected = round(current_debt + pending_debt + total_amount, 2)
+            is_over = projected > debt_limit + 0.01
+            if is_over:
+                warnings.append(
+                    f"NVGH {emp.code} ({emp.name}) dự kiến vượt hạn mức công nợ ({projected:,.0f}đ > {debt_limit:,.0f}đ)."
+                )
+            employee_debt = {
+                "employee_id": emp.id,
+                "employee_code": emp.code,
+                "employee_name": emp.name,
+                "current_debt": round(current_debt, 2),
+                "pending_delivery_debt": round(pending_debt, 2),
+                "trip_amount": total_amount,
+                "projected_debt": projected,
+                "debt_limit": debt_limit,
+                "is_over_limit": is_over,
+            }
+
+    return {
+        "warehouse_id": warehouse_id,
+        "total_dos": len(dos),
+        "total_orders": total_orders,
+        "total_qty": total_qty,
+        "total_amount": total_amount,
+        "items": preview_items,
+        "employee_debt": employee_debt,
+        "can_submit": len(errors) == 0 and len(preview_items) > 0,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
 def dispatch_dos_to_delivery_request(
     db: Session,
     delivery_order_ids: list[int],
@@ -783,6 +928,7 @@ def dispatch_dos_to_delivery_request(
     route_code: str | None = None,
     note: str | None = None,
     created_by: str | None = None,
+    submit_to_warehouse: bool = True,
 ) -> dict[str, Any]:
     """Xếp danh sách DO (DRAFT) lên Xe & tự động sinh Phiếu Xuất Kho (DeliveryRequest) không cần Excel."""
     unique_ids = list(dict.fromkeys(delivery_order_ids))
@@ -805,17 +951,43 @@ def dispatch_dos_to_delivery_request(
     if not emp:
         raise ValueError("Không tìm thấy nhân viên giao hàng (NVGH).")
 
-    # 1. Tổng hợp SKU cần xuất kho cho cả chuyến xe
+    # 1. Tổng hợp SKU cần xuất kho cho cả chuyến xe & tự động lập kế hoạch FEFO (Lô / Vị trí / HSD)
     qty_by_prod: dict[int, int] = defaultdict(int)
     for d in dos:
         for it in d.items:
             qty_by_prod[it.product_id] += int(it.quantity)
+
+    base_plan_items = [
+        DeliveryRequestItemCreate(product_id=prod_id, quantity=qty)
+        for prod_id, qty in qty_by_prod.items()
+        if qty > 0
+    ]
+    fefo_plan_rows = dr_crud.plan(
+        db,
+        DeliveryRequestCreate(warehouse_id=warehouse_id, items=base_plan_items),
+    ) if base_plan_items else []
+    planned_by_prod: dict[int, list[dict[str, Any]]] = {}
+    for prow in fefo_plan_rows:
+        if submit_to_warehouse and prow.shortage_quantity > 0:
+            raise ValueError(
+                f"Sản phẩm {prow.sku} ({prow.product_name}) thiếu {prow.shortage_quantity} đơn vị tồn kho FEFO."
+            )
+        planned_by_prod[prow.product_id] = [
+            {
+                "location_id": p.location_id,
+                "lot_id": p.lot_id,
+                "quantity": p.quantity,
+            }
+            for p in prow.picks
+            if p.location_id is not None and p.quantity > 0
+        ]
 
     req_items = [
         DeliveryRequestItemCreate(
             product_id=prod_id,
             quantity=qty,
             employee_allocations={emp.code: {"quantity": qty}},
+            planned_allocations=planned_by_prod.get(prod_id) or None,
         )
         for prod_id, qty in qty_by_prod.items()
         if qty > 0
@@ -878,6 +1050,10 @@ def dispatch_dos_to_delivery_request(
     )
 
     dr = dr_crud.create(db, dr_payload, created_by=created_by)
+    submitted_ok = False
+    if submit_to_warehouse:
+        dr = dr_crud.transition(db, dr.id, action="submit", performed_by=created_by)
+        submitted_ok = True
 
     # 3. Gắn ngược delivery_request_id + delivery_request_order_id vào từng DO
     dro_by_num = {
@@ -906,6 +1082,8 @@ def dispatch_dos_to_delivery_request(
     return {
         "delivery_request_id": dr.id,
         "delivery_request_code": dr.code,
+        "delivery_request_status": dr.status,
+        "submitted_to_warehouse": submitted_ok,
         "assigned_do_count": len(dos),
         "total_qty": total_qty,
         "total_amount": total_amount,

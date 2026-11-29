@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
+  ChevronDown,
   ClipboardCheck,
   Clock3,
   Eye,
@@ -15,6 +16,7 @@ import {
   Sparkles,
   Truck,
   Wallet,
+  X,
 } from "lucide-react";
 import PageHeader from "@/components/ui/PageHeader";
 import StatCard from "@/components/ui/StatCard";
@@ -42,6 +44,157 @@ interface MergeSuggestionGroup {
 
 type StatusTab = "ALL" | "DRAFT" | "ASSIGNED" | "IN_TRANSIT" | "DELIVERED" | "ISSUES" | "MASTER";
 
+interface MultiSelectOption {
+  value: string;
+  label: string;
+  count: number;
+}
+
+function MultiSelectDropdown({
+  label,
+  options,
+  selected,
+  onChange,
+}: {
+  label: string;
+  options: MultiSelectOption[];
+  selected: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function handleOutside(e: MouseEvent) {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [open]);
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter((o) => o.label.toLowerCase().includes(q));
+  }, [options, query]);
+
+  function toggleValue(val: string) {
+    onChange(selected.includes(val) ? selected.filter((x) => x !== val) : [...selected, val]);
+  }
+
+  return (
+    <div ref={containerRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+          selected.length > 0
+            ? "border-sky-500 bg-sky-50 text-sky-800 font-semibold"
+            : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+        }`}
+      >
+        <span>
+          {label}
+          {selected.length > 0 ? ` (${selected.length})` : ` (${options.length})`}
+        </span>
+        {selected.length > 0 && (
+          <span
+            role="button"
+            tabIndex={0}
+            onClick={(e) => {
+              e.stopPropagation();
+              onChange([]);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.stopPropagation();
+                onChange([]);
+              }
+            }}
+            className="rounded-full p-0.5 hover:bg-sky-200/70"
+            title="Xóa lọc"
+          >
+            <X size={11} />
+          </span>
+        )}
+        <ChevronDown size={13} className="text-slate-400" />
+      </button>
+
+      {open && (
+        <div className="absolute right-0 z-30 mt-1 w-72 rounded border border-slate-300 bg-white shadow-lg">
+          <div className="border-b border-slate-200 p-2">
+            <div className="relative">
+              <Search
+                size={12}
+                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={`Tìm ${label.toLowerCase()}...`}
+                className="w-full rounded border border-slate-300 py-1 pl-6 pr-2 text-xs text-slate-800 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+            <div className="mt-1.5 flex items-center justify-between text-[10px]">
+              <button
+                type="button"
+                onClick={() => onChange(visible.map((v) => v.value))}
+                className="font-semibold text-sky-700 hover:underline"
+              >
+                Chọn tất cả ({visible.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => onChange([])}
+                className="font-semibold text-rose-600 hover:underline"
+              >
+                Bỏ chọn
+              </button>
+            </div>
+          </div>
+          <div className="max-h-56 overflow-y-auto py-1">
+            {visible.length === 0 ? (
+              <div className="px-3 py-3 text-center text-xs text-slate-400">
+                Không có dữ liệu phù hợp.
+              </div>
+            ) : (
+              visible.map((opt) => {
+                const checked = selected.includes(opt.value);
+                return (
+                  <label
+                    key={opt.value}
+                    className={`flex cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-xs hover:bg-sky-50 ${
+                      checked ? "bg-sky-50/70 font-semibold text-sky-900" : "text-slate-700"
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleValue(opt.value)}
+                        className="h-3.5 w-3.5 shrink-0 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                      />
+                      <span className="truncate">{opt.label}</span>
+                    </span>
+                    <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                      {opt.count} DO
+                    </span>
+                  </label>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function DeliveryOrdersPage() {
   const [orders, setOrders] = useState<DeliveryOrderRecord[]>([]);
   const [suggestions, setSuggestions] = useState<MergeSuggestionGroup[]>([]);
@@ -50,6 +203,8 @@ export default function DeliveryOrdersPage() {
   const [toast, setToast] = useState("");
 
   const [activeTab, setActiveTab] = useState<StatusTab>("ALL");
+  const [selectedStores, setSelectedStores] = useState<string[]>([]);
+  const [selectedSuppliers, setSelectedSuppliers] = useState<string[]>([]);
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
 
@@ -108,6 +263,32 @@ export default function DeliveryOrdersPage() {
     return { total: activeOrders.length, draft, inFlight, delivered, totalCod };
   }, [activeOrders]);
 
+  const storeOptions = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; count: number }>();
+    for (const o of activeOrders) {
+      const key = o.store_id ? `STORE:${o.store_id}` : `CUST:${(o.customer_code || "").toUpperCase()}`;
+      if (!key || key === "CUST:") continue;
+      const label = o.store_name || o.customer_name || o.customer_code || "Chưa rõ";
+      const prev = map.get(key);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        map.set(key, { key, label, count: 1 });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }, [activeOrders]);
+
+  const supplierOptions = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const o of activeOrders) {
+      for (const sup of o.suppliers || []) {
+        map.set(sup, (map.get(sup) || 0) + 1);
+      }
+    }
+    return Array.from(map.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [activeOrders]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return activeOrders.filter((o) => {
@@ -118,6 +299,16 @@ export default function DeliveryOrdersPage() {
       if (activeTab === "ISSUES" && !["PARTIAL_DELIVERED", "FAILED"].includes(o.status)) return false;
       if (activeTab === "MASTER" && !o.is_master) return false;
 
+      if (selectedStores.length > 0) {
+        const key = o.store_id ? `STORE:${o.store_id}` : `CUST:${(o.customer_code || "").toUpperCase()}`;
+        if (!selectedStores.includes(key)) return false;
+      }
+
+      if (selectedSuppliers.length > 0) {
+        const doSuppliers = o.suppliers || [];
+        if (!selectedSuppliers.some((sup) => doSuppliers.includes(sup))) return false;
+      }
+
       if (!q) return true;
       return (
         (o.code || "").toLowerCase().includes(q) ||
@@ -127,10 +318,11 @@ export default function DeliveryOrdersPage() {
         (o.employee_code || "").toLowerCase().includes(q) ||
         (o.employee_name || "").toLowerCase().includes(q) ||
         (o.delivery_request_code || "").toLowerCase().includes(q) ||
+        (o.suppliers || []).some((s) => s.toLowerCase().includes(q)) ||
         o.sources.some((s) => (s.order_number || "").toLowerCase().includes(q))
       );
     });
-  }, [activeOrders, activeTab, search]);
+  }, [activeOrders, activeTab, selectedStores, selectedSuppliers, search]);
 
   const selectedRecords = useMemo(
     () => activeOrders.filter((o) => selectedIds.includes(o.id)),
@@ -243,7 +435,7 @@ export default function DeliveryOrdersPage() {
                 className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
               >
                 <Truck size={13} />
-                Xếp lên Xe / Tạo PXK ({selectedRecords.length})
+                Bố trí NVGH &amp; Check FEFO ({selectedRecords.length})
               </button>
             )}
             <button
@@ -390,18 +582,48 @@ export default function DeliveryOrdersPage() {
           ))}
         </div>
 
-        <div className="relative w-full sm:w-72">
-          <Search
-            size={14}
-            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+        <div className="flex flex-wrap items-center gap-2">
+          <MultiSelectDropdown
+            label="Cửa hàng"
+            options={storeOptions.map((st) => ({
+              value: st.key,
+              label: st.label,
+              count: st.count,
+            }))}
+            selected={selectedStores}
+            onChange={(next) => {
+              setSelectedStores(next);
+              setSelectedIds([]);
+            }}
           />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Tìm mã DO, số đơn SO, cửa hàng, NVGH..."
-            className="w-full rounded border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+
+          <MultiSelectDropdown
+            label="Nhà cung cấp"
+            options={supplierOptions.map(([sup, count]) => ({
+              value: sup,
+              label: sup,
+              count,
+            }))}
+            selected={selectedSuppliers}
+            onChange={(next) => {
+              setSelectedSuppliers(next);
+              setSelectedIds([]);
+            }}
           />
+
+          <div className="relative w-full sm:w-64">
+            <Search
+              size={14}
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+            />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Tìm mã DO, số đơn SO, cửa hàng, NVGH..."
+              className="w-full rounded border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+            />
+          </div>
         </div>
       </div>
 
@@ -494,6 +716,18 @@ export default function DeliveryOrdersPage() {
                         <div className="max-w-[200px] truncate font-mono text-[10px] text-slate-700">
                           {d.sources.map((s) => s.order_number).join(", ")}
                         </div>
+                        {(d.suppliers || []).length > 0 && (
+                          <div className="mt-0.5 flex flex-wrap gap-1">
+                            {(d.suppliers || []).map((sup) => (
+                              <span
+                                key={sup}
+                                className="rounded border border-amber-200 bg-amber-50 px-1 py-0.2 text-[9px] font-semibold text-amber-800"
+                              >
+                                {sup}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2">
                         <div className="font-medium text-slate-800">
@@ -547,9 +781,11 @@ export default function DeliveryOrdersPage() {
       <DispatchDeliveryOrdersModal
         selectedDOs={dispatchDOs}
         onClose={() => setDispatchDOs([])}
-        onDispatched={(drCode, count) => {
+        onDispatched={(drCode, count, submittedToWarehouse) => {
           setToast(
-            `Đã xếp ${count} Lệnh Giao Hàng lên xe & tự động tạo Phiếu Xuất Kho ${drCode} (không cần Excel).`
+            submittedToWarehouse
+              ? `Đã kiểm tra FEFO, bố trí NVGH cho ${count} DO & gửi thẳng yêu cầu ${drCode} tới Thủ kho!`
+              : `Đã lưu nháp Phiếu Xuất Kho ${drCode} cho ${count} DO.`
           );
           void loadData();
         }}

@@ -58,6 +58,7 @@ class DeliveryOrderOut(BaseModel):
     created_by: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+    suppliers: List[str] = Field(default_factory=list)
     sources: List[DeliveryOrderSourceOut] = Field(default_factory=list)
     items: List[DeliveryOrderItemOut] = Field(default_factory=list)
 
@@ -123,14 +124,73 @@ class DispatchDOsToRequestPayload(BaseModel):
     driver_id: Optional[int] = None
     route_code: Optional[str] = Field(default=None, max_length=60)
     note: Optional[str] = Field(default=None, max_length=255)
+    submit_to_warehouse: bool = True
 
 
 class DispatchDOsResultOut(BaseModel):
     delivery_request_id: int
     delivery_request_code: str
+    delivery_request_status: str = "DRAFT"
+    submitted_to_warehouse: bool = False
     assigned_do_count: int
     total_qty: int
     total_amount: float
+
+
+class DispatchPreviewRequest(BaseModel):
+    delivery_order_ids: List[int] = Field(min_length=1)
+    warehouse_id: int = Field(gt=0)
+    employee_id: Optional[int] = None
+
+
+class DispatchPreviewPickOut(BaseModel):
+    lot_id: Optional[int] = None
+    location_code: Optional[str] = None
+    lot_number: Optional[str] = None
+    expiry_date: Optional[datetime] = None
+    quantity: int = 0
+    cartons: int = 0
+    loose_boxes: int = 0
+    allocation_strategy: str = "DETERMINISTIC_STOCK"
+
+
+class DispatchPreviewItemOut(BaseModel):
+    product_id: int
+    sku: str
+    product_name: str
+    boxes_per_carton: int = 1
+    quantity: int
+    cartons: int = 0
+    loose_boxes: int = 0
+    available_quantity: int = 0
+    planned_quantity: int = 0
+    shortage_quantity: int = 0
+    picks: List[DispatchPreviewPickOut] = Field(default_factory=list)
+
+
+class DispatchEmployeeDebtPreviewOut(BaseModel):
+    employee_id: int
+    employee_code: str
+    employee_name: str
+    current_debt: float = 0.0
+    pending_delivery_debt: float = 0.0
+    trip_amount: float = 0.0
+    projected_debt: float = 0.0
+    debt_limit: float = 500000000.0
+    is_over_limit: bool = False
+
+
+class DispatchPreviewOut(BaseModel):
+    warehouse_id: int
+    total_dos: int = 0
+    total_orders: int = 0
+    total_qty: int = 0
+    total_amount: float = 0.0
+    items: List[DispatchPreviewItemOut] = Field(default_factory=list)
+    employee_debt: Optional[DispatchEmployeeDebtPreviewOut] = None
+    can_submit: bool = False
+    errors: List[str] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
 
 
 class UpdateDOStatusRequest(BaseModel):

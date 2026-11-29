@@ -20,9 +20,11 @@ from app.services.delivery_order_service import (
     cancel_draft_dos_for_order,
     create_dos_from_orders,
     dispatch_dos_to_delivery_request,
+    list_delivery_orders,
     list_merge_suggestions,
     merge_all_suggestions,
     merge_delivery_orders,
+    preview_dispatch_dos,
     split_delivery_order,
     unmerge_delivery_order,
     update_delivery_order_status,
@@ -48,8 +50,8 @@ def db():
 
         loc = WarehouseLocation(warehouse_id=wh.id, code="A-01", name="Ke A1", is_active=True)
         cust = Customer(code="KH01", name="Tap Hoa Minh Anh", type="RETAIL", store_id=store.id, status="active")
-        p1 = Product(sku="SP01", name="Sua Tuoi 1L", category_id=cat.id, unit_id=unit.id, boxes_per_carton=12)
-        p2 = Product(sku="SP02", name="Sua Chua 100g", category_id=cat.id, unit_id=unit.id, boxes_per_carton=48)
+        p1 = Product(sku="SP01", name="Sua Tuoi 1L", supplier="Vinamilk", category_id=cat.id, unit_id=unit.id, boxes_per_carton=12)
+        p2 = Product(sku="SP02", name="Sua Chua 100g", supplier="Nazzy", category_id=cat.id, unit_id=unit.id, boxes_per_carton=48)
         session.add_all([loc, cust, p1, p2])
         session.flush()
 
@@ -155,17 +157,37 @@ def test_create_merge_unmerge_split_and_dispatch_delivery_orders(db):
     assert len(split_res) == 2
     assert sorted([split_res[0].total_qty, split_res[1].total_qty]) == [5, 7]
 
-    # 6. Xếp DO còn lại lên xe -> tự sinh Phiếu Xuất Kho (không cần Excel!)
+    # 6. Kiểm tra Tồn kho + FEFO + Công nợ NVGH trước khi gửi yêu cầu tới Thủ kho
     do2 = unmerged[1]
+    filtered_by_sup = list_delivery_orders(session, status="DRAFT", store_id=ctx["store"].id, supplier="Nazzy")
+    assert len(filtered_by_sup) == 1
+    assert filtered_by_sup[0].id == do2.id
+
+    preview = preview_dispatch_dos(
+        session,
+        delivery_order_ids=[do2.id],
+        warehouse_id=ctx["wh"].id,
+        employee_id=ctx["emp"].id,
+    )
+    assert preview["can_submit"] is True
+    assert len(preview["items"]) == 1
+    assert preview["items"][0]["shortage_quantity"] == 0
+    assert len(preview["items"][0]["picks"]) == 1
+    assert preview["employee_debt"]["employee_code"] == "NV-GH1"
+
+    # Gửi yêu cầu trực tiếp tới Thủ kho (submit_to_warehouse=True -> SUBMITTED & giữ lô FEFO)
     dispatched = dispatch_dos_to_delivery_request(
         session,
         delivery_order_ids=[do2.id],
         warehouse_id=ctx["wh"].id,
         employee_id=ctx["emp"].id,
         created_by="admin",
+        submit_to_warehouse=True,
     )
     assert dispatched["assigned_do_count"] == 1
     assert dispatched["delivery_request_code"].startswith("DR-")
+    assert dispatched["submitted_to_warehouse"] is True
+    assert dispatched["delivery_request_status"] == "SUBMITTED"
 
     refreshed_do2 = session.get(DeliveryOrder, do2.id)
     assert refreshed_do2.status == "ASSIGNED"

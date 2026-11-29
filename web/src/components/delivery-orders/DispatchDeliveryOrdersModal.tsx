@@ -1,7 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, Loader2, Truck, X } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+  Truck,
+  X,
+} from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
 import { formatNumber, formatVNDFull } from "@/lib/format";
 import type { DeliveryOrderRecord } from "./DeliveryOrderDetailModal";
@@ -29,14 +37,71 @@ interface VehicleOpt {
   default_driver_id: number | null;
 }
 
+interface DispatchPreviewPick {
+  lot_id: number | null;
+  location_code: string | null;
+  lot_number: string | null;
+  expiry_date: string | null;
+  quantity: number;
+  cartons: number;
+  loose_boxes: number;
+  allocation_strategy: string;
+}
+
+interface DispatchPreviewItem {
+  product_id: number;
+  sku: string;
+  product_name: string;
+  boxes_per_carton: number;
+  quantity: number;
+  cartons: number;
+  loose_boxes: number;
+  available_quantity: number;
+  planned_quantity: number;
+  shortage_quantity: number;
+  picks: DispatchPreviewPick[];
+}
+
+interface DispatchEmployeeDebtPreview {
+  employee_id: number;
+  employee_code: string;
+  employee_name: string;
+  current_debt: number;
+  pending_delivery_debt: number;
+  trip_amount: number;
+  projected_debt: number;
+  debt_limit: number;
+  is_over_limit: boolean;
+}
+
+interface DispatchPreview {
+  warehouse_id: number;
+  total_dos: number;
+  total_orders: number;
+  total_qty: number;
+  total_amount: number;
+  items: DispatchPreviewItem[];
+  employee_debt: DispatchEmployeeDebtPreview | null;
+  can_submit: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
 interface DispatchDeliveryOrdersModalProps {
   selectedDOs: DeliveryOrderRecord[];
   onClose: () => void;
-  onDispatched: (drCode: string, count: number) => void;
+  onDispatched: (drCode: string, count: number, submittedToWarehouse?: boolean) => void;
 }
 
 const inputCls =
   "w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:bg-slate-100";
+
+function fmtDateShort(iso: string | null): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
+}
 
 export default function DispatchDeliveryOrdersModal({
   selectedDOs,
@@ -53,12 +118,18 @@ export default function DispatchDeliveryOrdersModal({
   const [driverId, setDriverId] = useState<string>("");
   const [routeCode, setRouteCode] = useState("");
   const [note, setNote] = useState("");
+  const [submitToWarehouse, setSubmitToWarehouse] = useState(true);
+
+  const [preview, setPreview] = useState<DispatchPreview | null>(null);
+  const [checkingFefo, setCheckingFefo] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (selectedDOs.length === 0) return;
     setError("");
+    setPreview(null);
+    setSubmitToWarehouse(true);
     async function loadOptions() {
       try {
         const [whRes, empRes, vehRes] = await Promise.all([
@@ -86,6 +157,41 @@ export default function DispatchDeliveryOrdersModal({
     void loadOptions();
   }, [selectedDOs.length]);
 
+  const runStockAndFefoCheck = useCallback(async () => {
+    if (selectedDOs.length === 0 || !warehouseId) {
+      setPreview(null);
+      return;
+    }
+    setCheckingFefo(true);
+    setError("");
+    try {
+      const res = await apiFetch(`${API_URL}/delivery-orders/preview-dispatch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          delivery_order_ids: selectedDOs.map((d) => d.id),
+          warehouse_id: Number(warehouseId),
+          employee_id: employeeId ? Number(employeeId) : undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail ?? "Không thể kiểm tra tồn kho & FEFO.");
+      }
+      setPreview(data);
+    } catch (e) {
+      setPreview(null);
+      setError(e instanceof Error ? e.message : "Lỗi kiểm tra tồn kho & FEFO.");
+    } finally {
+      setCheckingFefo(false);
+    }
+  }, [selectedDOs, warehouseId, employeeId]);
+
+  useEffect(() => {
+    if (selectedDOs.length === 0 || !warehouseId) return;
+    void runStockAndFefoCheck();
+  }, [selectedDOs.length, warehouseId, employeeId, runStockAndFefoCheck]);
+
   if (selectedDOs.length === 0) return null;
 
   const totalQty = selectedDOs.reduce((s, d) => s + Number(d.total_qty || 0), 0);
@@ -96,6 +202,10 @@ export default function DispatchDeliveryOrdersModal({
     e.preventDefault();
     if (!warehouseId || !employeeId) {
       setError("Vui lòng chọn Kho xuất và Nhân viên giao hàng (NVGH).");
+      return;
+    }
+    if (submitToWarehouse && preview && !preview.can_submit) {
+      setError("Không đủ tồn kho FEFO để gửi trực tiếp tới thủ kho. Vui lòng kiểm tra các dòng thiếu hàng.");
       return;
     }
     setSubmitting(true);
@@ -112,16 +222,21 @@ export default function DispatchDeliveryOrdersModal({
           driver_id: driverId ? Number(driverId) : undefined,
           route_code: routeCode.trim() || undefined,
           note: note.trim() || undefined,
+          submit_to_warehouse: submitToWarehouse,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.detail ?? "Không thể xếp xe & tạo Phiếu Xuất Kho.");
+        throw new Error(data.detail ?? "Không thể gửi yêu cầu xuất kho.");
       }
-      onDispatched(data.delivery_request_code, data.assigned_do_count);
+      onDispatched(
+        data.delivery_request_code,
+        data.assigned_do_count,
+        Boolean(data.submitted_to_warehouse)
+      );
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Lỗi xếp xe.");
+      setError(err instanceof Error ? err.message : "Lỗi gửi yêu cầu xuất kho.");
     } finally {
       setSubmitting(false);
     }
@@ -131,14 +246,14 @@ export default function DispatchDeliveryOrdersModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-2xl border border-slate-400 bg-white shadow-lg"
+        className="flex max-h-[92vh] w-full max-w-4xl flex-col border border-slate-400 bg-white shadow-lg"
       >
         {/* Header */}
         <div className="flex items-center justify-between bg-[#14263d] px-3 py-2 text-white">
           <div className="flex items-center gap-2">
             <Truck size={17} className="text-red-500" />
             <h2 className="text-xs font-bold uppercase tracking-wide text-white">
-              Xếp Lệnh Giao Hàng lên Xe &amp; Tạo Phiếu Xuất Kho (Không cần Excel)
+              Bố trí NVGH · Kiểm tra Tồn kho &amp; FEFO · Gửi yêu cầu tới Thủ kho
             </h2>
           </div>
           <button
@@ -151,7 +266,7 @@ export default function DispatchDeliveryOrdersModal({
         </div>
 
         {/* Body */}
-        <div className="space-y-2.5 px-3 py-2.5">
+        <div className="flex-1 overflow-y-auto space-y-2.5 px-3 py-2.5">
           {error && (
             <div className="flex items-center gap-2 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
               <AlertTriangle size={14} className="shrink-0" />
@@ -177,10 +292,11 @@ export default function DispatchDeliveryOrdersModal({
             </div>
           </div>
 
-          <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2">
+          {/* Bước 1: Bố trí Kho, NVGH, Xe */}
+          <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2 xl:grid-cols-3">
             <div>
               <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                Kho xuất hàng *
+                1. Kho xuất hàng *
               </label>
               <select
                 required
@@ -199,7 +315,7 @@ export default function DispatchDeliveryOrdersModal({
 
             <div>
               <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                Nhân viên giao hàng (NVGH ghi công nợ) *
+                2. Nhân viên giao hàng (NVGH) *
               </label>
               <select
                 required
@@ -207,7 +323,7 @@ export default function DispatchDeliveryOrdersModal({
                 onChange={(e) => setEmployeeId(e.target.value)}
                 className={inputCls}
               >
-                <option value="">-- Chọn NVGH --</option>
+                <option value="">-- Chọn NVGH tiếp nhận --</option>
                 {employees.map((emp) => (
                   <option key={emp.id} value={emp.id}>
                     {emp.code} - {emp.name} {emp.position ? `(${emp.position})` : ""}
@@ -274,57 +390,175 @@ export default function DispatchDeliveryOrdersModal({
 
             <div>
               <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                Ghi chú chuyến xe
+                Ghi chú gửi thủ kho
               </label>
               <input
                 type="text"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="VD: Chuyến 1 xuất lúc 7h30..."
+                placeholder="VD: Chuyến 1 xuất gấp..."
                 className={inputCls}
               />
             </div>
           </div>
 
-          <div className="max-h-36 overflow-y-auto rounded border border-slate-200">
-            <table className="w-full border-collapse text-left">
-              <thead className="sticky top-0 bg-slate-100 text-[10px] font-semibold text-slate-600">
-                <tr>
-                  <th className="px-2 py-1">Mã DO</th>
-                  <th className="px-2 py-1">Cửa hàng / KH</th>
-                  <th className="px-2 py-1 text-center">Đơn con</th>
-                  <th className="px-2 py-1 text-center">SL</th>
-                  <th className="px-2 py-1 text-right">Tiền COD</th>
-                </tr>
-              </thead>
-              <tbody>
-                {selectedDOs.map((d) => (
-                  <tr
-                    key={d.id}
-                    className="border-b border-slate-100 text-[11px] even:bg-amber-50/40"
-                  >
-                    <td className="px-2 py-1 font-mono font-bold text-slate-800">{d.code}</td>
-                    <td className="px-2 py-1 text-slate-700">
-                      {d.store_name || d.customer_name || d.customer_code || "—"}
-                    </td>
-                    <td className="px-2 py-1 text-center">{d.order_count}</td>
-                    <td className="px-2 py-1 text-center font-semibold">
-                      {formatNumber(d.total_qty)}
-                    </td>
-                    <td className="px-2 py-1 text-right font-semibold text-slate-800">
-                      {formatVNDFull(d.total_amount)}
-                    </td>
-                  </tr>
+          {/* Kiểm tra hạn mức công nợ NVGH */}
+          {preview?.employee_debt && (
+            <div
+              className={`rounded border px-3 py-2 text-xs ${
+                preview.employee_debt.is_over_limit
+                  ? "border-amber-300 bg-amber-50 text-amber-900"
+                  : "border-emerald-200 bg-emerald-50/60 text-emerald-900"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold">
+                  Công nợ NVGH {preview.employee_debt.employee_code} ({preview.employee_debt.employee_name}):
+                </span>
+                <span>
+                  Hiện tại: <strong>{formatVNDFull(preview.employee_debt.current_debt)}</strong> ·
+                  Chờ xuất: <strong>{formatVNDFull(preview.employee_debt.pending_delivery_debt)}</strong> ·
+                  Dự kiến sau chuyến:{" "}
+                  <strong className={preview.employee_debt.is_over_limit ? "text-red-700" : "text-emerald-700"}>
+                    {formatVNDFull(preview.employee_debt.projected_debt)}
+                  </strong>{" "}
+                  / HM {formatVNDFull(preview.employee_debt.debt_limit)}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Bước 2: Kiểm tra Tồn kho & Kế hoạch FEFO */}
+          <div className="overflow-hidden rounded border border-slate-300">
+            <div className="flex items-center justify-between border-b border-sky-100 bg-sky-50/70 px-3 py-1.5">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase text-sky-800">
+                <ShieldCheck size={13} />
+                Kiểm tra Tồn kho &amp; Phân bổ FEFO theo Lô / Vị trí / HSD
+              </span>
+              <button
+                type="button"
+                disabled={checkingFefo || !warehouseId}
+                onClick={() => void runStockAndFefoCheck()}
+                className="inline-flex items-center gap-1 rounded border border-sky-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-sky-700 hover:bg-sky-50"
+              >
+                <RefreshCw size={11} className={checkingFefo ? "animate-spin" : ""} />
+                Kiểm tra lại FEFO
+              </button>
+            </div>
+
+            {preview && preview.errors.length > 0 && (
+              <div className="border-b border-red-200 bg-red-50 px-3 py-1.5 text-[11px] text-red-700">
+                {preview.errors.map((e, i) => (
+                  <div key={i}>• {e}</div>
                 ))}
-              </tbody>
-            </table>
+              </div>
+            )}
+
+            <div className="max-h-56 overflow-y-auto">
+              <table className="w-full border-collapse text-left">
+                <thead className="sticky top-0 bg-slate-100 text-[10px] font-semibold text-slate-600">
+                  <tr>
+                    <th className="px-2 py-1.5">Mã NPP</th>
+                    <th className="px-2 py-1.5">Sản phẩm</th>
+                    <th className="px-2 py-1.5 text-center">SL Yêu cầu</th>
+                    <th className="px-2 py-1.5 text-center">Tồn khả dụng</th>
+                    <th className="px-2 py-1.5 text-center">Kết quả</th>
+                    <th className="px-2 py-1.5">Lô FEFO dự kiến xuất (Vị trí · Lô · HSD · SL)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {checkingFefo ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-xs text-slate-500">
+                        <Loader2 size={14} className="mr-1.5 inline animate-spin text-sky-600" />
+                        Đang kiểm tra tồn kho &amp; chạy phân bổ FEFO...
+                      </td>
+                    </tr>
+                  ) : !preview || preview.items.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-xs text-slate-400">
+                        Chọn Kho xuất để kiểm tra tồn kho &amp; lô FEFO.
+                      </td>
+                    </tr>
+                  ) : (
+                    preview.items.map((it) => {
+                      const ok = it.shortage_quantity === 0;
+                      return (
+                        <tr
+                          key={it.product_id}
+                          className={`border-b border-slate-100 text-[11px] ${
+                            ok ? "even:bg-amber-50/40" : "bg-red-50/70"
+                          }`}
+                        >
+                          <td className="px-2 py-1.5 font-mono font-semibold text-slate-700">
+                            {it.sku}
+                          </td>
+                          <td className="px-2 py-1.5 text-slate-800">{it.product_name}</td>
+                          <td className="px-2 py-1.5 text-center font-semibold">
+                            {formatNumber(it.quantity)}
+                            <div className="text-[10px] font-normal text-slate-500">
+                              ({it.cartons}T {it.loose_boxes}L)
+                            </div>
+                          </td>
+                          <td className="px-2 py-1.5 text-center font-semibold text-slate-700">
+                            {formatNumber(it.available_quantity)}
+                          </td>
+                          <td className="px-2 py-1.5 text-center">
+                            {ok ? (
+                              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                Đủ hàng
+                              </span>
+                            ) : (
+                              <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
+                                Thiếu {formatNumber(it.shortage_quantity)}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-2 py-1.5 text-[10px] text-slate-600">
+                            {it.picks.length === 0 ? (
+                              <span className="text-red-600">Không có lô khả dụng</span>
+                            ) : (
+                              <div className="space-y-0.5">
+                                {it.picks.map((p, idx) => (
+                                  <div key={idx}>
+                                    <strong>{p.location_code || "KHO"}</strong>
+                                    {p.lot_number ? ` · Lô ${p.lot_number}` : ""}
+                                    {p.expiry_date ? ` · HSD ${fmtDateShort(p.expiry_date)}` : ""}
+                                    {" → "}
+                                    <strong className="text-sky-700">{formatNumber(p.quantity)}</strong>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
+
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+            <input
+              type="checkbox"
+              checked={submitToWarehouse}
+              onChange={(e) => setSubmitToWarehouse(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+            />
+            <span>
+              <strong>Gửi yêu cầu trực tiếp tới Thủ kho</strong> (khóa &amp; giữ đúng lô FEFO ngay, đẩy thẳng sang Hàng chờ xuất kho)
+            </span>
+          </label>
         </div>
 
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 border-t border-slate-300 bg-slate-100 px-3 py-2">
           <span className="text-[10px] text-slate-500">
-            Hệ thống sẽ tự động sinh Phiếu Xuất Kho (FEFO) và chuyển các DO sang <strong>Đã xếp xe</strong>.
+            {preview?.can_submit
+              ? "Tồn kho & FEFO đã hợp lệ — sẵn sàng gửi yêu cầu tới Thủ kho."
+              : "Kiểm tra đầy đủ tồn kho FEFO trước khi gửi yêu cầu xuất kho."}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -336,7 +570,13 @@ export default function DispatchDeliveryOrdersModal({
             </button>
             <button
               type="submit"
-              disabled={submitting || !warehouseId || !employeeId}
+              disabled={
+                submitting ||
+                checkingFefo ||
+                !warehouseId ||
+                !employeeId ||
+                (submitToWarehouse && (!preview || !preview.can_submit))
+              }
               className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               {submitting ? (
@@ -344,7 +584,7 @@ export default function DispatchDeliveryOrdersModal({
               ) : (
                 <CheckCircle2 size={13} />
               )}
-              Chốt chuyến &amp; Tạo Phiếu Xuất Kho
+              {submitToWarehouse ? "Xác nhận & Gửi yêu cầu tới Thủ kho" : "Lưu nháp Phiếu Xuất Kho"}
             </button>
           </div>
         </div>

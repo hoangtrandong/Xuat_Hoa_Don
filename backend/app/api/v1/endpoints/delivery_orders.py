@@ -10,6 +10,8 @@ from app.schemas.delivery_order import (
     DeliveryOrderOut,
     DispatchDOsResultOut,
     DispatchDOsToRequestPayload,
+    DispatchPreviewOut,
+    DispatchPreviewRequest,
     MergeDeliveryOrdersRequest,
     MergeSuggestionGroupOut,
     PendingOrderForDOOut,
@@ -26,6 +28,8 @@ def get_delivery_orders(
     status: Optional[str] = None,
     search: Optional[str] = None,
     employee_id: Optional[int] = None,
+    store_id: Optional[int] = None,
+    supplier: Optional[str] = None,
     is_master: Optional[bool] = None,
     limit: int = 150,
     db: Session = Depends(get_db),
@@ -35,6 +39,8 @@ def get_delivery_orders(
         status=status,
         search=search,
         employee_id=employee_id,
+        store_id=store_id,
+        supplier=supplier,
         is_master=is_master,
         limit=limit,
     )
@@ -134,6 +140,22 @@ def split_delivery_order(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.post("/preview-dispatch", response_model=DispatchPreviewOut)
+def preview_dispatch_dos(
+    payload: DispatchPreviewRequest,
+    db: Session = Depends(get_db),
+):
+    try:
+        return service.preview_dispatch_dos(
+            db,
+            delivery_order_ids=payload.delivery_order_ids,
+            warehouse_id=payload.warehouse_id,
+            employee_id=payload.employee_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.post("/dispatch-to-request", response_model=DispatchDOsResultOut)
 def dispatch_dos_to_request(
     payload: DispatchDOsToRequestPayload,
@@ -151,6 +173,7 @@ def dispatch_dos_to_request(
             route_code=payload.route_code,
             note=payload.note,
             created_by=current_user.username,
+            submit_to_warehouse=payload.submit_to_warehouse,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

@@ -504,6 +504,15 @@ class DeliveryOrder(Base):
     def store_name(self) -> str | None:
         return self.store.name if self.store else None
 
+    @property
+    def suppliers(self) -> list[str]:
+        seen: list[str] = []
+        for it in (self.items or []):
+            sup = (it.product.supplier or "").strip() if it.product else ""
+            if sup and sup not in seen:
+                seen.append(sup)
+        return seen
+
 
 class DeliveryOrderSource(Base):
     """Đơn hàng con (SO / DMS) nằm trong một Lệnh Giao Hàng (DO hoặc DO Tổng)."""

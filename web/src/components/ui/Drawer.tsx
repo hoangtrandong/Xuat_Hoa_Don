@@ -9,6 +9,7 @@ interface DrawerProps {
   subtitle?: string;
   size?: "lg" | "xl" | "2xl" | "4xl" | "5xl" | "6xl" | "7xl" | "wide" | "full";
   mode?: "modal" | "drawer";
+  footer?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -19,6 +20,7 @@ export default function Drawer({
   subtitle,
   size = "wide",
   mode = "modal",
+  footer,
   children,
 }: DrawerProps) {
   if (!open) return null;
@@ -58,6 +60,11 @@ export default function Drawer({
             </button>
           </header>
           <div className="flex-1 overflow-y-auto">{children}</div>
+          {footer && (
+            <footer className="flex-shrink-0 border-t border-slate-300 bg-slate-100 px-3.5 py-2">
+              {footer}
+            </footer>
+          )}
         </div>
       </div>
     );
@@ -92,6 +99,11 @@ export default function Drawer({
           </button>
         </header>
         <div className="flex-1 overflow-y-auto">{children}</div>
+        {footer && (
+          <footer className="flex-shrink-0 border-t border-slate-300 bg-slate-100 px-3.5 py-2">
+            {footer}
+          </footer>
+        )}
       </div>
     </div>
   );

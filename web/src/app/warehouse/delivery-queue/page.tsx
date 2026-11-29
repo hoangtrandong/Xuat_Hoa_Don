@@ -17,6 +17,10 @@ type DeliveryRequest = {
   id: number;
   code: string;
   warehouse_id: number;
+  vehicle_plate_number?: string | null;
+  driver_name?: string | null;
+  route_code?: string | null;
+  planned_weight_kg?: number | null;
   status: "DRAFT" | "SUBMITTED" | "RECEIVED" | "COMPLETED" | "CANCELLED";
   note: string | null;
   created_by: string | null;
@@ -47,6 +51,7 @@ type DeliveryRequest = {
     planned_allocations?: {
       location_code?: string | null;
       location_id?: number | null;
+      lot_id?: number | null;
       lot_number?: string | null;
       expiry_date?: string | null;
       quantity: number;
@@ -76,6 +81,8 @@ export default function DeliveryQueuePage() {
   const [selected, setSelected] = useState<DeliveryRequest | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<DeliveryRequest | null>(null);
   const [locationCodes, setLocationCodes] = useState<Record<number, string>>({});
+  const [warehouseNames, setWarehouseNames] = useState<Record<number, string>>({});
+  const [pickedRowKeys, setPickedRowKeys] = useState<Set<string>>(new Set());
   const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -104,7 +111,20 @@ export default function DeliveryQueuePage() {
     }
   }
 
-  useEffect(() => { load(); }, [statusFilter]);
+  useEffect(() => {
+    load();
+  }, [statusFilter]);
+
+  useEffect(() => {
+    apiFetch(`${API_URL}/inventory/warehouses/`)
+      .then((res) => (res.ok ? res.json() : []))
+      .then((whs: Array<{ id: number; code: string; name: string }>) => {
+        if (Array.isArray(whs)) {
+          setWarehouseNames(Object.fromEntries(whs.map((w) => [w.id, `${w.code} - ${w.name}`])));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   async function transition(id: number, action: "receive" | "complete" | "cancel") {
     setError(""); setMessage(""); setLoading(true);
@@ -133,6 +153,7 @@ export default function DeliveryQueuePage() {
       setSelected(request);
       setSelectedDetail(null);
       setLocationCodes({});
+      setPickedRowKeys(new Set());
       setDetailLoading(true);
       try {
         const [detailResponse, locationsResponse] = await Promise.all([
@@ -239,165 +260,59 @@ return (
         onRowClick={openRequest}
         emptyMessage="Không có yêu cầu xuất kho nào cần xử lý"
       />
-<Drawer size="4xl" open={selected !== null} onClose={() => { setSelected(null); setSelectedDetail(null); }} title="Chi tiết yêu cầu xuất kho" subtitle={selected?.code}>
-        {selected && (
-          <div className="p-5 space-y-5">
-            {detailLoading && (
-              <div className="rounded-lg bg-sky-50 px-3 py-2 text-sm text-sky-700">Đang tải kế hoạch lấy hàng và tồn giữ...</div>
-            )}
-            {(() => {
-              const detail = selectedDetail ?? selected;
-              const requested = detail.items.reduce((sum, item) => sum + item.quantity, 0);
-              const totalCartons = detail.items.reduce((sum, item) => sum + splitCartons(item.quantity, item.boxes_per_carton).cartons, 0);
-              const totalLoose = detail.items.reduce((sum, item) => sum + splitCartons(item.quantity, item.boxes_per_carton).looseBoxes, 0);
-              const allocated = detail.items.reduce((sum, item) => sum + (item.allocations ?? []).reduce((total, allocation) => total + allocation.allocated_quantity, 0), 0);
-              const planned = detail.items.reduce((sum, item) => {
-                const itemPlan = (item.planned_allocations ?? []).reduce((total, allocation) => total + allocation.quantity, 0);
-                return sum + (itemPlan || (item.allocations ?? []).reduce((total, allocation) => total + allocation.allocated_quantity, 0));
-              }, 0);
-              const shortage = detail.items.reduce((sum, item) => sum + item.shortage_quantity, 0);
-              return (
-                <div className="space-y-2">
-                  <div className="grid grid-cols-3 gap-2 p-3 bg-gradient-to-r from-sky-50 to-indigo-50/40 rounded-xl border border-sky-100">
-                    <div className="text-center">
-                      <span className="text-[11px] font-semibold text-sky-800 uppercase block">Thùng nguyên</span>
-                      <span className="text-xl font-black text-sky-950 mt-0.5 block">{totalCartons.toLocaleString("vi-VN")} <span className="text-xs font-normal text-sky-700">thùng</span></span>
-                    </div>
-                    <div className="text-center border-x border-sky-200/60">
-                      <span className="text-[11px] font-semibold text-amber-800 uppercase block">Hộp lẻ</span>
-                      <span className="text-xl font-black text-amber-950 mt-0.5 block">{totalLoose.toLocaleString("vi-VN")} <span className="text-xs font-normal text-amber-700">hộp</span></span>
-                    </div>
-                    <div className="text-center">
-                      <span className="text-[11px] font-semibold text-gray-600 uppercase block">Tổng quy đổi</span>
-                      <span className="text-xl font-black text-gray-900 mt-0.5 block">{requested.toLocaleString("vi-VN")} <span className="text-xs font-normal text-gray-500">hộp</span></span>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className="rounded-lg bg-sky-50 px-3 py-2"><p className="text-xs text-sky-600">Phân bổ lấy hàng</p><p className="font-bold text-sky-800">{planned} hộp</p></div>
-                    <div className="rounded-lg bg-emerald-50 px-3 py-2"><p className="text-xs text-emerald-600">Đã giữ cho yêu cầu</p><p className="font-bold text-emerald-800">{allocated} hộp</p><p className="text-[10px] text-emerald-700">Chưa trừ tồn vật lý</p></div>
-                    <div className={`rounded-lg px-3 py-2 ${shortage > 0 ? "bg-red-50" : "bg-gray-50"}`}><p className={`text-xs ${shortage > 0 ? "text-red-600" : "text-gray-500"}`}>Còn thiếu</p><p className={`font-bold ${shortage > 0 ? "text-red-700" : "text-gray-900"}`}>{shortage} hộp</p></div>
-                  </div>
-                </div>
-              );
-            })()}
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-full bg-sky-500 flex items-center justify-center flex-shrink-0">
-                <ClipboardList size={20} className="text-white" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="font-bold text-gray-900 text-sm truncate">{selected.code}</p>
-                <p className="text-xs text-gray-400">Kho #{selected.warehouse_id} · {selected.items.length} SKU</p>
-              </div>
-              <Badge variant={statusVariant[selected.status] ?? "default"}>{statusLabel[selected.status]}</Badge>
-            </div>
-
-            {selected.note && (
-              <div className="rounded-xl bg-gray-50 px-4 py-3">
-                <p className="text-xs text-gray-400 mb-1">Ghi chú</p>
-                <p className="text-sm text-gray-700">{selected.note}</p>
-              </div>
-            )}
-
-            <div>
-              <h4 className="text-sm font-semibold text-gray-700 mb-2">Danh sách sản phẩm</h4>
-              <div className="rounded-xl border border-gray-100 divide-y divide-gray-50">
-                {(selectedDetail ?? selected).items.map((item) => (
-                  <div key={item.id} className="px-4 py-3">
-                    <div className="flex items-center justify-between">
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium text-gray-800 truncate">{item.product_name}</p>
-                        <p className="text-xs text-gray-400">{item.sku}</p>
-                      </div>
-                      <div className="text-right">
-                        <p className="text-sm font-bold text-gray-900">{formatQuantity(item.quantity, item.boxes_per_carton)}</p>
-                        <p className="text-xs text-gray-400">Yêu cầu · 1T = {item.boxes_per_carton}H</p>
-                      </div>
-                    </div>
-                    {(item.planned_allocations?.length || item.allocations?.length) ? (
-                      <div className="ml-4 mt-2 overflow-x-auto rounded-lg border border-gray-100 text-xs">
-                        <div className="grid min-w-[680px] grid-cols-[minmax(85px,.85fr)_minmax(140px,1.35fr)_minmax(80px,.8fr)_minmax(120px,1.25fr)_minmax(100px,1.1fr)] gap-3 bg-gray-50 px-3 py-2 font-medium text-gray-500">
-                          <span>Vị trí</span><span>Lot</span><span>HSD</span><span className="text-right">Số lượng lấy</span><span className="text-right">Trạng thái</span>
-                        </div>
-                        {(item.planned_allocations ?? []).map((allocation, allocationIndex) => {
-                          const actual = (item.allocations ?? []).find((pick) => (
-                            (allocation.location_id != null && pick.location_id === allocation.location_id
-                              || allocation.location_code != null && pick.location_code === allocation.location_code)
-                            && pick.expiry_date === allocation.expiry_date
-                            && (allocation.lot_number == null || pick.lot_number == null || pick.lot_number === allocation.lot_number)
-                          ));
-                          return (
-                            <div key={`${allocationIndex}-${allocation.location_code}`} className="grid min-w-[680px] grid-cols-[minmax(85px,.85fr)_minmax(140px,1.35fr)_minmax(80px,.8fr)_minmax(120px,1.25fr)_minmax(100px,1.1fr)] gap-3 border-t border-gray-100 px-3 py-2 text-gray-700">
-                              <span>{displayLocation(allocation.location_code, allocation.location_id)}</span>
-                              <span>{allocation.lot_number ?? "—"}</span>
-                              <span>{allocation.expiry_date ? new Date(allocation.expiry_date).toLocaleDateString("vi-VN") : "—"}</span>
-                              <span className="text-right">{formatQuantity(allocation.quantity, item.boxes_per_carton)}</span>
-                              <span className={`text-right font-semibold ${actual && actual.allocated_quantity === allocation.quantity ? "text-emerald-600" : "text-amber-600"}`}>{actual ? (actual.allocated_quantity === allocation.quantity ? "Khớp" : "Đã thay đổi") : "Chưa giữ"}</span>
-                            </div>
-                          );
-                        })}
-                        {!item.planned_allocations?.length && (item.allocations ?? []).map((allocation) => (
-                          <div key={`actual-${allocation.allocation_sequence}`} className="grid min-w-[680px] grid-cols-[minmax(85px,.85fr)_minmax(140px,1.35fr)_minmax(80px,.8fr)_minmax(120px,1.25fr)_minmax(100px,1.1fr)] gap-3 border-t border-gray-100 px-3 py-2 text-gray-700">
-                            <span>{displayLocation(allocation.location_code, allocation.location_id)}</span>
-                            <span>{allocation.lot_number ?? "—"}</span>
-                            <span>{allocation.expiry_date ? new Date(allocation.expiry_date).toLocaleDateString("vi-VN") : "—"}</span>
-                            <span className="text-right">{formatQuantity(allocation.allocated_quantity, item.boxes_per_carton)}</span>
-                            <span className="text-right font-semibold text-emerald-600">Đã giữ</span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {((selectedDetail as any)?.employee_summaries?.length ?? 0) > 0 && (
-              <div className="rounded-xl border border-sky-100 bg-sky-50/40 p-4 space-y-2">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-semibold text-sky-900 uppercase tracking-wider">
-                    Ghi nợ nhân viên khi Hoàn tất xuất kho
-                  </h4>
-                  <span className="text-xs font-medium text-sky-700">
-                    {(selectedDetail as any).employee_summaries.length} nhân viên
-                  </span>
-                </div>
-                <div className="space-y-1.5">
-                  {(selectedDetail as any).employee_summaries.map((s: any, idx: number) => (
-                    <div key={idx} className="flex items-center justify-between text-xs py-1 border-b border-sky-100 last:border-0">
-                      <span className="font-medium text-gray-800">{s.employee_code} ({s.employee_name || "—"}):</span>
-                      <span className="font-mono font-semibold text-gray-900">
-                        {Number(s.amount).toLocaleString("vi-VN")} đ
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <button
-              onClick={() => setPrintModalOpen(true)}
-              className="w-full rounded-lg bg-gray-900 hover:bg-gray-800 text-white py-2.5 text-sm font-semibold transition-colors flex items-center justify-center gap-1.5 shadow-xs mb-2"
-            >
-              <Printer size={16} /> In Phiếu Bốc Xếp Xuất Kho
-            </button>
-            <div className="grid grid-cols-2 gap-2">
+<Drawer
+        size="5xl"
+        open={selected !== null}
+        onClose={() => { setSelected(null); setSelectedDetail(null); }}
+        title="Chi tiết yêu cầu xuất kho"
+        subtitle={selected?.code}
+        footer={selected ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
               <button
-                onClick={() => setSelected(null)}
-                className="rounded-lg border border-gray-200 py-2.5 text-sm font-medium text-gray-600 hover:bg-gray-50"
+                type="button"
+                onClick={() => setPrintModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                <Printer size={13} /> In Phiếu Bốc Xếp
+              </button>
+              {(selected.status === "SUBMITTED" || selected.status === "RECEIVED") && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirm(`Xác nhận hủy yêu cầu xuất kho ${selected.code}?`)) {
+                      void transition(selected.id, "cancel");
+                    }
+                  }}
+                  disabled={loading}
+                  className="rounded border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                >
+                  Hủy yêu cầu
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => { setSelected(null); setSelectedDetail(null); }}
+                className="rounded bg-red-700 hover:bg-red-800 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
               >
                 Đóng
               </button>
               {selected.status === "SUBMITTED" && (
                 <button
-                  onClick={() => transition(selected.id, "receive")}
+                  type="button"
+                  onClick={() => void transition(selected.id, "receive")}
                   disabled={loading}
-                  className="rounded-lg bg-sky-500 hover:bg-sky-600 disabled:opacity-50 text-white py-2.5 text-sm font-medium transition-colors"
+                  className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-300"
                 >
+                  <CheckCircle2 size={13} />
                   {loading ? "Đang xử lý..." : "Nhận yêu cầu"}
                 </button>
               )}
               {selected.status === "RECEIVED" && (
                 <button
+                  type="button"
                   onClick={() => {
                     const summaries = (selectedDetail as any)?.employee_summaries;
                     let confirmText = "Xác nhận hoàn tất xuất kho?";
@@ -406,39 +321,270 @@ return (
                       confirmText = `Xác nhận xuất kho thành công? Hệ thống sẽ trừ kho và tự động ghi nhận ${totalAmt.toLocaleString("vi-VN")} đ vào công nợ của ${summaries.length} nhân viên giao hàng.`;
                     }
                     if (confirm(confirmText)) {
-                      transition(selected.id, "complete");
+                      void transition(selected.id, "complete");
                     }
                   }}
                   disabled={loading}
-                  className="rounded-lg bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white py-2.5 text-sm font-medium transition-colors"
+                  className="inline-flex items-center gap-1.5 rounded bg-emerald-600 hover:bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-300"
                 >
+                  <CheckCircle2 size={13} />
                   {loading ? "Đang xử lý..." : "Xuất xong"}
                 </button>
               )}
-              {selected.status === "COMPLETED" && (
-                <div className="rounded-lg bg-emerald-50 border border-emerald-200 py-2.5 text-sm font-medium text-emerald-700 text-center">
-                  ✓ Đã hoàn thành
+            </div>
+          </div>
+        ) : undefined}
+      >
+        {selected && (() => {
+          const detail = selectedDetail ?? selected;
+          const requested = detail.items.reduce((sum, item) => sum + item.quantity, 0);
+          const totalCartons = detail.items.reduce((sum, item) => sum + splitCartons(item.quantity, item.boxes_per_carton).cartons, 0);
+          const totalLoose = detail.items.reduce((sum, item) => sum + splitCartons(item.quantity, item.boxes_per_carton).looseBoxes, 0);
+          const allocated = detail.items.reduce((sum, item) => sum + (item.allocations ?? []).reduce((total, allocation) => total + allocation.allocated_quantity, 0), 0);
+          const shortage = detail.items.reduce((sum, item) => sum + item.shortage_quantity, 0);
+
+          // Gom toàn bộ dòng bốc hàng vào 1 bảng phẳng duy nhất, sắp xếp theo Vị trí Bin (A1-01 -> A1-02 -> ...)
+          type PickRow = {
+            rowKey: string;
+            itemId: number;
+            sku: string;
+            productName: string;
+            boxesPerCarton: number;
+            locationCode: string;
+            lotNumber: string | null;
+            expiryDate: string | null;
+            quantity: number;
+            statusText: string;
+            statusOk: boolean;
+          };
+          const pickRows: PickRow[] = [];
+          for (const item of detail.items) {
+            const actuals = item.allocations ?? [];
+            const plannedList = item.planned_allocations ?? [];
+            if (actuals.length > 0) {
+              actuals.forEach((alloc, idx) => {
+                pickRows.push({
+                  rowKey: `${item.id}-act-${alloc.allocation_sequence}-${idx}`,
+                  itemId: item.id,
+                  sku: item.sku,
+                  productName: item.product_name,
+                  boxesPerCarton: item.boxes_per_carton,
+                  locationCode: displayLocation(alloc.location_code, alloc.location_id),
+                  lotNumber: alloc.lot_number ?? null,
+                  expiryDate: alloc.expiry_date ?? null,
+                  quantity: alloc.allocated_quantity,
+                  statusText: "✓ Đã giữ",
+                  statusOk: true,
+                });
+              });
+            } else if (plannedList.length > 0) {
+              plannedList.forEach((plan, idx) => {
+                const matched = actuals.find(
+                  (pick) =>
+                    ((plan.location_id != null && pick.location_id === plan.location_id) ||
+                      (plan.location_code != null && pick.location_code === plan.location_code)) &&
+                    (pick.expiry_date ?? null) === (plan.expiry_date ?? null) &&
+                    (plan.lot_id == null || pick.lot_id == null || pick.lot_id === plan.lot_id) &&
+                    (plan.lot_number == null || pick.lot_number == null || pick.lot_number === plan.lot_number)
+                );
+                pickRows.push({
+                  rowKey: `${item.id}-plan-${idx}`,
+                  itemId: item.id,
+                  sku: item.sku,
+                  productName: item.product_name,
+                  boxesPerCarton: item.boxes_per_carton,
+                  locationCode: displayLocation(plan.location_code, plan.location_id),
+                  lotNumber: plan.lot_number ?? null,
+                  expiryDate: plan.expiry_date ?? null,
+                  quantity: plan.quantity,
+                  statusText: matched ? "✓ Đã giữ" : "Chưa giữ",
+                  statusOk: Boolean(matched),
+                });
+              });
+            } else {
+              pickRows.push({
+                rowKey: `${item.id}-empty`,
+                itemId: item.id,
+                sku: item.sku,
+                productName: item.product_name,
+                boxesPerCarton: item.boxes_per_carton,
+                locationCode: "Chưa phân bổ",
+                lotNumber: null,
+                expiryDate: null,
+                quantity: item.quantity,
+                statusText: "Chưa giữ",
+                statusOk: false,
+              });
+            }
+          }
+          pickRows.sort((a, b) => a.locationCode.localeCompare(b.locationCode, "vi"));
+          const pickedCount = pickRows.filter((r) => pickedRowKeys.has(r.rowKey)).length;
+
+          return (
+            <div className="space-y-3 p-3.5">
+              {detailLoading && (
+                <div className="rounded border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs text-sky-700">
+                  Đang tải kế hoạch lấy hàng và tồn giữ...
                 </div>
               )}
-              {selected.status === "CANCELLED" && (
-                <div className="rounded-lg bg-red-50 border border-red-200 py-2.5 text-sm font-medium text-red-700 text-center">
-                  ✗ Đã hủy
+
+              {/* Thanh thông tin chuyến & trạng thái (1 dòng gọn) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="font-mono font-bold text-slate-900">{detail.code}</span>
+                  <span className="text-slate-600">
+                    Kho: <strong className="text-slate-900">{warehouseNames[detail.warehouse_id] || `Kho #${detail.warehouse_id}`}</strong>
+                  </span>
+                  {detail.vehicle_plate_number && (
+                    <span className="text-slate-600">
+                      Xe: <strong className="text-slate-900">{detail.vehicle_plate_number}</strong>
+                    </span>
+                  )}
+                  {detail.driver_name && (
+                    <span className="text-slate-600">
+                      Tài xế: <strong className="text-slate-900">{detail.driver_name}</strong>
+                    </span>
+                  )}
+                  {detail.route_code && (
+                    <span className="text-slate-600">
+                      Tuyến: <strong className="text-slate-900">{detail.route_code}</strong>
+                    </span>
+                  )}
+                </div>
+                <Badge variant={statusVariant[detail.status] ?? "default"}>{statusLabel[detail.status]}</Badge>
+              </div>
+
+              {/* 1 thanh KPI gọn duy nhất (tương thích 100% Dark/Light Mode) */}
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                  <span className="block text-[10px] font-semibold uppercase text-slate-500">Thùng nguyên</span>
+                  <span className="text-sm font-bold text-sky-700">{totalCartons.toLocaleString("vi-VN")} <span className="text-[10px] font-normal">thùng</span></span>
+                </div>
+                <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                  <span className="block text-[10px] font-semibold uppercase text-slate-500">Hộp lẻ</span>
+                  <span className="text-sm font-bold text-amber-700">{totalLoose.toLocaleString("vi-VN")} <span className="text-[10px] font-normal">hộp</span></span>
+                </div>
+                <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                  <span className="block text-[10px] font-semibold uppercase text-slate-500">Tổng quy đổi</span>
+                  <span className="text-sm font-bold text-slate-900">{requested.toLocaleString("vi-VN")} <span className="text-[10px] font-normal">hộp</span></span>
+                </div>
+                <div className="rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5">
+                  <span className="block text-[10px] font-semibold uppercase text-emerald-700">Đã giữ chỗ</span>
+                  <span className="text-sm font-bold text-emerald-800">{allocated.toLocaleString("vi-VN")} <span className="text-[10px] font-normal">hộp</span></span>
+                </div>
+                <div className={`rounded border px-2.5 py-1.5 ${shortage > 0 ? "border-rose-300 bg-rose-50" : "border-slate-200 bg-slate-50"}`}>
+                  <span className={`block text-[10px] font-semibold uppercase ${shortage > 0 ? "text-rose-700" : "text-slate-500"}`}>Còn thiếu</span>
+                  <span className={`text-sm font-bold ${shortage > 0 ? "text-rose-700" : "text-slate-900"}`}>{shortage.toLocaleString("vi-VN")} <span className="text-[10px] font-normal">hộp</span></span>
+                </div>
+                <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                  <span className="block text-[10px] font-semibold uppercase text-slate-500">Đã soạn</span>
+                  <span className={`text-sm font-bold ${pickedCount === pickRows.length && pickRows.length > 0 ? "text-emerald-700" : "text-sky-700"}`}>
+                    {pickedCount}/{pickRows.length} <span className="text-[10px] font-normal">dòng</span>
+                  </span>
+                </div>
+              </div>
+
+              {detail.note && (
+                <div className="rounded border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700">
+                  <span className="font-semibold text-slate-500">Ghi chú:</span> {detail.note}
+                </div>
+              )}
+
+              {/* 1 Bảng bốc hàng phẳng duy nhất sắp theo Vị trí Bin */}
+              <div className="overflow-x-auto rounded-lg border border-slate-300">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="bg-slate-100 text-[10px] font-bold uppercase text-slate-600">
+                      <th className="w-10 border-b border-slate-300 px-2 py-2 text-center">Soạn</th>
+                      <th className="border-b border-slate-300 px-2.5 py-2">Vị trí Bin</th>
+                      <th className="border-b border-slate-300 px-2.5 py-2">Sản phẩm</th>
+                      <th className="border-b border-slate-300 px-2.5 py-2">Lô / HSD</th>
+                      <th className="border-b border-slate-300 px-2.5 py-2 text-right">SL lấy</th>
+                      <th className="border-b border-slate-300 px-2.5 py-2 text-right">Trạng thái</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 bg-white">
+                    {pickRows.map((row) => {
+                      const isPicked = pickedRowKeys.has(row.rowKey);
+                      return (
+                        <tr
+                          key={row.rowKey}
+                          onClick={() => {
+                            setPickedRowKeys((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(row.rowKey)) next.delete(row.rowKey);
+                              else next.add(row.rowKey);
+                              return next;
+                            });
+                          }}
+                          className={`cursor-pointer transition-colors ${isPicked ? "bg-emerald-50/50" : "hover:bg-sky-50/40"}`}
+                        >
+                          <td className="px-2 py-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={isPicked}
+                              onChange={() => {}}
+                              aria-label={`Đã soạn ${row.sku}`}
+                              className="h-3.5 w-3.5 accent-emerald-600"
+                            />
+                          </td>
+                          <td className="px-2.5 py-2 font-mono font-bold text-sky-700">{row.locationCode}</td>
+                          <td className="px-2.5 py-2">
+                            <div className={`font-semibold ${isPicked ? "line-through text-slate-400" : "text-slate-900"}`}>{row.productName}</div>
+                            <div className="text-[10px] text-slate-500">{row.sku} · 1T = {row.boxesPerCarton}H</div>
+                          </td>
+                          <td className="px-2.5 py-2 text-[11px] text-slate-600">
+                            <div>{row.lotNumber ?? "—"}</div>
+                            {row.expiryDate && (
+                              <div className="text-[10px] text-amber-700">
+                                HSD: {new Date(row.expiryDate).toLocaleDateString("vi-VN")}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-2.5 py-2 text-right font-bold text-slate-900">
+                            {formatQuantity(row.quantity, row.boxesPerCarton)}
+                          </td>
+                          <td className="px-2.5 py-2 text-right">
+                            <span
+                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                row.statusOk ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
+                              }`}
+                            >
+                              {row.statusText}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {((selectedDetail as any)?.employee_summaries?.length ?? 0) > 0 && (
+                <div className="rounded-lg border border-sky-200 bg-sky-50/50 px-3 py-2 text-xs">
+                  <div className="mb-1 flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wide text-sky-800">
+                      Ghi nợ NVGH khi hoàn tất xuất kho
+                    </span>
+                    <span className="text-[10px] font-semibold text-sky-700">
+                      {(selectedDetail as any).employee_summaries.length} nhân viên
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    {(selectedDetail as any).employee_summaries.map((s: any, idx: number) => (
+                      <div key={idx} className="flex items-center justify-between border-t border-sky-100 pt-1 first:border-0 first:pt-0">
+                        <span className="font-medium text-slate-800">{s.employee_code} ({s.employee_name || "—"})</span>
+                        <span className="font-mono font-bold text-slate-900">
+                          {Number(s.amount).toLocaleString("vi-VN")} đ
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
-            {(selected.status === "SUBMITTED" || selected.status === "RECEIVED") && (
-              <div className="grid grid-cols-1">
-                <button
-                  onClick={() => transition(selected.id, "cancel")}
-                  disabled={loading}
-                  className="rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 py-2 text-sm font-medium transition-colors mt-2"
-                >
-                  {loading ? "Đang xử lý..." : "Hủy yêu cầu"}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
+          );
+        })()}
       </Drawer>
 
       {selected && (

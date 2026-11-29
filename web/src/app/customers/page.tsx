@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Users, CheckCircle2, Wallet, AlertTriangle, Plus, Download, Upload,
-  X, FileSpreadsheet, Loader2,
+  X, FileSpreadsheet, Loader2, Trash2,
 } from "lucide-react";
 import PageHeader from "@/components/ui/PageHeader";
 import AuthenticatedDownloadLink from "@/components/ui/AuthenticatedDownloadLink";
@@ -143,6 +143,8 @@ export default function CustomersPage() {
   const [companyFilter, setCompanyFilter] = useState("ALL");
   const [bulkCompanyId, setBulkCompanyId] = useState("");
   const [bulkAssigning, setBulkAssigning] = useState(false);
+  const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [selected, setSelected] = useState<CustomerTableRow | null>(null);
   const [customerRows, setCustomerRows] = useState<Customer[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
@@ -444,8 +446,87 @@ export default function CustomersPage() {
     const result = (await response.json().catch(() => ({}))) as { detail?: string };
     if (!response.ok) throw new Error(result.detail ?? "Không thể xóa khách hàng.");
     setCustomerRows((current) => current.filter((item) => item.id !== customer.id));
+    setSelectedRowKeys((prev) => {
+      const next = new Set(prev);
+      for (const k of prev) {
+        if (k.startsWith(`${customer.id}::`)) next.delete(k);
+      }
+      return next;
+    });
     setSelected(null);
     setCreateMessage("Đã xóa khách hàng.");
+  }
+
+  const selectedCustomerIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const key of selectedRowKeys) {
+      const cid = key.split("::")[0];
+      if (cid) ids.add(cid);
+    }
+    return Array.from(ids);
+  }, [selectedRowKeys]);
+
+  useEffect(() => {
+    setSelectedRowKeys(new Set());
+  }, [effectiveDistributorId]);
+
+  async function bulkDeleteCustomers() {
+    if (selectedCustomerIds.length === 0) return;
+    if (
+      !window.confirm(
+        `Xóa ${selectedCustomerIds.length} khách hàng đã chọn? (Các khách hàng đã phát sinh đơn hàng sẽ được giữ lại và thông báo chi tiết.)`,
+      )
+    ) {
+      return;
+    }
+    setBulkDeleting(true);
+    setCreateError("");
+    setCreateMessage("");
+    try {
+      const response = await apiFetch(`${API_URL}/customers/bulk-delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          customer_ids: selectedCustomerIds.map((id) => Number(id)),
+        }),
+      });
+      const result = (await response.json().catch(() => ({}))) as {
+        deleted?: number;
+        deleted_ids?: number[];
+        skipped?: Array<{ id: number; code: string; name: string; reason: string }>;
+        detail?: string;
+      };
+      if (!response.ok) {
+        throw new Error(result.detail ?? "Không thể xóa hàng loạt khách hàng.");
+      }
+      const deletedIdSet = new Set((result.deleted_ids ?? []).map(String));
+      if (deletedIdSet.size > 0) {
+        setCustomerRows((current) => current.filter((item) => !deletedIdSet.has(item.id)));
+        if (selected && deletedIdSet.has(selected.id)) {
+          setSelected(null);
+        }
+      }
+      setSelectedRowKeys(new Set());
+      const deletedCount = result.deleted ?? deletedIdSet.size;
+      const skippedList = result.skipped ?? [];
+      if (skippedList.length > 0) {
+        const preview = skippedList
+          .slice(0, 5)
+          .map((s) => `${s.code} (${s.reason})`)
+          .join(", ");
+        const more = skippedList.length > 5 ? ` và ${skippedList.length - 5} KH khác` : "";
+        if (deletedCount > 0) {
+          setCreateMessage(`Đã xóa ${deletedCount} khách hàng.`);
+        }
+        setCreateError(`Bỏ qua ${skippedList.length} khách hàng không thể xóa: ${preview}${more}.`);
+      } else {
+        setCreateMessage(`Đã xóa thành công ${deletedCount} khách hàng.`);
+      }
+    } catch (error) {
+      setCreateError(error instanceof Error ? error.message : "Lỗi khi xóa hàng loạt khách hàng.");
+    } finally {
+      setBulkDeleting(false);
+    }
   }
 
   // Nếu 1 khách hàng có N công ty quản lý thì tách thành N dòng riêng biệt trên bảng & khi xuất Excel
@@ -739,6 +820,9 @@ export default function CustomersPage() {
       <DataTable
         data={filtered}
         columns={columns}
+        selectable
+        selectedKeys={selectedRowKeys}
+        onSelectedKeysChange={setSelectedRowKeys}
         getRowKey={(row) => row.rowKey}
         searchKeys={[
           "code",
@@ -760,6 +844,27 @@ export default function CustomersPage() {
         emptyMessage="Không có khách hàng phù hợp trong phạm vi Nhà phân phối này"
         toolbar={
           <>
+            {selectedCustomerIds.length > 0 && (
+              <div className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2 py-1">
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={() => void bulkDeleteCustomers()}
+                  className="inline-flex items-center gap-1.5 rounded bg-red-600 hover:bg-red-700 disabled:bg-slate-300 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap transition-colors"
+                >
+                  {bulkDeleting ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+                  {bulkDeleting ? "Đang xóa..." : `Xóa đã chọn (${selectedCustomerIds.length} KH)`}
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={() => setSelectedRowKeys(new Set())}
+                  className="rounded px-1.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 whitespace-nowrap"
+                >
+                  Bỏ chọn
+                </button>
+              </div>
+            )}
             <select
               value={companyFilter}
               onChange={(e) => setCompanyFilter(e.target.value)}

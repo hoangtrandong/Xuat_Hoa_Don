@@ -6,6 +6,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from zipfile import BadZipFile
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 from typing import List, Literal
 
@@ -590,6 +591,66 @@ def bulk_assign_company(
         "company_id": target_company.id if target_company else None,
         "company_name": target_company.name if target_company else None,
         "mode": payload.mode,
+    }
+
+
+class BulkDeleteCustomersPayload(BaseModel):
+    customer_ids: List[int]
+
+
+@router.post("/bulk-delete")
+def bulk_delete_customers(
+    payload: BulkDeleteCustomersPayload,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Xóa hàng loạt Khách hàng theo danh sách ID. Bỏ qua các KH đã phát sinh đơn hàng hoặc ràng buộc dữ liệu."""
+    unique_ids = list(dict.fromkeys(payload.customer_ids))
+    if not unique_ids:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn ít nhất 1 khách hàng để xóa.")
+
+    customers = db.scalars(
+        select(CustomerModel)
+        .options(selectinload(CustomerModel.sales_orders))
+        .where(CustomerModel.id.in_(unique_ids))
+    ).all()
+
+    deleted_ids: list[int] = []
+    skipped: list[dict[str, object]] = []
+
+    for cust in customers:
+        ensure_entity_in_distributor_scope(current_user, cust.distributor_id)
+        if cust.sales_orders:
+            skipped.append(
+                {
+                    "id": cust.id,
+                    "code": cust.code,
+                    "name": cust.name,
+                    "reason": "Đã phát sinh đơn hàng",
+                }
+            )
+            continue
+        try:
+            with db.begin_nested():
+                db.delete(cust)
+                db.flush()
+            deleted_ids.append(cust.id)
+        except IntegrityError:
+            skipped.append(
+                {
+                    "id": cust.id,
+                    "code": cust.code,
+                    "name": cust.name,
+                    "reason": "Đang có dữ liệu liên kết",
+                }
+            )
+
+    db.commit()
+    return {
+        "ok": True,
+        "deleted": len(deleted_ids),
+        "deleted_ids": deleted_ids,
+        "skipped": skipped,
     }
 
 

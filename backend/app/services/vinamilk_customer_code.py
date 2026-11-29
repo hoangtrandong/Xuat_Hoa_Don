@@ -41,18 +41,28 @@ def normalize_vinamilk_customer_code(
     return cleaned[-3:] if len(cleaned) > 3 else cleaned
 
 
-def _looks_like_legacy_vinamilk_customer_code(code: str, snapshot_long_codes: set[str]) -> bool:
-    """Xác định mã khách hàng cũ trong bảng customers thuộc nguồn Vinamilk cần rút gọn về 3 ký tự cuối."""
+def _looks_like_legacy_vinamilk_customer_code(
+    code: str,
+    snapshot_long_codes: set[str],
+    non_vinamilk_codes: set[str] | None = None,
+) -> bool:
+    """Xác định mã khách hàng cũ trong bảng customers thuộc nguồn Vinamilk cần rút gọn về 3 ký tự cuối.
+
+    Không đụng vào mã KH của nhà cung cấp khác (VD: Gấu Đỏ `1273285`, KiotViet `KH...`).
+    """
     cleaned = (code or "").strip()
     if len(cleaned) <= 3:
         return False
     upper = cleaned.upper()
     if upper.startswith(("KH", "NV")) or upper in _PRESERVE_EXACT:
         return False
+    if non_vinamilk_codes and upper in non_vinamilk_codes:
+        return False
     if upper in snapshot_long_codes:
         return True
-    # Mã outlet Vinamilk DMS chuẩn thường dài >= 6 ký tự chữ+số (VD: MG200310CR, MG2003100J, 0000012345)
-    return len(cleaned) >= 6 and cleaned.isalnum()
+    # Chỉ rút gọn mã outlet Vinamilk DMS đặc trưng (bắt đầu bằng chữ cái NPP + chữ số, VD: MG200310CR),
+    # KHÔNG rút gọn mã thuần số của các NCC khác (VD: Gấu Đỏ 1273285).
+    return len(cleaned) >= 8 and cleaned.isalnum() and any(ch.isalpha() for ch in cleaned) and any(ch.isdigit() for ch in cleaned)
 
 
 def migrate_vinamilk_customer_codes_to_3_chars(

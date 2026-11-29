@@ -469,7 +469,7 @@ function formatVinamilkDate(value: unknown, withTime: boolean): string {
   return `${datePart} ${timePart}`;
 }
 
-function formatRemoteColumnValue(title: string, value: unknown): string {
+function formatRemoteColumnValue(title: string, value: unknown, row?: RemoteOrder): string {
   if (title === "Ngày tạo") return formatVinamilkDate(value, true);
   if (title === "Ngày giao") return formatVinamilkDate(value, false);
   if (title === "Thành tiền" && typeof value === "number") return formatNumber(value);
@@ -483,7 +483,10 @@ function formatRemoteColumnValue(title: string, value: unknown): string {
   }
   if (title === "Mã KH") {
     const code = displayRemoteValue(value).trim();
-    return /^(NVBH|NVGH)-/i.test(code) || code.toUpperCase() === "NVBH" ? code : formatCustomerCode(code);
+    const rowSource = row ? displayRemoteValue(row["Nguồn đồng bộ"] ?? row["Nhà cung cấp"]).trim() : "";
+    return /^(NVBH|NVGH)-/i.test(code) || code.toUpperCase() === "NVBH"
+      ? code
+      : formatCustomerCode(code, rowSource);
   }
   return displayRemoteValue(value);
 }
@@ -2507,7 +2510,7 @@ return Array.from(map.values());
       width,
       align,
       render: (value, order) => {
-        const text = formatRemoteColumnValue(title, value);
+        const text = formatRemoteColumnValue(title, value, order);
         if (title === "Nguồn đồng bộ") {
           return text ? (
             <span className="inline-flex max-w-full items-center rounded border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-800" title={text}>
@@ -5063,7 +5066,7 @@ return Array.from(map.values());
                               >
                                 {isStaffDebt
                                   ? `NVGH: ${splitDeliveryEmployees[idx] || "Chưa chọn"}`
-                                  : `KH: ${cust.customer_code.slice(-3)} — ${cust.customer_name}`}
+                                  : `KH: ${formatCustomerCode(cust.customer_code)} — ${cust.customer_name}`}
                               </div>
                             )}
                           </th>

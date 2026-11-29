@@ -62,8 +62,44 @@ export function formatBorrowStatusText(value: string): string {
   return value.replace(/Mượn Số/gi, "Dương Số").replace(/Trả Số/gi, "Âm Số");
 }
 
-export function formatCustomerCode(code: string | null | undefined): string {
-  return (code ?? "").trim().slice(-3);
+export function isVinamilkSource(source: string | null | undefined): boolean {
+  const sup = (source ?? "").trim().toUpperCase();
+  if (!sup) return false;
+  return (
+    sup === "VINAMILK" ||
+    sup.includes("VINAMILK") ||
+    sup === "VNM" ||
+    sup.startsWith("VNM-") ||
+    sup.startsWith("VNM_") ||
+    sup.startsWith("VNM ")
+  );
+}
+
+/**
+ * Hiển thị mã khách hàng:
+ * - Chỉ rút gọn 3 ký tự cuối đối với nguồn Vinamilk (trừ mã nội bộ NVBH/NVGH/KH).
+ * - Các nhà cung cấp khác (Gấu Đỏ, KiotViet, ...) giữ nguyên toàn bộ mã khách hàng.
+ */
+export function formatCustomerCode(
+  code: string | null | undefined,
+  supplierOrSource?: string | null,
+): string {
+  const cleaned = (code ?? "").trim();
+  if (!cleaned) return "";
+  if (supplierOrSource && isVinamilkSource(supplierOrSource)) {
+    const upper = cleaned.toUpperCase();
+    if (
+      upper.startsWith("NVBH-") ||
+      upper.startsWith("NVGH-") ||
+      upper.startsWith("KH") ||
+      upper === "NVBH" ||
+      upper === "DEFAULT"
+    ) {
+      return cleaned;
+    }
+    return cleaned.length > 3 ? cleaned.slice(-3) : cleaned;
+  }
+  return cleaned;
 }
 
 export function formatPercent(value: number): string {

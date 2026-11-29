@@ -60,7 +60,7 @@ function formatDay(value: string | null) {
 const formatQty = (value: number | null | undefined) =>
   value == null ? "" : value.toLocaleString("vi-VN", { maximumFractionDigits: 2 });
 const formatMoney = (value: number | null | undefined) => (value == null ? "" : formatVND(value));
-const shortCustomer = (code: string | null | undefined) => (code ?? "").trim().slice(-3);
+const shortCustomer = (code: string | null | undefined) => (code ?? "").trim();
 
 export default function SalesSummaryPage() {
   const today = new Date();

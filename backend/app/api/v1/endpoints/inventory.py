@@ -819,6 +819,7 @@ def bulk_delete_stock(
     }
 
 
+@router.get("/warehouses", response_model=List[Warehouse], include_in_schema=False)
 @router.get("/warehouses/", response_model=List[Warehouse])
 def list_warehouses(db: Session = Depends(get_db)):
     return db.query(WarehouseModel).order_by(WarehouseModel.id).all()

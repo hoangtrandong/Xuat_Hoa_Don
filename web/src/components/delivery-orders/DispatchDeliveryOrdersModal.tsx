@@ -124,13 +124,15 @@ export default function DispatchDeliveryOrdersModal({
     async function loadOptions() {
       try {
         const [whRes, empRes] = await Promise.all([
-          apiFetch(`${API_URL}/inventory/warehouses`),
-          apiFetch(`${API_URL}/employees`),
+          apiFetch(`${API_URL}/inventory/warehouses/`),
+          apiFetch(`${API_URL}/employees/?limit=5000`),
         ]);
         if (whRes.ok) {
           const whs: WarehouseOpt[] = await whRes.json();
           setWarehouses(whs);
           if (whs.length > 0) setWarehouseId(String(whs[0].id));
+        } else {
+          setError(`Không thể tải danh sách Kho xuất hàng (HTTP ${whRes.status}).`);
         }
         if (empRes.ok) {
           const emps: EmployeeOpt[] = await empRes.json();

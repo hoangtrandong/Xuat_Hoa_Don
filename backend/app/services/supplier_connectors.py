@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 import hashlib
 from io import BytesIO
+import json
 import time
 from typing import Any
 import httpx
@@ -164,7 +165,7 @@ SUPPLIER_FIELD_MAPPING_PRESETS: dict[str, dict[str, Any]] = {
         "supplier_name": "KiotViet (Web API / Hóa đơn bán hàng)",
         "connector_type": "REST_API",
         "api_endpoint_url": "https://api-man1.kiotviet.vn/api/invoices?format=json&$top=15",
-        "auth_type": "BEARER_TOKEN",
+        "auth_type": "COOKIE",
         "field_mapping": {
             "order_number": "Code",
             "order_date": "PurchaseDate",
@@ -1036,13 +1037,11 @@ def persist_canonical_orders_to_snapshots(
         db.flush()
         db.commit()
         try:
-            from app.crud.customer import sync_customers_from_snapshots
             from app.crud.product import sync_products_from_system_data
             from app.services.delivery_order_service import (
                 auto_create_dos_for_orders,
                 sync_draft_dos_from_snapshots,
             )
-            sync_customers_from_snapshots(db, commit=True)
             sync_products_from_system_data(db, commit=True)
             if updated_orders:
                 sync_draft_dos_from_snapshots(
@@ -1087,9 +1086,9 @@ class BaseSupplierConnector(ABC):
         pass
 
 
-def kiotviet_login_and_get_cookie(retailer: str, username: str, password: str) -> str:
+def kiotviet_login_session(retailer: str, username: str, password: str) -> tuple[str, str | None]:
     """Tự động đăng nhập KiotViet Web bằng username và password (gói Chuyên nghiệp không cần Open API).
-    Trả về Cookie header (ss-id, ss-pid)."""
+    Trả về (Cookie header, Bearer token nếu máy chủ cung cấp)."""
     clean_retailer = retailer.strip().lower()
     clean_user = username.strip()
     headers = {
@@ -1102,35 +1101,104 @@ def kiotviet_login_and_get_cookie(retailer: str, username: str, password: str) -
         ),
         "Content-Type": "application/json",
     }
-    payload = {
-        "model": {
-            "UserName": clean_user,
-            "Password": password,
-            "RememberMe": True,
-        }
-    }
+    payloads = [
+        {"model": {"UserName": clean_user, "Password": password, "RememberMe": True}},
+        {"UserName": clean_user, "Password": password, "RememberMe": True},
+    ]
     with httpx.Client(timeout=20.0, follow_redirects=True) as client:
         # Khởi tạo phiên
-        client.get("https://api-man1.kiotviet.vn/api/account/checklogin?key=", headers=headers)
+        check_resp = client.get("https://api-man1.kiotviet.vn/api/account/checklogin?key=", headers=headers)
+        check_data: dict[str, Any] = {}
+        if check_resp.status_code == 200:
+            try:
+                parsed_check = check_resp.json()
+                if isinstance(parsed_check, dict):
+                    check_data = parsed_check
+            except Exception:
+                pass
+        if check_data:
+            model = check_data.get("model")
+            model = model if isinstance(model, dict) else {}
+            if check_data.get("ShowCaptcha") or model.get("ShowCaptcha"):
+                raise RuntimeError(
+                    "KiotViet yêu cầu Captcha. Phiên HTTP tự động hiện chưa hỗ trợ xác thực Captcha; "
+                    "hãy sử dụng Cookie phiên được lấy từ trình duyệt đã đăng nhập."
+                )
 
-        # Gửi thông tin đăng nhập
-        resp = client.post(
-            "https://api-man1.kiotviet.vn/api/account/login",
-            json=payload,
-            headers=headers,
-        )
-        if resp.status_code != 200:
-            raise RuntimeError(f"Lỗi kết nối tới máy chủ KiotViet: HTTP {resp.status_code}")
+        data: dict[str, Any] = {}
+        last_error = ""
+        for payload in payloads:
+            resp = client.post(
+                "https://api-man1.kiotviet.vn/api/account/login",
+                json=payload,
+                headers=headers,
+            )
+            if resp.status_code != 200:
+                last_error = f"HTTP {resp.status_code}: {resp.text[:300]}"
+                continue
+            try:
+                parsed = resp.json()
+            except Exception:
+                last_error = "Máy chủ không trả JSON đăng nhập."
+                continue
+            if isinstance(parsed, dict):
+                data = parsed
+                challenge_keys = (
+                    "otpRequired",
+                    "OtpRequired",
+                    "requireOtp",
+                    "RequireOtp",
+                    "twoFactorRequired",
+                    "TwoFactorRequired",
+                    "verificationRequired",
+                    "VerificationRequired",
+                    "showOtp",
+                    "ShowOtp",
+                )
+                challenge = next((key for key in challenge_keys if data.get(key) is True), None)
+                model = data.get("model")
+                model = model if isinstance(model, dict) else {}
+                if (
+                    challenge
+                    or data.get("isOTPVerifcationRequired") is True
+                    or data.get("isForce2FAFlow") is True
+                    or model.get("isOTPVerifcationRequired") is True
+                    or model.get("isForce2FAFlow") is True
+                ):
+                    raise RuntimeError(
+                        "KiotViet yêu cầu OTP/2FA và không cấp Bearer token cho phiên đăng nhập HTTP mới. "
+                        "Hãy cấu hình Bearer token của phiên web đã đăng nhập."
+                    )
+                if model.get("ShowCaptcha") or model.get("showCaptcha"):
+                    raise RuntimeError(
+                        "KiotViet yêu cầu Captcha. Hãy dùng Cookie phiên hợp lệ hoặc đăng nhập bằng trình duyệt."
+                    )
+                if not data.get("error"):
+                    nested = data.get("Data") or data.get("data")
+                    if isinstance(nested, dict):
+                        data = {**nested, **data}
+                    break
+                last_error = str(data.get("error"))
 
-        data = resp.json()
-        if data.get("error"):
-            raise RuntimeError(f"KiotViet từ chối đăng nhập: {data['error']}")
+        if not data or data.get("error"):
+            raise RuntimeError(f"KiotViet từ chối đăng nhập: {last_error or 'Thông tin không hợp lệ'}")
 
         cookies = [f"{k}={v}" for k, v in client.cookies.items() if v]
-        if not cookies:
-            raise RuntimeError("Đăng nhập KiotViet thành công nhưng không lấy được cookie phiên.")
+        token = ""
+        for key in ("Token", "token", "AccessToken", "accessToken", "BearerToken", "bearerToken"):
+            value = data.get(key)
+            if value:
+                token = str(value).strip()
+                break
+        if not cookies and not token:
+            raise RuntimeError("Đăng nhập KiotViet thành công nhưng không lấy được cookie hoặc token phiên.")
 
-        return "; ".join(cookies)
+        return "; ".join(cookies), token or None
+
+
+def kiotviet_login_and_get_cookie(retailer: str, username: str, password: str) -> str:
+    cookie, _ = kiotviet_login_session(retailer, username, password)
+    return cookie
 
 
 def nazzy_login_and_get_cookie(
@@ -2129,6 +2197,219 @@ def fetch_asiafoods_orders(
     return flat_results
 
 
+def _kiotviet_list_rows(payload: Any) -> list[dict[str, Any]]:
+    if isinstance(payload, list):
+        rows = payload
+    elif isinstance(payload, dict):
+        candidates = [
+            value
+            for key, value in payload.items()
+            if key.casefold() in ("data", "invoices", "orders", "rows")
+            and isinstance(value, list)
+            and value
+        ]
+        rows = candidates[0] if candidates else []
+    else:
+        rows = []
+    return [
+        row
+        for row in rows
+        if isinstance(row, dict) and (row.get("Code") or row.get("PurchaseDate"))
+    ]
+
+
+def _kiotviet_invoice_details(payload: Any) -> list[dict[str, Any]]:
+    invoice = payload
+    if isinstance(payload, dict):
+        nested = next(
+            (
+                value
+                for key, value in payload.items()
+                if key.casefold() == "data" and isinstance(value, dict)
+            ),
+            None,
+        )
+        if nested is not None:
+            invoice = nested
+    if not isinstance(invoice, dict):
+        return []
+    candidates = [
+        value
+        for key, value in invoice.items()
+        if key.casefold() in ("invoicedetails", "orderdetails")
+        and isinstance(value, list)
+        and value
+    ]
+    details = candidates[0] if candidates else []
+    return [detail for detail in details if isinstance(detail, dict)]
+
+
+def _fetch_kiotviet_invoice_rows(
+    client: httpx.Client,
+    retailer: str,
+    token: str,
+    from_date: date,
+    to_date: date,
+    branch_ids: list[int],
+    progress_cb: Any = None,
+    max_invoices: int | None = None,
+) -> list[dict[str, Any]]:
+    api_base = "https://api-man1.kiotviet.vn"
+    invoices_url = f"{api_base}/api/invoices"
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "Retailer": retailer,
+        "Origin": f"https://{retailer}.kiotviet.vn",
+        "Referer": f"https://{retailer}.kiotviet.vn/",
+        "Authorization": f"Bearer {token}",
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        ),
+    }
+    includes = (
+        "BranchName",
+        "Branch",
+        "DeliveryInfoes",
+        "DeliveryPackages",
+        "Customer",
+        "Payments",
+        "SoldBy",
+        "User",
+        "InvoiceOrderSurcharges",
+        "Order",
+        "ForSummaryRow",
+        "SaleChannel",
+        "Returns",
+        "Refunds",
+        "InvoiceMedicine",
+        "PriceBook",
+        "ReplacementEInvoice",
+    )
+    params: list[tuple[str, str]] = [("format", "json")]
+    params.extend(("Includes", include) for include in includes)
+    params.extend(
+        [
+            ("ForSummaryRow", "true"),
+            ("UsingTotalApi", "true"),
+            ("UsingStoreProcedure", "false"),
+        ]
+    )
+    start = from_date.isoformat()
+    end = to_date.isoformat()
+    filters = {
+        "BranchIds": branch_ids,
+        "PriceBookIds": [],
+        "FromDate": None,
+        "ToDate": None,
+        "FromDateStr": start,
+        "ToDateStr": end,
+        "TimeRange": "custom",
+        "InvoiceStatus": [1],
+        "UsingCod": [0],
+        "TableIds": [],
+        "SalechannelIds": [],
+        "StartDeliveryDate": None,
+        "EndDeliveryDate": None,
+        "StartDeliveryDateStr": None,
+        "EndDeliveryDateStr": None,
+        "UsingPrescription": 2,
+        "EInvoiceStatus": [],
+        "EInvoiceExternalStatus": [],
+        "InvoiceAdjustmentType": [],
+        "EInvoiceSellerTaxCodes": [],
+        "InvoiceReturnStatus": [0, 1],
+    }
+    top = 15
+    skip = 0
+    processed_invoices = 0
+    raw_rows: list[dict[str, Any]] = []
+    while True:
+        body = {
+            "$inlinecount": "allpages",
+            "$format": "json",
+            "ExpectedDeliveryFilterType": "alltime",
+            "FiltersForOrm": json.dumps(filters, separators=(",", ":")),
+            "InvoiceStatus": "[1]",
+            "$top": top,
+            "$skip": skip,
+            "$filter": (
+                f"(PurchaseDate ge datetime'{start}T00:00:00' "
+                f"and PurchaseDate le datetime'{end}T23:59:59' "
+                "and (UsingCod eq 0 or UsingCod eq null))"
+            ),
+        }
+        response = client.post(
+            f"{invoices_url}/list",
+            params=params,
+            json=body,
+            headers=headers,
+        )
+        if response.status_code in (401, 403):
+            raise RuntimeError(
+                "Bearer token KiotViet không hợp lệ hoặc đã hết hạn; cần đăng nhập lại "
+                "và cập nhật token trong cấu hình nhà cung cấp."
+            )
+        if response.status_code != 200:
+            raise RuntimeError(
+                f"KiotViet trả HTTP {response.status_code} khi lấy danh sách hóa đơn."
+            )
+        try:
+            page_invoices = _kiotviet_list_rows(response.json())
+        except ValueError as exc:
+            raise RuntimeError("KiotViet trả dữ liệu danh sách không phải JSON hợp lệ.") from exc
+
+        remaining = max_invoices - processed_invoices if max_invoices is not None else None
+        selected_invoices = page_invoices[:remaining] if remaining is not None else page_invoices
+        for invoice in selected_invoices:
+            invoice_id = invoice.get("Id") or invoice.get("id")
+            code = invoice.get("Code") or invoice.get("code") or invoice_id
+            if not invoice_id:
+                raise RuntimeError(f"Hóa đơn {code} không có Id để tải dòng sản phẩm.")
+            detail_response = client.get(
+                f"{invoices_url}/{invoice_id}",
+                params={"format": "json"},
+                headers=headers,
+            )
+            if detail_response.status_code in (401, 403):
+                raise RuntimeError(
+                    "Bearer token KiotViet không hợp lệ hoặc đã hết hạn khi tải chi tiết "
+                    f"hóa đơn {code}; cần đăng nhập lại và cập nhật token."
+                )
+            if detail_response.status_code != 200:
+                raise RuntimeError(
+                    f"Không tải được chi tiết hóa đơn {code} "
+                    f"(HTTP {detail_response.status_code})."
+                )
+            try:
+                detail_payload = detail_response.json()
+            except ValueError as exc:
+                raise RuntimeError(f"Chi tiết hóa đơn {code} không phải JSON hợp lệ.") from exc
+            details = _kiotviet_invoice_details(detail_payload)
+            if not details:
+                raise RuntimeError(f"Hóa đơn {code} không có dòng sản phẩm trong API chi tiết.")
+            parent_fields = {
+                key: value
+                for key, value in invoice.items()
+                if not isinstance(value, (dict, list))
+            }
+            raw_rows.extend({**parent_fields, **detail} for detail in details)
+        processed_invoices += len(selected_invoices)
+
+        if progress_cb:
+            progress_cb(
+                f"Đã tải {len(page_invoices)} hóa đơn KiotViet trong trang",
+                len(raw_rows),
+            )
+        if max_invoices is not None and processed_invoices >= max_invoices:
+            break
+        if len(page_invoices) < top:
+            break
+        skip += top
+    return raw_rows
+
+
 class RestApiSupplierConnector(BaseSupplierConnector):
     """Connector kết nối REST API của các Nhà cung cấp (Nazzy, Gấu Đỏ/AsiaFoods, Masan, Unilever, KiotViet...)."""
 
@@ -2187,7 +2468,9 @@ class RestApiSupplierConnector(BaseSupplierConnector):
         session_cookie = decrypt_supplier_secret(config.session_cookie)
         config.encrypted_secret = encrypt_supplier_secret(secret)
         config.session_cookie = encrypt_supplier_secret(session_cookie)
-        clean_token = secret.replace("Bearer ", "").strip()
+        clean_token = secret.strip()
+        if clean_token[:7].casefold() == "bearer ":
+            clean_token = clean_token[7:].strip()
 
         if config.auth_type == "BEARER_TOKEN" and clean_token:
             headers["Authorization"] = f"Bearer {clean_token}"
@@ -2201,7 +2484,8 @@ class RestApiSupplierConnector(BaseSupplierConnector):
         # Tự động tối ưu riêng cho KiotViet (Web API)
         is_kiotviet = config.supplier_code.upper() == "KIOTVIET" or "kiotviet" in (config.api_endpoint_url or "").lower()
         if is_kiotviet:
-            retailer = "ctyquyanhna"
+            req_cfg = config.request_config or {}
+            retailer = str(req_cfg.get("retailer") or "ctyquyanhna").strip().lower()
             clean_user = config.username or ""
             if "/" in clean_user:
                 parts = clean_user.split("/", 1)
@@ -2214,14 +2498,57 @@ class RestApiSupplierConnector(BaseSupplierConnector):
             headers["Origin"] = f"https://{retailer}.kiotviet.vn"
             headers["Referer"] = f"https://{retailer}.kiotviet.vn/"
             headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-
-            if config.auth_type == "COOKIE" and not session_cookie and clean_user and secret and not secret.startswith("eyJ"):
+            bearer_token = (
+                clean_token
+                if (
+                    config.auth_type == "BEARER_TOKEN"
+                    or clean_token.startswith("eyJ")
+                    or secret.lower().startswith("bearer ")
+                )
+                else ""
+            )
+            if not bearer_token and session_cookie:
+                candidate_token = session_cookie.removeprefix("Bearer ").strip()
+                if candidate_token.startswith("eyJ"):
+                    bearer_token = candidate_token
+            if not bearer_token and config.auth_type == "COOKIE" and clean_user and secret and not secret.startswith("eyJ"):
                 try:
-                    cookie = kiotviet_login_and_get_cookie(retailer, clean_user, secret)
+                    cookie, token = kiotviet_login_session(retailer, clean_user, secret)
                     config.session_cookie = encrypt_supplier_secret(cookie)
-                    headers["Cookie"] = cookie
-                except Exception:
-                    pass
+                    if cookie:
+                        headers["Cookie"] = cookie
+                    if token:
+                        bearer_token = token.removeprefix("Bearer ").strip()
+                except RuntimeError as exc:
+                    raise RuntimeError(f"Không thể xác thực KiotViet: {exc}") from exc
+            if not bearer_token:
+                raise RuntimeError(
+                    "Thiếu Bearer token KiotViet. Chọn kiểu xác thực Bearer Token và nhập token "
+                    "từ phiên web đã đăng nhập; Cookie đơn lẻ không đủ để gọi API hóa đơn."
+                )
+
+            headers["Authorization"] = f"Bearer {bearer_token}"
+            branch_ids_value = req_cfg.get("branch_ids")
+            if branch_ids_value is None:
+                branch_id_value = req_cfg.get("branch_id")
+                branch_ids_value = [branch_id_value] if branch_id_value not in (None, "") else []
+            if not isinstance(branch_ids_value, list):
+                raise RuntimeError("request_config.branch_ids phải là danh sách mã chi nhánh.")
+            try:
+                branch_ids = [int(value) for value in branch_ids_value]
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError("Mã chi nhánh KiotViet phải là số nguyên.") from exc
+
+            with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+                return _fetch_kiotviet_invoice_rows(
+                    client,
+                    retailer,
+                    bearer_token,
+                    from_date,
+                    to_date,
+                    branch_ids,
+                    progress_cb,
+                )
 
         req_cfg = config.request_config or {}
         # Hỗ trợ tự động gọi API thật nếu có URL HTTP/HTTPS

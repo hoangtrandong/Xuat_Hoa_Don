@@ -28,6 +28,7 @@ interface ExportViettelSinvoiceModalProps {
   onClose: () => void;
   selectedOrderNumbers: string[];
   candidateOrders?: ExportCandidateOrder[];
+  distributorId?: number | null;
   onSuccess?: (message: string) => void;
 }
 
@@ -36,6 +37,7 @@ export default function ExportViettelSinvoiceModal({
   onClose,
   selectedOrderNumbers,
   candidateOrders = [],
+  distributorId,
   onSuccess,
 }: ExportViettelSinvoiceModalProps) {
   const [exportMode, setExportMode] = useState<"AGGREGATED" | "SEPARATE">("AGGREGATED");
@@ -76,6 +78,7 @@ export default function ExportViettelSinvoiceModal({
           mode: exportMode,
           default_tax: Number(defaultTax),
           custom_note: customNote.trim(),
+          distributor_id: distributorId ?? undefined,
         }),
       });
 

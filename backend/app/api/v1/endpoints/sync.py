@@ -1599,36 +1599,13 @@ def _save_snapshot(
         snapshot.raw_payload = {**row, "Nguồn đồng bộ": "VINAMILK"}
         snapshot.sync_source = "VINAMILK"
         saved += 1
-    # Tự động cập nhật mã NVBH và tên NVBH cho khách hàng tương ứng nếu chưa có
     try:
-        cust_staff_updates: dict[str, tuple[str | None, str | None]] = {}
-        for row, _, _ in new_rows:
-            c_code = _field(row, ("customerCode", "shopCode", "Mã KH"))
-            s_code = _field(row, ("Mã NVBH", "staffCode", "salesStaffCode"))
-            s_name = _field(row, ("Tên NVBH", "staffName", "salesStaffName"))
-            if c_code and (s_code or s_name):
-                clean_c = c_code.strip()
-                cust_staff_updates[clean_c] = (s_code, s_name)
-                if len(clean_c) > 3:
-                    cust_staff_updates[clean_c[-3:]] = (s_code, s_name)
-        if cust_staff_updates:
-            target_custs = db.scalars(
-                select(Customer).where(Customer.code.in_(list(cust_staff_updates.keys())))
-            ).all()
-            for c in target_custs:
-                sc, sn = cust_staff_updates.get(c.code, (None, None))
-                if sc and not c.staff_code:
-                    c.staff_code = sc
-                if sn and not c.staff_name:
-                    c.staff_name = sn
-        from app.crud.customer import sync_customers_from_snapshots
         from app.crud.product import sync_products_from_system_data
         from app.services.delivery_order_service import (
             auto_create_dos_for_orders,
             sync_draft_dos_from_snapshots,
         )
         db.flush()
-        sync_customers_from_snapshots(db, commit=False)
         sync_products_from_system_data(db, commit=False)
         touched_order_numbers = sorted(
             {

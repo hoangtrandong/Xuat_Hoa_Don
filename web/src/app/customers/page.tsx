@@ -146,6 +146,8 @@ export default function CustomersPage() {
   const [bulkAssigning, setBulkAssigning] = useState(false);
   const [bulkStoreId, setBulkStoreId] = useState("");
   const [bulkAssigningStore, setBulkAssigningStore] = useState(false);
+  const [bulkManagerCode, setBulkManagerCode] = useState("");
+  const [bulkAssigningManager, setBulkAssigningManager] = useState(false);
   const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [selected, setSelected] = useState<CustomerTableRow | null>(null);
@@ -837,6 +839,7 @@ export default function CustomersPage() {
         data={filtered}
         columns={columns}
         selectable
+        selectAllAcrossPages
         selectedKeys={selectedRowKeys}
         onSelectedKeysChange={setSelectedRowKeys}
         getRowKey={(row) => row.rowKey}
@@ -855,219 +858,302 @@ export default function CustomersPage() {
           "distributorCode",
           "distributorName",
         ]}
-        searchPlaceholder="Tìm mã, tên KH, NVQL, tuyến, NPP..."
+        multiValueSearchKeys={["code"]}
+        searchPlaceholder="Tìm KH, NVQL... (nhiều mã KH: 001,002)"
+        toolbarBelowSearch
         onRowClick={(row) => setSelected(row)}
         emptyMessage="Không có khách hàng phù hợp trong phạm vi Nhà phân phối này"
         toolbar={
-          <>
-            {selectedCustomerIds.length > 0 && (
-              <div className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2 py-1">
-                <button
-                  type="button"
-                  disabled={bulkDeleting}
-                  onClick={() => void bulkDeleteCustomers()}
-                  className="inline-flex items-center gap-1.5 rounded bg-red-600 hover:bg-red-700 disabled:bg-slate-300 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap transition-colors"
-                >
-                  {bulkDeleting ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
-                  {bulkDeleting ? "Đang xóa..." : `Xóa đã chọn (${selectedCustomerIds.length} KH)`}
-                </button>
-                <button
-                  type="button"
-                  disabled={bulkDeleting}
-                  onClick={() => setSelectedRowKeys(new Set())}
-                  className="rounded px-1.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 whitespace-nowrap"
-                >
-                  Bỏ chọn
-                </button>
-              </div>
-            )}
-            <select
-              value={storeFilter}
-              onChange={(e) => setStoreFilter(e.target.value)}
-              aria-label="Lọc theo cửa hàng"
-              className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500 max-w-[230px]"
-            >
-              <option value="ALL">Tất cả cửa hàng ({storeOptions.length})</option>
-              <option value="UNASSIGNED">Chưa ghép cửa hàng</option>
-              {storeOptions.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.code} · {s.name}
-                </option>
-              ))}
-            </select>
+          <div className="grid w-full min-w-0 grid-cols-1 gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={storeFilter}
+                onChange={(e) => setStoreFilter(e.target.value)}
+                aria-label="Lọc theo cửa hàng"
+                className="max-w-[230px] rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="ALL">Tất cả cửa hàng ({storeOptions.length})</option>
+                <option value="UNASSIGNED">Chưa ghép cửa hàng</option>
+                {storeOptions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.code} · {s.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={companyFilter}
+                onChange={(e) => setCompanyFilter(e.target.value)}
+                aria-label="Lọc theo công ty quản lý"
+                className="max-w-[230px] rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="ALL">Tất cả công ty quản lý ({companyOptions.length})</option>
+                <option value="UNASSIGNED">Chưa gán công ty quản lý</option>
+                {companyOptions.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.code} · {c.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value)}
+                aria-label="Lọc theo loại khách hàng"
+                className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="Tất cả">Tất cả loại</option>
+                {customerTypes.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                aria-label="Lọc theo trạng thái"
+                className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="Tất cả">Tất cả trạng thái</option>
+                <option value="active">Hoạt động</option>
+                <option value="inactive">Ngưng giao</option>
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 dark:border-slate-700">
+              {selectedCustomerIds.length > 0 && (
+                <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Đã chọn {selectedCustomerIds.length} khách hàng
+                </span>
+              )}
+              {selectedCustomerIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={bulkDeleting}
+                    onClick={() => void bulkDeleteCustomers()}
+                    className="inline-flex items-center gap-1.5 rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-red-700 disabled:bg-slate-400 dark:disabled:bg-slate-600"
+                  >
+                    {bulkDeleting ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+                    {bulkDeleting ? "Đang xóa..." : `Xóa đã chọn (${selectedCustomerIds.length} KH)`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkDeleting}
+                    onClick={() => setSelectedRowKeys(new Set())}
+                    className="rounded px-1.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 dark:text-red-300 dark:hover:bg-red-950/50"
+                  >
+                    Bỏ chọn
+                  </button>
+                </div>
+              )}
+            </div>
+
             {filtered.length > 0 && (
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-1">
-                <select
-                  value={bulkStoreId}
-                  onChange={(e) => setBulkStoreId(e.target.value)}
-                  aria-label="Chọn cửa hàng để ghép hàng loạt"
-                  className="bg-white border border-slate-300 rounded px-2 py-1 text-xs font-medium text-slate-700 max-w-[190px] focus:outline-none focus:ring-1 focus:ring-sky-500"
-                >
-                  <option value="">Ghép cửa hàng...</option>
-                  <option value="__UNLINK__">— Gỡ ghép cửa hàng —</option>
-                  {storeOptions.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.code} · {s.name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={!bulkStoreId || bulkAssigningStore}
-                  onClick={async () => {
-                    if (!bulkStoreId) return;
-                    const targetIds =
-                      selectedCustomerIds.length > 0
-                        ? selectedCustomerIds.map(Number)
-                        : uniqueFilteredCustomers.map((c) => Number(c.id));
-                    const isUnlink = bulkStoreId === "__UNLINK__";
-                    const st = storeOptions.find((s) => s.id === bulkStoreId);
-                    const scopeLabel =
-                      selectedCustomerIds.length > 0
-                        ? `${targetIds.length} khách hàng đã chọn`
-                        : `${targetIds.length} khách hàng đang hiển thị`;
-                    const confirmText = isUnlink
-                      ? `Gỡ ghép Cửa hàng khỏi ${scopeLabel}?`
-                      : `Ghép ${scopeLabel} vào Cửa hàng "${st?.name || bulkStoreId}" (${st?.code || ""})?`;
-                    if (!window.confirm(confirmText)) return;
-                    setBulkAssigningStore(true);
-                    setCreateError("");
-                    setCreateMessage("");
-                    try {
-                      const resp = await apiFetch(`${API_URL}/customers/bulk-assign-store`, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                          customer_ids: targetIds,
-                          store_id: isUnlink ? null : Number(bulkStoreId),
-                        }),
-                      });
-                      const data = (await resp.json().catch(() => ({}))) as {
-                        updated?: number;
-                        store_name?: string | null;
-                        detail?: string;
-                      };
-                      if (!resp.ok) throw new Error(data.detail || "Không thể ghép cửa hàng hàng loạt.");
-                      setCreateMessage(
-                        isUnlink
-                          ? `Đã gỡ ghép cửa hàng cho ${data.updated ?? targetIds.length} khách hàng.`
-                          : `Đã ghép ${data.updated ?? targetIds.length} khách hàng vào cửa hàng "${data.store_name || st?.name || ""}".`,
-                      );
-                      setBulkStoreId("");
-                      setSelectedRowKeys(new Set());
-                      loadCustomersAndCompanies();
-                    } catch (e) {
-                      setCreateError(e instanceof Error ? e.message : "Lỗi khi ghép cửa hàng hàng loạt.");
-                    } finally {
-                      setBulkAssigningStore(false);
-                    }
-                  }}
-                  className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
-                >
-                  {bulkAssigningStore
-                    ? "Đang ghép..."
-                    : selectedCustomerIds.length > 0
-                    ? `Ghép (${selectedCustomerIds.length} KH chọn)`
-                    : `Ghép (${uniqueFilteredCustomers.length} KH)`}
-                </button>
-              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800">
+                  <select
+                    value={bulkStoreId}
+                    onChange={(e) => setBulkStoreId(e.target.value)}
+                    aria-label="Chọn cửa hàng để ghép hàng loạt"
+                    className="max-w-[190px] rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 focus:outline-none focus:ring-1 focus:ring-sky-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+                  >
+                    <option value="">Ghép cửa hàng...</option>
+                    <option value="__UNLINK__">— Gỡ ghép cửa hàng —</option>
+                    {storeOptions.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.code} · {s.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!bulkStoreId || selectedCustomerIds.length === 0 || bulkAssigningStore}
+                    onClick={async () => {
+                      if (!bulkStoreId || selectedCustomerIds.length === 0) return;
+                      const targetIds = selectedCustomerIds.map(Number);
+                      const isUnlink = bulkStoreId === "__UNLINK__";
+                      const st = storeOptions.find((s) => s.id === bulkStoreId);
+                      const scopeLabel = `${targetIds.length} khách hàng đã chọn`;
+                      const confirmText = isUnlink
+                        ? `Gỡ ghép Cửa hàng khỏi ${scopeLabel}?`
+                        : `Ghép ${scopeLabel} vào Cửa hàng "${st?.name || bulkStoreId}" (${st?.code || ""})?`;
+                      if (!window.confirm(confirmText)) return;
+                      setBulkAssigningStore(true);
+                      setCreateError("");
+                      setCreateMessage("");
+                      try {
+                        const resp = await apiFetch(`${API_URL}/customers/bulk-assign-store`, {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            customer_ids: targetIds,
+                            store_id: isUnlink ? null : Number(bulkStoreId),
+                          }),
+                        });
+                        const data = (await resp.json().catch(() => ({}))) as {
+                          updated?: number;
+                          store_name?: string | null;
+                          detail?: string;
+                        };
+                        if (!resp.ok) throw new Error(data.detail || "Không thể ghép cửa hàng hàng loạt.");
+                        setCreateMessage(
+                          isUnlink
+                            ? `Đã gỡ ghép cửa hàng cho ${data.updated ?? targetIds.length} khách hàng.`
+                            : `Đã ghép ${data.updated ?? targetIds.length} khách hàng vào cửa hàng "${data.store_name || st?.name || ""}".`,
+                        );
+                        setBulkStoreId("");
+                        setSelectedRowKeys(new Set());
+                        loadCustomersAndCompanies();
+                      } catch (e) {
+                        setCreateError(e instanceof Error ? e.message : "Lỗi khi ghép cửa hàng hàng loạt.");
+                      } finally {
+                        setBulkAssigningStore(false);
+                      }
+                    }}
+                    className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 dark:disabled:bg-slate-700 dark:disabled:text-slate-400"
+                  >
+                    {bulkAssigningStore
+                      ? "Đang ghép..."
+                      : `Ghép đã chọn (${selectedCustomerIds.length} KH)`}
+                  </button>
+                </div>
+
+              {companyOptions.length > 0 && (
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800">
+                  <select
+                    value={bulkCompanyId}
+                    onChange={(e) => setBulkCompanyId(e.target.value)}
+                    aria-label="Chọn công ty quản lý để gán hàng loạt"
+                    className="max-w-[180px] rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 focus:outline-none focus:ring-1 focus:ring-sky-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+                  >
+                    <option value="">Gán nhanh công ty...</option>
+                    {companyOptions.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} · {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!bulkCompanyId || selectedCustomerIds.length === 0 || bulkAssigning}
+                    onClick={async () => {
+                      if (!bulkCompanyId || selectedCustomerIds.length === 0) return;
+                      const targetIds = selectedCustomerIds.map(Number);
+                      const comp = companyOptions.find((c) => c.id === bulkCompanyId);
+                      if (
+                        !window.confirm(
+                          `Thêm Công ty quản lý "${comp?.name || bulkCompanyId}" cho ${targetIds.length} khách hàng đã chọn? (Giữ nguyên các công ty đã gán trước đó)`,
+                        )
+                      ) {
+                        return;
+                      }
+                      setBulkAssigning(true);
+                      setCreateError("");
+                      setCreateMessage("");
+                      try {
+                        const resp = await apiFetch(`${API_URL}/customers/bulk-assign-company`, {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            customer_ids: targetIds,
+                            company_id: Number(bulkCompanyId),
+                            mode: "add",
+                          }),
+                        });
+                        const data = (await resp.json().catch(() => ({}))) as { updated?: number; detail?: string };
+                        if (!resp.ok) throw new Error(data.detail || "Không thể gán công ty hàng loạt.");
+                        setCreateMessage(
+                          `Đã gán công ty quản lý cho ${data.updated ?? targetIds.length} khách hàng.`,
+                        );
+                        setBulkCompanyId("");
+                        setSelectedRowKeys(new Set());
+                        loadCustomersAndCompanies();
+                      } catch (e) {
+                        setCreateError(e instanceof Error ? e.message : "Lỗi khi gán công ty hàng loạt.");
+                      } finally {
+                        setBulkAssigning(false);
+                      }
+                    }}
+                    className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 dark:disabled:bg-slate-700 dark:disabled:text-slate-400"
+                  >
+                    {bulkAssigning
+                      ? "Đang gán..."
+                      : `Gán đã chọn (${selectedCustomerIds.length} KH)`}
+                  </button>
+                </div>
+              )}
+
+              {managerOptions.length > 0 && (
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800">
+                  <select
+                    value={bulkManagerCode}
+                    onChange={(e) => setBulkManagerCode(e.target.value)}
+                    aria-label="Chọn NVQL để gán hàng loạt"
+                    className="max-w-[200px] rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 focus:outline-none focus:ring-1 focus:ring-sky-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+                  >
+                    <option value="">Gán nhanh NVQL...</option>
+                    <option value="__UNASSIGN__">— Bỏ gán NVQL —</option>
+                    {managerOptions.map((employee) => (
+                      <option key={employee.code} value={employee.code}>
+                        {employee.code} · {employee.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!bulkManagerCode || selectedCustomerIds.length === 0 || bulkAssigningManager}
+                    onClick={async () => {
+                      if (!bulkManagerCode || selectedCustomerIds.length === 0) return;
+                      const targetIds = selectedCustomerIds.map(Number);
+                      const isUnassign = bulkManagerCode === "__UNASSIGN__";
+                      const manager = managerOptions.find((employee) => employee.code === bulkManagerCode);
+                      const action = isUnassign
+                        ? `Bỏ gán NVQL cho ${targetIds.length} khách hàng đã chọn?`
+                        : `Gán NVQL "${manager?.name || bulkManagerCode}" cho ${targetIds.length} khách hàng đã chọn?`;
+                      if (!window.confirm(action)) return;
+                      setBulkAssigningManager(true);
+                      setCreateError("");
+                      setCreateMessage("");
+                      try {
+                        const resp = await apiFetch(`${API_URL}/customers/bulk-assign-manager`, {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            customer_ids: targetIds,
+                            manager_code: isUnassign ? null : bulkManagerCode,
+                          }),
+                        });
+                        const data = (await resp.json().catch(() => ({}))) as {
+                          updated?: number;
+                          manager_name?: string | null;
+                          detail?: string;
+                        };
+                        if (!resp.ok) throw new Error(data.detail || "Không thể gán NVQL hàng loạt.");
+                        setCreateMessage(
+                          isUnassign
+                            ? `Đã bỏ gán NVQL cho ${data.updated ?? targetIds.length} khách hàng.`
+                            : `Đã gán NVQL "${data.manager_name || manager?.name || ""}" cho ${data.updated ?? targetIds.length} khách hàng.`,
+                        );
+                        setBulkManagerCode("");
+                        setSelectedRowKeys(new Set());
+                        loadCustomersAndCompanies();
+                      } catch (e) {
+                        setCreateError(e instanceof Error ? e.message : "Lỗi khi gán NVQL hàng loạt.");
+                      } finally {
+                        setBulkAssigningManager(false);
+                      }
+                    }}
+                    className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 dark:disabled:bg-slate-700 dark:disabled:text-slate-400"
+                  >
+                    {bulkAssigningManager
+                      ? "Đang gán..."
+                      : `Gán NVQL đã chọn (${selectedCustomerIds.length} KH)`}
+                  </button>
+                </div>
+              )}
+            </div>
             )}
-            <select
-              value={companyFilter}
-              onChange={(e) => setCompanyFilter(e.target.value)}
-              aria-label="Lọc theo công ty quản lý"
-              className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500 max-w-[230px]"
-            >
-              <option value="ALL">Tất cả công ty quản lý ({companyOptions.length})</option>
-              <option value="UNASSIGNED">Chưa gán công ty quản lý</option>
-              {companyOptions.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.code} · {c.name}
-                </option>
-              ))}
-            </select>
-            {companyOptions.length > 0 && filtered.length > 0 && (
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-1">
-                <select
-                  value={bulkCompanyId}
-                  onChange={(e) => setBulkCompanyId(e.target.value)}
-                  aria-label="Chọn công ty quản lý để gán hàng loạt"
-                  className="bg-white border border-slate-300 rounded px-2 py-1 text-xs font-medium text-slate-700 max-w-[180px] focus:outline-none focus:ring-1 focus:ring-sky-500"
-                >
-                  <option value="">Gán nhanh công ty...</option>
-                  {companyOptions.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.code} · {c.name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={!bulkCompanyId || bulkAssigning}
-                  onClick={async () => {
-                    if (!bulkCompanyId) return;
-                    const comp = companyOptions.find((c) => c.id === bulkCompanyId);
-                    if (
-                      !window.confirm(
-                        `Thêm Công ty quản lý "${comp?.name || bulkCompanyId}" cho ${uniqueFilteredCustomers.length} khách hàng đang hiển thị? (Giữ nguyên các công ty đã gán trước đó)`,
-                      )
-                    ) {
-                      return;
-                    }
-                    setBulkAssigning(true);
-                    setCreateError("");
-                    setCreateMessage("");
-                    try {
-                      const resp = await apiFetch(`${API_URL}/customers/bulk-assign-company`, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                          customer_ids: uniqueFilteredCustomers.map((c) => Number(c.id)),
-                          company_id: Number(bulkCompanyId),
-                          mode: "add",
-                        }),
-                      });
-                      const data = (await resp.json().catch(() => ({}))) as { updated?: number; detail?: string };
-                      if (!resp.ok) throw new Error(data.detail || "Không thể gán công ty hàng loạt.");
-                      setCreateMessage(`Đã gán công ty quản lý cho ${data.updated ?? uniqueFilteredCustomers.length} khách hàng.`);
-                      setBulkCompanyId("");
-                      loadCustomersAndCompanies();
-                    } catch (e) {
-                      setCreateError(e instanceof Error ? e.message : "Lỗi khi gán công ty hàng loạt.");
-                    } finally {
-                      setBulkAssigning(false);
-                    }
-                  }}
-                  className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
-                >
-                  {bulkAssigning ? "Đang gán..." : `Gán (${uniqueFilteredCustomers.length} KH)`}
-                </button>
-              </div>
-            )}
-            <select
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value)}
-              aria-label="Lọc theo loại khách hàng"
-              className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
-            >
-              <option value="Tất cả">Tất cả loại</option>
-              {customerTypes.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              aria-label="Lọc theo trạng thái"
-              className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
-            >
-              <option value="Tất cả">Tất cả trạng thái</option>
-              <option value="active">Hoạt động</option>
-              <option value="inactive">Ngưng giao</option>
-            </select>
-          </>
+          </div>
         }
       />
 

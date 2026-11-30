@@ -10,6 +10,8 @@ from sqlalchemy.orm import sessionmaker
 from app.api.v1.endpoints.companies import create_company, list_companies
 from app.api.v1.endpoints.customers import (
     BulkAssignCompanyPayload,
+    BulkAssignManagerPayload,
+    bulk_assign_manager,
     bulk_assign_company,
     create_customer,
     list_customers,
@@ -17,6 +19,7 @@ from app.api.v1.endpoints.customers import (
     upload_customers,
 )
 from app.core.database import Base
+from app.models.employee import Employee
 from app.models.multi_tenant_invoice import Distributor
 from app.schemas.company import CompanyCreate
 from app.schemas.customer import CustomerCreate, CustomerUpdate
@@ -194,6 +197,69 @@ def test_crud_and_bulk_assign_multi_company_and_tenant_isolation(db_session):
             current_user=user_a,
         )
     assert exc.value.status_code == 400
+
+
+def test_bulk_assign_manager_to_selected_customers_and_unassign(db_session):
+    db, dist_a, dist_b = db_session
+    user_a = _user(dist_a.id)
+    customer_a = create_customer(
+        CustomerCreate(code="KH-MGR-1", name="Khách hàng 1", distributor_id=dist_a.id),
+        db=db,
+        current_user=user_a,
+    )
+    customer_b = create_customer(
+        CustomerCreate(code="KH-MGR-2", name="Khách hàng 2", distributor_id=dist_a.id),
+        db=db,
+        current_user=user_a,
+    )
+    other_customer = create_customer(
+        CustomerCreate(code="KH-MGR-3", name="Khách hàng khác NPP", distributor_id=dist_b.id),
+        db=db,
+        current_user=_user(dist_b.id),
+    )
+    db.add(Employee(code="NVQL-01", name="Quản lý 1", position="Quản lý", phone=""))
+    db.commit()
+
+    assigned = bulk_assign_manager(
+        BulkAssignManagerPayload(customer_ids=[customer_a.id, customer_b.id, customer_a.id], manager_code="nvql-01"),
+        db=db,
+        current_user=user_a,
+    )
+    assert assigned["updated"] == 2
+    assert assigned["manager_code"] == "NVQL-01"
+    assert assigned["manager_name"] == "Quản lý 1"
+    db.refresh(customer_a)
+    db.refresh(customer_b)
+    assert (customer_a.manager_code, customer_a.manager_name) == ("NVQL-01", "Quản lý 1")
+    assert (customer_b.manager_code, customer_b.manager_name) == ("NVQL-01", "Quản lý 1")
+
+    unassigned = bulk_assign_manager(
+        BulkAssignManagerPayload(customer_ids=[customer_a.id], manager_code=None),
+        db=db,
+        current_user=user_a,
+    )
+    assert unassigned["updated"] == 1
+    db.refresh(customer_a)
+    assert customer_a.manager_code is None
+    assert customer_a.manager_name is None
+
+    with pytest.raises(HTTPException) as invalid_manager:
+        bulk_assign_manager(
+            BulkAssignManagerPayload(customer_ids=[customer_a.id], manager_code="UNKNOWN"),
+            db=db,
+            current_user=user_a,
+        )
+    assert invalid_manager.value.status_code == 400
+
+    with pytest.raises(HTTPException) as out_of_scope:
+        bulk_assign_manager(
+            BulkAssignManagerPayload(customer_ids=[customer_a.id, other_customer.id], manager_code="NVQL-01"),
+            db=db,
+            current_user=user_a,
+        )
+    assert out_of_scope.value.status_code == 403
+    db.refresh(customer_a)
+    assert customer_a.manager_code is None
 
 
 def test_upload_exported_customer_sheet_with_numeric_company_codes(db_session):

@@ -20,11 +20,14 @@ interface DataTableProps<T> {
   searchable?: boolean;
   searchPlaceholder?: string;
   searchKeys?: (keyof T)[];
+  multiValueSearchKeys?: (keyof T)[];
+  toolbarBelowSearch?: boolean;
   pageSize?: number;
   onRowClick?: (row: T) => void;
   emptyMessage?: string;
   toolbar?: React.ReactNode;
   selectable?: boolean;
+  selectAllAcrossPages?: boolean;
   selectedKeys?: Set<string>;
   onSelectedKeysChange?: (keys: Set<string>) => void;
   getRowKey?: (row: T, index: number) => string;
@@ -47,11 +50,14 @@ export default function DataTable<T>({
   searchable = true,
   searchPlaceholder = "Tìm kiếm...",
   searchKeys = [],
+  multiValueSearchKeys = [],
+  toolbarBelowSearch = false,
   pageSize = 10,
   onRowClick,
   emptyMessage = "Không có dữ liệu",
   toolbar,
   selectable = false,
+  selectAllAcrossPages = false,
   selectedKeys,
   onSelectedKeysChange,
   getRowKey,
@@ -71,6 +77,14 @@ export default function DataTable<T>({
   const filtered = data.filter((row) => {
     if (!search) return true;
     const q = search.toLowerCase();
+    if (multiValueSearchKeys.length > 0 && /[,;\n]/.test(search)) {
+      const terms = search.split(/[,;\n]+/).map((term) => term.trim().toLowerCase()).filter(Boolean);
+      return terms.some((term) =>
+        multiValueSearchKeys.some((key) =>
+          String(getByKey(row, String(key)) ?? "").toLowerCase().includes(term),
+        ),
+      );
+    }
     return searchKeys.some((k) =>
       String(getByKey(row, String(k)) ?? "").toLowerCase().includes(q)
     );
@@ -94,18 +108,24 @@ export default function DataTable<T>({
   const selection = selectedKeys ?? new Set<string>();
   const keyForRow = (row: T, index: number) => (getRowKey ? getRowKey(row, index) : String(index));
   const canSelect = (row: T) => (isRowSelectable ? isRowSelectable(row) : true);
-  const pageKeys = paginated
-    .map((row, index) => ({ row, key: keyForRow(row, (page - 1) * pageSize + index) }))
+  const selectionRows = selectAllAcrossPages ? sorted : paginated;
+  const selectionKeys = selectionRows
+    .map((row, index) => ({
+      row,
+      key: keyForRow(row, selectAllAcrossPages ? index : (page - 1) * pageSize + index),
+    }))
     .filter(({ row }) => canSelect(row))
     .map(({ key }) => key);
-  const allPageSelected = pageKeys.length > 0 && pageKeys.every((key) => selection.has(key));
-  const somePageSelected = pageKeys.some((key) => selection.has(key));
+  const allSelectionRowsSelected =
+    selectionKeys.length > 0 && selectionKeys.every((key) => selection.has(key));
+  const someSelectionRowsSelected = selectionKeys.some((key) => selection.has(key));
 
   useEffect(() => {
     if (headerCheckboxRef.current) {
-      headerCheckboxRef.current.indeterminate = somePageSelected && !allPageSelected;
+      headerCheckboxRef.current.indeterminate =
+        someSelectionRowsSelected && !allSelectionRowsSelected;
     }
-  }, [somePageSelected, allPageSelected]);
+  }, [someSelectionRowsSelected, allSelectionRowsSelected]);
 
   const toggleRowSelection = (key: string, checked: boolean) => {
     if (!onSelectedKeysChange) return;
@@ -115,10 +135,10 @@ export default function DataTable<T>({
     onSelectedKeysChange(next);
   };
 
-  const togglePageSelection = (checked: boolean) => {
+  const toggleSelectionScope = (checked: boolean) => {
     if (!onSelectedKeysChange) return;
     const next = new Set(selection);
-    pageKeys.forEach((key) => {
+    selectionKeys.forEach((key) => {
       if (checked) next.add(key);
       else next.delete(key);
     });
@@ -133,19 +153,32 @@ export default function DataTable<T>({
   return (
     <div className="bg-white dark:bg-[#151d2b] rounded-xl border border-gray-100 dark:border-[#2a3547] shadow-sm overflow-hidden">
       {(searchable || toolbar) && (
-        <div className="flex flex-wrap items-center gap-3 p-4 border-b border-gray-100">
+        <div
+          className={cn(
+            "flex flex-wrap items-center gap-3 p-4 border-b border-gray-100",
+            toolbarBelowSearch && "flex-col items-stretch",
+          )}
+        >
           {searchable && (
-            <div className="relative min-w-[220px] max-w-sm flex-1">
+            <div className={cn("relative min-w-[220px] max-w-sm flex-1", toolbarBelowSearch && "w-full max-w-md flex-none")}>
               <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
               <input
                 value={search}
                 onChange={(e) => { setSearch(e.target.value); setPage(1); }}
                 placeholder={searchPlaceholder}
+                title={searchPlaceholder}
                 className="pl-9 pr-3 py-2 text-sm bg-gray-50 border border-gray-200 rounded-lg w-full focus:outline-none focus:ring-2 focus:ring-sky-500 focus:bg-white"
               />
             </div>
           )}
-          <div className="ml-auto flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">{toolbar}</div>
+          <div
+            className={cn(
+              "ml-auto flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2",
+              toolbarBelowSearch && "ml-0 w-full justify-start",
+            )}
+          >
+            {toolbar}
+          </div>
         </div>
       )}
       <div className="overflow-x-auto">
@@ -160,11 +193,20 @@ export default function DataTable<T>({
                   <input
                     ref={headerCheckboxRef}
                     type="checkbox"
-                    checked={allPageSelected}
-                    disabled={pageKeys.length === 0}
-                    onChange={(event) => togglePageSelection(event.target.checked)}
+                    checked={allSelectionRowsSelected}
+                    disabled={selectionKeys.length === 0}
+                    onChange={(event) => toggleSelectionScope(event.target.checked)}
                     className="h-4 w-4 cursor-pointer rounded border-gray-300 text-sky-600 focus:ring-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
-                    aria-label="Chọn tất cả dòng trên trang"
+                    aria-label={
+                      selectAllAcrossPages
+                        ? "Chọn tất cả dòng đã lọc qua các trang"
+                        : "Chọn tất cả dòng trên trang"
+                    }
+                    title={
+                      selectAllAcrossPages
+                        ? "Chọn tất cả khách hàng phù hợp trên mọi trang"
+                        : "Chọn tất cả dòng trên trang hiện tại"
+                    }
                   />
                 </th>
               )}

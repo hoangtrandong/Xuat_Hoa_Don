@@ -600,6 +600,11 @@ class BulkAssignStorePayload(BaseModel):
     store_id: int | None = None
 
 
+class BulkAssignManagerPayload(BaseModel):
+    customer_ids: List[int]
+    manager_code: str | None = None
+
+
 @router.post("/bulk-assign-store")
 def bulk_assign_store(
     payload: BulkAssignStorePayload,
@@ -644,6 +649,44 @@ def bulk_assign_store(
         "store_id": target_store.id if target_store else None,
         "store_code": target_store.code if target_store else None,
         "store_name": target_store.name if target_store else None,
+    }
+
+
+@router.post("/bulk-assign-manager")
+def bulk_assign_manager(
+    payload: BulkAssignManagerPayload,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Gán hoặc gỡ NVQL cho danh sách khách hàng đã chọn."""
+    unique_ids = list(dict.fromkeys(payload.customer_ids))
+    if not unique_ids:
+        raise HTTPException(status_code=400, detail="Danh sách khách hàng trống.")
+
+    try:
+        manager_code, manager_name = crud.resolve_manager_assignment(db, payload.manager_code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    customers = db.scalars(
+        select(CustomerModel).where(CustomerModel.id.in_(unique_ids))
+    ).all()
+    if len(customers) != len(unique_ids):
+        raise HTTPException(status_code=404, detail="Không tìm thấy một hoặc nhiều khách hàng đã chọn.")
+
+    for customer in customers:
+        ensure_entity_in_distributor_scope(current_user, customer.distributor_id)
+
+    for customer in customers:
+        customer.manager_code = manager_code
+        customer.manager_name = manager_name
+
+    db.commit()
+    return {
+        "ok": True,
+        "updated": len(customers),
+        "manager_code": manager_code,
+        "manager_name": manager_name,
     }
 
 

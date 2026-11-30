@@ -1181,6 +1181,7 @@ export default function EInvoiceGatewayPage() {
         onClose={() => setIsExportViettelModalOpen(false)}
         selectedOrderNumbers={selectedOrders}
         candidateOrders={candidateOrders}
+        distributorId={selectedDistId}
         onSuccess={(msg) => setMessage(msg)}
       />
     </div>

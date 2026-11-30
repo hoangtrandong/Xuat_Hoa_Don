@@ -192,6 +192,7 @@ class SupplierTestConnectionRequest(BaseModel):
     session_cookie: str | None = None
     supplier_code: str | None = None
     request_config: dict[str, Any] | None = None
+    supplier_config_id: int | None = None
 
 
 class SyncSupplierOrdersRequest(BaseModel):
@@ -913,6 +914,7 @@ def delete_supplier_config(
 def test_supplier_connection(
     payload: SupplierTestConnectionRequest,
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Kiểm tra kết nối tới URL của Nhà cung cấp và lấy mẫu các trường dữ liệu thực tế
     để hỗ trợ người dùng ánh xạ (mapping) trường dữ liệu dễ dàng trên giao diện."""
@@ -922,6 +924,19 @@ def test_supplier_connection(
     auth_type = payload.auth_type
     secret = (payload.encrypted_secret or "").strip()
     username = (payload.username or "").strip()
+
+    # Khi chỉnh cấu hình đã lưu, ô mật khẩu/cookie để trống để bảo vệ bí mật.
+    # Test kết nối vẫn phải đọc credential đã lưu nếu người dùng không nhập credential mới.
+    if payload.supplier_config_id:
+        cfg = db.get(DistributorSupplierConfig, payload.supplier_config_id)
+        if cfg is not None:
+            _ensure_user_can_access_supplier_config(current_user, cfg.distributor_id)
+            if not secret:
+                from app.services.supplier_secrets import decrypt_supplier_secret
+                secret = decrypt_supplier_secret(cfg.encrypted_secret) or ""
+            if not payload.session_cookie:
+                from app.services.supplier_secrets import decrypt_supplier_secret
+                payload.session_cookie = decrypt_supplier_secret(cfg.session_cookie) or None
 
     detected_fields: list[dict[str, Any]] = []
     sample_row: dict[str, Any] = {}
@@ -997,8 +1012,11 @@ def test_supplier_connection(
 
         # Hỗ trợ tự động cấu hình riêng cho KiotViet
         is_kiotviet = ("kiotviet" in (payload.supplier_code or "").lower() or "kiotviet" in url or "kiotapi" in url)
+        retailer = ""
+        kiot_login_error = ""
+        kiot_login_ok = False
         if is_kiotviet:
-            retailer = "ctyquyanhna"
+            retailer = str((payload.request_config or {}).get("retailer") or "ctyquyanhna").strip().lower()
             clean_user = username
             if "/" in username:
                 parts = username.split("/", 1)
@@ -1015,17 +1033,85 @@ def test_supplier_connection(
             headers["Origin"] = f"https://{retailer}.kiotviet.vn"
             headers["Referer"] = f"https://{retailer}.kiotviet.vn/"
             headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            if clean_token:
+            looks_like_bearer_token = (
+                auth_type == "BEARER_TOKEN"
+                or clean_token.startswith("eyJ")
+                or secret.lower().startswith("bearer ")
+            )
+            if looks_like_bearer_token and clean_token:
                 headers["Authorization"] = f"Bearer {clean_token}"
-
-            if auth_type == "COOKIE" and secret and not secret.startswith("eyJ"):
+            else:
+                headers.pop("Authorization", None)
+            if secret and auth_type == "COOKIE" and not looks_like_bearer_token:
                 try:
-                    from app.services.supplier_connectors import kiotviet_login_and_get_cookie
-                    auto_cookie = kiotviet_login_and_get_cookie(retailer, clean_user, secret)
-                    headers["Cookie"] = auto_cookie
+                    from app.services.supplier_connectors import kiotviet_login_session
+                    auto_cookie, auto_token = kiotviet_login_session(retailer, clean_user, secret)
+                    if auto_cookie:
+                        headers["Cookie"] = auto_cookie
+                    if auto_token:
+                        headers["Authorization"] = f"Bearer {auto_token}"
+                    else:
+                        headers.pop("Authorization", None)
                     message = f"Đã tự động đăng nhập KiotViet ({retailer} / {clean_user}) thành công! "
+                    kiot_login_ok = True
                 except Exception as login_err:
                     message = f"Đăng nhập KiotViet thất bại: {login_err}. "
+                    kiot_login_error = str(login_err)
+            elif secret and looks_like_bearer_token:
+                headers["Authorization"] = f"Bearer {clean_token}"
+
+            bearer_token = (headers.get("Authorization") or "").removeprefix("Bearer ").strip()
+            if bearer_token:
+                try:
+                    request_config = payload.request_config or {}
+                    branch_ids = request_config.get("branch_ids")
+                    if branch_ids is None:
+                        branch_id = request_config.get("branch_id")
+                        branch_ids = [branch_id] if branch_id not in (None, "") else []
+                    if not isinstance(branch_ids, list):
+                        raise ValueError("request_config.branch_ids phải là danh sách mã chi nhánh.")
+                    branch_ids = [int(value) for value in branch_ids]
+
+                    vietnam_today = (datetime.utcnow() + timedelta(hours=7)).date()
+                    previous_month_end = vietnam_today.replace(day=1) - timedelta(days=1)
+                    previous_month_start = previous_month_end.replace(day=1)
+                    from app.services.supplier_connectors import _fetch_kiotviet_invoice_rows
+
+                    with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+                        kiotviet_rows = _fetch_kiotviet_invoice_rows(
+                            client,
+                            retailer,
+                            bearer_token,
+                            previous_month_start,
+                            previous_month_end,
+                            branch_ids,
+                            max_invoices=10,
+                        )
+                    sample_rows = []
+                    for row in kiotviet_rows[:10]:
+                        clean_row = {
+                            key: value
+                            for key, value in row.items()
+                            if not isinstance(value, (dict, list))
+                        }
+                        clean_row.pop("Mã NPP", None)
+                        clean_row.setdefault("Nhà cung cấp", "KIOTVIET")
+                        sample_rows.append(clean_row)
+                    if sample_rows:
+                        sample_row = sample_rows[0]
+                        is_live = True
+                        message = (
+                            "Kết nối KiotViet thành công. Đã đọc dữ liệu thật tháng trước "
+                            f"và lấy mẫu {len(sample_rows)} dòng sản phẩm."
+                        )
+                    else:
+                        message = "Kết nối KiotViet thành công nhưng tháng trước không có hóa đơn phù hợp."
+                except Exception as kiotviet_err:
+                    message = f"Không lấy được mẫu thật từ KiotViet: {kiotviet_err}."
+            elif kiot_login_error:
+                message = f"Đăng nhập KiotViet thất bại: {kiot_login_error}."
+            else:
+                message = "KiotViet cần Bearer token từ phiên web đã đăng nhập để gọi API hóa đơn."
 
         # Hỗ trợ tự động cấu hình và kiểm tra kết nối riêng cho Nazzy DMS (NPP Mai Gold)
         is_nazzy = ("nazzy" in (payload.supplier_code or "").lower() or "nazzy" in url or "billshandler" in url.lower())
@@ -1215,7 +1301,7 @@ def test_supplier_connection(
             except Exception as af_err:
                 message = f"Kết nối Gấu Đỏ (AsiaFoods): {af_err}."
 
-        if not sample_row and not is_asiafoods:
+        if not sample_row and not is_asiafoods and not is_kiotviet:
             try:
                 with httpx.Client(timeout=15.0, follow_redirects=True) as client:
                     resp = client.get(url, headers=headers)
@@ -1296,14 +1382,26 @@ def test_supplier_connection(
                                 sample_row = sample_rows[0]
                                 message = f"Kết nối trực tiếp thành công (HTTP 200)! Đã tải {len(sample_rows)} dòng dữ liệu thực tế từ máy chủ."
                     elif resp.status_code in (401, 403):
-                        message = f"Đã kết nối tới máy chủ nhưng chưa được cấp quyền (HTTP {resp.status_code}). Vui lòng kiểm tra lại Token / Mật khẩu."
+                        if is_kiotviet:
+                            message = (
+                                f"KiotViet từ chối truy cập (HTTP {resp.status_code}). "
+                                f"Kiểm tra mã cửa hàng/retailer '{retailer}', "
+                                "tài khoản dạng 'ctyquyanhna/TênĐăngNhập', và mật khẩu. "
+                                "Nếu dùng Bearer JWT, kiểm tra token còn hạn."
+                            )
+                            if kiot_login_error:
+                                message += f" Chi tiết đăng nhập: {kiot_login_error}"
+                            elif kiot_login_ok:
+                                message += " Tài khoản đã đăng nhập thành công nhưng quyền truy cập API hóa đơn vẫn bị từ chối."
+                        else:
+                            message = f"Đã kết nối tới máy chủ nhưng chưa được cấp quyền (HTTP {resp.status_code}). Vui lòng kiểm tra lại Token / Mật khẩu."
                     else:
                         message = f"Máy chủ phản hồi mã HTTP {resp.status_code}."
             except Exception as exc:
                 message = f"Không thể kết nối tới URL: {exc}."
 
     # Chỉ dùng bộ Preset mẫu khi HOÀN TOÀN không kết nối live được
-    if not is_live and not sample_row:
+    if not is_live and not sample_row and not is_kiotviet:
         sup_code = (payload.supplier_code or "MASAN").upper()
         from app.services.supplier_connectors import generate_sample_raw_rows_for_supplier
         dummy_cfg = DistributorSupplierConfig(
@@ -1330,7 +1428,7 @@ def test_supplier_connection(
                 message += f" Đang hiển thị mẫu cấu trúc trường tham khảo của {sup_code} do chưa kết nối được máy chủ live."
 
     # Chỉ bổ sung dòng nếu là dữ liệu giả lập (mock preset), KHÔNG chèn dòng ảo vào dữ liệu thật (is_live)
-    if not is_live and sample_row and len(sample_rows) < 10:
+    if not is_live and sample_row and len(sample_rows) < 10 and not is_kiotviet:
         base_pool = sample_rows if sample_rows else [sample_row]
         cur_idx = len(sample_rows)
         while len(sample_rows) < 10:
@@ -1741,6 +1839,7 @@ class ViettelExportRequest(BaseModel):
     mode: str = "AGGREGATED"  # "AGGREGATED" | "SEPARATE"
     default_tax: int = 8
     custom_note: str = ""
+    distributor_id: int | None = None
 
 
 @router.post("/export/viettel-sinvoice")
@@ -1751,6 +1850,9 @@ def export_viettel_sinvoice_endpoint(
 ):
     """Xuất file Excel theo đúng định dạng mẫu của Viettel S-Invoice (C26TTD)."""
     from app.services.viettel_sinvoice_exporter import export_orders_to_viettel_sinvoice
+    effective_dist_id = payload.distributor_id
+    if current_user and current_user.distributor_id:
+        effective_dist_id = current_user.distributor_id
     try:
         out = export_orders_to_viettel_sinvoice(
             db=db,
@@ -1758,6 +1860,7 @@ def export_viettel_sinvoice_endpoint(
             mode=payload.mode,
             default_tax=payload.default_tax,
             custom_note=payload.custom_note,
+            distributor_id=effective_dist_id,
         )
         now_str = datetime.now().strftime("%d%m%Y_%H%M%S")
         filename = f"Viettel_SInvoice_{payload.mode}_{now_str}.xls"

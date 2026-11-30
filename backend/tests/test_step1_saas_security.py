@@ -15,7 +15,7 @@ from app.api.v1.endpoints.product_groups import (
 )
 from app.core.config import settings
 from app.core.database import Base
-from app.crud.customer import sync_customers_from_snapshots
+from app.crud.customer import list_ as list_customers, sync_customers_from_snapshots
 from app.main import _is_allowed_origin
 from app.models.customer import Customer
 from app.models.multi_tenant_invoice import Distributor, DistributorInvoiceConfig
@@ -184,3 +184,23 @@ def test_sync_customers_from_snapshots_resolves_distributor_dynamically(db_sessi
     assert created == 1
     cust = db.query(Customer).filter(Customer.code == "KH-B01").one()
     assert cust.distributor_id == dist_b.id
+
+
+def test_listing_customers_does_not_import_customers_from_snapshots(db_session):
+    db, _, _ = db_session
+    db.add(
+        VinamilkOrderSnapshot(
+            remote_key="K2",
+            order_number="ORD-B2",
+            customer_code="KH-B02",
+            customer_name="Cửa hàng chưa tạo",
+            synced_from=date(2026, 11, 1),
+            synced_to=date(2026, 11, 1),
+            raw_payload={"Mã NPP": "NPP-B"},
+        )
+    )
+    db.commit()
+
+    list_customers(db)
+
+    assert db.query(Customer).filter(Customer.code == "KH-B02").count() == 0

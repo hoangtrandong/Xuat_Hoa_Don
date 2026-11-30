@@ -836,6 +836,7 @@ export default function MultiTenantSupplierConfigsPage() {
           encrypted_secret: supForm.encrypted_secret,
           session_cookie: supForm.session_cookie,
           supplier_code: supForm.supplier_code,
+          supplier_config_id: editingSupId,
           request_config: {
             distributor_code: supForm.distributor_code,
           },
@@ -1420,12 +1421,13 @@ export default function MultiTenantSupplierConfigsPage() {
                         }
                         const reqCfg = cfg.request_config || {};
                         const distCode = String(reqCfg.distributor_code || reqCfg.distributorCode || "");
+                        const normalizedAuthType = cfg.auth_type || "BEARER_TOKEN";
                         setSupForm({
                           supplier_code: cfg.supplier_code,
                           supplier_name: cfg.supplier_name,
                           connector_type: cfg.connector_type,
                           api_endpoint_url: url,
-                          auth_type: cfg.auth_type,
+                          auth_type: normalizedAuthType,
                           username: cfg.username,
                           distributor_code: distCode,
                           encrypted_secret: "",
@@ -1881,7 +1883,7 @@ export default function MultiTenantSupplierConfigsPage() {
                     ? "VD: AVL4HrI... hoặc Tên NV"
                     : supForm.supplier_code === "GAUDO"
                     ? "Tên đăng nhập trên sales.asiafoods.vn"
-                    : "VD: ctyquyanhna/0364341308"
+                    : "VD: ma-cua-hang/ten-dang-nhap"
                 }
                 className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
               />
@@ -1903,7 +1905,7 @@ export default function MultiTenantSupplierConfigsPage() {
                 </label>
                 {supForm.has_secret && (
                   <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 border border-emerald-300">
-                    <CheckCircle2 size={11} className="text-emerald-600" /> Đã lưu mật khẩu
+                    <CheckCircle2 size={11} className="text-emerald-600" /> Đã lưu thông tin xác thực
                   </span>
                 )}
               </div>
@@ -1933,11 +1935,17 @@ export default function MultiTenantSupplierConfigsPage() {
               {supForm.has_secret ? (
                 <p className="mt-1 text-[11px] text-emerald-700 flex items-center gap-1">
                   <CheckCircle2 size={12} className="text-emerald-600 shrink-0" />
-                  Hệ thống đã lưu mật khẩu an toàn. Chỉ cần nhập vào đây khi bạn muốn đổi mật khẩu mới.
+                  Hệ thống đã lưu thông tin xác thực an toàn. Chỉ nhập lại khi muốn thay đổi.
                 </p>
               ) : (
                 <p className="mt-1 text-[11px] text-gray-400">
-                  Nhập mật khẩu dùng để xác thực và đồng bộ đơn hàng.
+                  {supForm.supplier_code.toUpperCase() === "KIOTVIET" &&
+                  supForm.auth_type === "BEARER_TOKEN"
+                    ? "Dùng Bearer token từ phiên KiotViet đã đăng nhập; token hết hạn thì cần cập nhật lại."
+                    : supForm.supplier_code.toUpperCase() === "KIOTVIET" &&
+                      supForm.auth_type === "COOKIE"
+                    ? "Có thể nhập mật khẩu để thử đăng nhập HTTP; nếu KiotViet không cấp token, chọn Bearer Token và nhập token phiên web."
+                    : "Nhập thông tin xác thực dùng để kết nối và đồng bộ đơn hàng."}
                 </p>
               )}
             </div>

@@ -145,11 +145,6 @@ def list_(
     company_id: Optional[int] = None,
     q: Optional[str] = None,
 ) -> List[Customer]:
-    if distributor_id is None:
-        try:
-            sync_customers_from_snapshots(db, commit=True)
-        except Exception:
-            db.rollback()
     stmt = (
         select(Customer)
         .options(

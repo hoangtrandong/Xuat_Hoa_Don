@@ -23,6 +23,7 @@ from app.models.product import (
     ProductUnit,
 )
 from app.models.vinamilk import VinamilkOrderSnapshot
+from app.schemas.delivery_order import MergeSuggestionGroupOut
 from app.services.delivery_order_service import (
     auto_create_dos_for_orders,
     cancel_draft_dos_for_order,
@@ -224,6 +225,73 @@ def test_create_merge_unmerge_split_and_dispatch_delivery_orders(db):
     done = update_delivery_order_status(session, do2.id, status="DELIVERED", performed_by="nv_gh1")
     assert done.status == "DELIVERED"
     assert done.delivered_at is not None
+
+
+def test_merge_suggestions_include_product_details_per_delivery_order(db):
+    session, _ = db
+    create_dos_from_orders(
+        session,
+        order_numbers=["SO-001", "SO-002"],
+        auto_merge_by_store=False,
+        created_by="admin",
+    )
+
+    suggestions = list_merge_suggestions(session)
+
+    assert len(suggestions) == 1
+    suggested_dos = suggestions[0]["delivery_orders"]
+    assert [do["items"][0]["sku"] for do in suggested_dos] == ["SP01", "SP02"]
+    assert suggested_dos[1]["items"][0]["source_order_number"] == "SO-002"
+    assert suggested_dos[1]["items"][0]["invoice_product_code"] == "XHD-SP02"
+    assert suggested_dos[1]["items"][0]["quantity"] == 20
+    response = MergeSuggestionGroupOut.model_validate(suggestions[0])
+    assert response.delivery_orders[1].items[0].invoice_product_name == "Sua Chua XHD 100g"
+
+
+def test_merge_selected_delivery_orders_leaves_other_suggested_orders_unchanged(db):
+    session, _ = db
+    today = date.today()
+    session.add_all([
+        VinamilkOrderSnapshot(
+            remote_key="so3-1",
+            order_number="SO-003",
+            customer_code="KH01",
+            customer_name="Tap Hoa Minh Anh",
+            product_code="SP01",
+            product_name="Sua Tuoi 1L",
+            order_created_date=today,
+            synced_from=today,
+            synced_to=today,
+            raw_payload={"Số lượng": 3, "Giá trị": 30000},
+        ),
+        VinamilkOrderSnapshot(
+            remote_key="so4-1",
+            order_number="SO-004",
+            customer_code="KH01",
+            customer_name="Tap Hoa Minh Anh",
+            product_code="SP02",
+            product_name="Sua Chua 100g",
+            order_created_date=today,
+            synced_from=today,
+            synced_to=today,
+            raw_payload={"Số lượng": 4, "Giá trị": 20000},
+        ),
+    ])
+    session.commit()
+
+    dos = create_dos_from_orders(
+        session,
+        order_numbers=["SO-001", "SO-002", "SO-003", "SO-004"],
+        auto_merge_by_store=False,
+        created_by="admin",
+    )
+    selected_ids = [dos[0].id, dos[1].id]
+    master = merge_delivery_orders(session, selected_ids, performed_by="admin")
+
+    assert len(master.sources) == 2
+    remaining = list_merge_suggestions(session)
+    assert len(remaining) == 1
+    assert set(remaining[0]["delivery_order_ids"]) == {dos[2].id, dos[3].id}
 
 
 def test_auto_create_do_guardrails_merge_all_and_cancel_draft(db):

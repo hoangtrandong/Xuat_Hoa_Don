@@ -104,6 +104,40 @@ class MergeDeliveryOrdersRequest(BaseModel):
     note: Optional[str] = Field(default=None, max_length=255)
 
 
+class MergeSuggestionOrderOut(BaseModel):
+    order_number: str
+    order_date: Optional[date] = None
+    total_qty: int = 0
+    amount: float = 0.0
+
+
+class MergeSuggestionItemOut(BaseModel):
+    source_order_number: Optional[str] = None
+    sku: str
+    product_name: str
+    invoice_product_code: Optional[str] = None
+    invoice_product_name: Optional[str] = None
+    unit_name: Optional[str] = None
+    sale_qty: int = 0
+    promo_qty: int = 0
+    quantity: int
+    unit_price: float = 0.0
+    discount_amount: float = 0.0
+    amount: float = 0.0
+
+
+class MergeSuggestionDOOut(BaseModel):
+    id: int
+    code: str
+    status: str
+    order_count: int = 0
+    total_qty: int = 0
+    total_amount: float = 0.0
+    created_at: Optional[datetime] = None
+    orders: List[MergeSuggestionOrderOut] = Field(default_factory=list)
+    items: List[MergeSuggestionItemOut] = Field(default_factory=list)
+
+
 class MergeSuggestionGroupOut(BaseModel):
     group_key: str
     store_id: Optional[int] = None
@@ -115,6 +149,7 @@ class MergeSuggestionGroupOut(BaseModel):
     order_count: int
     total_qty: int
     total_amount: float
+    delivery_orders: List[MergeSuggestionDOOut] = Field(default_factory=list)
 
 
 class SplitDOItemInput(BaseModel):

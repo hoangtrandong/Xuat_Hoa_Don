@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
@@ -40,6 +40,35 @@ interface MergeSuggestionGroup {
   order_count: number;
   total_qty: number;
   total_amount: number;
+  delivery_orders: Array<{
+    id: number;
+    code: string;
+    status: string;
+    order_count: number;
+    total_qty: number;
+    total_amount: number;
+    created_at: string | null;
+    orders: Array<{
+      order_number: string;
+      order_date: string | null;
+      total_qty: number;
+      amount: number;
+    }>;
+    items: Array<{
+      source_order_number: string | null;
+      sku: string;
+      product_name: string;
+      invoice_product_code: string | null;
+      invoice_product_name: string | null;
+      unit_name: string | null;
+      sale_qty: number;
+      promo_qty: number;
+      quantity: number;
+      unit_price: number;
+      discount_amount: number;
+      amount: number;
+    }>;
+  }>;
 }
 
 type StatusTab = "ALL" | "DRAFT" | "ASSIGNED" | "IN_TRANSIT" | "DELIVERED" | "ISSUES" | "MASTER";
@@ -210,6 +239,11 @@ export default function DeliveryOrdersPage() {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
 
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showSuggestionsModal, setShowSuggestionsModal] = useState(false);
+  const [suggestionSearch, setSuggestionSearch] = useState("");
+  const [expandedSuggestionKey, setExpandedSuggestionKey] = useState<string | null>(null);
+  const [selectedSuggestionDOs, setSelectedSuggestionDOs] = useState<Record<string, number[]>>({});
+  const [mergingGroupKey, setMergingGroupKey] = useState<string | null>(null);
   const [dispatchDOs, setDispatchDOs] = useState<DeliveryOrderRecord[]>([]);
   const [detailDO, setDetailDO] = useState<DeliveryOrderRecord | null>(null);
   const [merging, setMerging] = useState(false);
@@ -230,6 +264,7 @@ export default function DeliveryOrdersPage() {
       setOrders(doData);
       setSuggestions(sugData);
       setSelectedIds([]);
+      setSelectedSuggestionDOs({});
     } catch (e) {
       setError(e instanceof Error ? e.message : "Lỗi tải Lệnh Giao Hàng.");
     } finally {
@@ -249,6 +284,10 @@ export default function DeliveryOrdersPage() {
 
   const activeOrders = useMemo(
     () => orders.filter((o) => o.status !== "CANCELLED"),
+    [orders]
+  );
+  const deliveryOrdersById = useMemo(
+    () => new Map(orders.map((order) => [order.id, order])),
     [orders]
   );
 
@@ -356,6 +395,30 @@ export default function DeliveryOrdersPage() {
     [activeOrders, selectedIds]
   );
 
+  const suggestionSummary = useMemo(() => {
+    let totalDOs = 0;
+    let totalOrders = 0;
+    let totalAmount = 0;
+    for (const sg of suggestions) {
+      totalDOs += sg.delivery_order_ids.length;
+      totalOrders += sg.order_count || 0;
+      totalAmount += Number(sg.total_amount || 0);
+    }
+    return { totalDOs, totalOrders, totalAmount };
+  }, [suggestions]);
+
+  const filteredSuggestions = useMemo(() => {
+    const q = suggestionSearch.trim().toLowerCase();
+    if (!q) return suggestions;
+    return suggestions.filter(
+      (sg) =>
+        (sg.store_name || "").toLowerCase().includes(q) ||
+        (sg.customer_name || "").toLowerCase().includes(q) ||
+        (sg.customer_code || "").toLowerCase().includes(q) ||
+        (sg.delivery_order_codes || []).some((c) => c.toLowerCase().includes(q))
+    );
+  }, [suggestions, suggestionSearch]);
+
   const canDispatchSelected =
     selectedRecords.length > 0 && selectedRecords.every((o) => o.status === "DRAFT");
 
@@ -369,8 +432,19 @@ export default function DeliveryOrdersPage() {
     );
   }
 
-  async function handleMerge(ids: number[], label?: string) {
+  function toggleSuggestionDO(groupKey: string, id: number) {
+    setSelectedSuggestionDOs((prev) => {
+      const selectedForGroup = prev[groupKey] ?? [];
+      const nextForGroup = selectedForGroup.includes(id)
+        ? selectedForGroup.filter((selectedId) => selectedId !== id)
+        : [...selectedForGroup, id];
+      return { ...prev, [groupKey]: nextForGroup };
+    });
+  }
+
+  async function handleMerge(ids: number[], label?: string, groupKey?: string) {
     setMerging(true);
+    setMergingGroupKey(groupKey ?? null);
     setError("");
     try {
       const res = await apiFetch(`${API_URL}/delivery-orders/merge`, {
@@ -388,6 +462,7 @@ export default function DeliveryOrdersPage() {
       setError(e instanceof Error ? e.message : "Lỗi khi gộp DO Tổng.");
     } finally {
       setMerging(false);
+      setMergingGroupKey(null);
     }
   }
 
@@ -402,6 +477,7 @@ export default function DeliveryOrdersPage() {
       if (!res.ok) throw new Error(data.detail ?? "Không thể gộp tất cả gợi ý.");
       const count = Array.isArray(data) ? data.length : 0;
       setToast(`Đã gộp tự động thành công ${count} DO Tổng cho các Cửa hàng có nhiều đơn!`);
+      setShowSuggestionsModal(false);
       await loadData();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Lỗi gộp tất cả gợi ý.");
@@ -490,55 +566,45 @@ export default function DeliveryOrdersPage() {
         </div>
       )}
 
-      {/* Smart Merge Suggestions Banner */}
+      {/* Smart Merge Suggestions Banner (Compact 1-line bar) */}
       {suggestions.length > 0 && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
-              <Sparkles size={14} className="text-amber-600" />
-              Gợi ý gộp nhanh: Phát hiện {suggestions.length} Cửa hàng đang có nhiều Lệnh Giao Hàng lẻ có thể gộp thành DO Tổng
-            </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-bold text-amber-900">
+              <Sparkles size={14} className="shrink-0 text-amber-600" />
+              Gợi ý gộp DO Tổng: {suggestions.length} cửa hàng
+            </span>
+            <span className="text-[11px] text-amber-800/80">
+              ({formatNumber(suggestionSummary.totalDOs)} DO lẻ ·{" "}
+              {formatNumber(suggestionSummary.totalOrders)} đơn ·{" "}
+              {formatVNDFull(suggestionSummary.totalAmount)})
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSuggestionSearch("");
+                setShowSuggestionsModal(true);
+              }}
+              className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 shadow-sm hover:bg-amber-100/60"
+            >
+              <Layers size={12} />
+              Xem &amp; chọn gộp ({suggestions.length})
+            </button>
             <button
               type="button"
               disabled={merging}
               onClick={() => void handleMergeAllSuggestions()}
               className="inline-flex items-center gap-1 rounded bg-amber-700 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm hover:bg-amber-800 disabled:opacity-50"
             >
-              {merging ? <Loader2 size={12} className="animate-spin" /> : <Merge size={12} />}
-              Gộp tất cả gợi ý ({suggestions.length} cửa hàng)
+              {merging && !mergingGroupKey ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <Merge size={12} />
+              )}
+              Gộp tất cả ({suggestions.length})
             </button>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {suggestions.map((sg) => (
-              <div
-                key={sg.group_key}
-                className="flex items-center gap-2 rounded border border-amber-300 bg-white px-2.5 py-1.5 text-xs shadow-sm"
-              >
-                <div>
-                  <span className="font-bold text-slate-800">
-                    {sg.store_name || sg.customer_name || sg.customer_code}
-                  </span>
-                  <span className="ml-1.5 text-[11px] text-slate-500">
-                    ({sg.delivery_order_ids.length} DO · {sg.order_count} đơn ·{" "}
-                    {formatVNDFull(sg.total_amount)})
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  disabled={merging}
-                  onClick={() =>
-                    void handleMerge(
-                      sg.delivery_order_ids,
-                      sg.store_name || sg.customer_name || sg.customer_code || undefined
-                    )
-                  }
-                  className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
-                >
-                  <Merge size={11} />
-                  Gộp thành DO Tổng
-                </button>
-              </div>
-            ))}
           </div>
         </div>
       )}
@@ -844,6 +910,402 @@ export default function DeliveryOrdersPage() {
           void loadData();
         }}
       />
+
+      {/* Modal Danh sách Gợi ý gộp DO Tổng */}
+      {showSuggestionsModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          onClick={() => setShowSuggestionsModal(false)}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-4xl flex-col overflow-hidden border border-slate-400 bg-white shadow-lg"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header Modal chuẩn CreateOrderForm */}
+            <div className="flex items-center justify-between bg-[#14263d] px-3 py-2 text-white">
+              <div className="flex items-center gap-2">
+                <Merge size={17} className="text-red-500" />
+                <h2 className="text-xs font-bold uppercase tracking-wide text-white">
+                  Gợi ý gộp Lệnh Giao Hàng thành DO Tổng ({suggestions.length} cửa hàng)
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSuggestionsModal(false)}
+                className="rounded p-1 text-white hover:bg-white/10"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Thanh tìm kiếm & thống kê nhanh */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5">
+              <div className="relative w-full max-w-sm">
+                <Search
+                  size={13}
+                  className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+                <input
+                  type="text"
+                  value={suggestionSearch}
+                  onChange={(e) => setSuggestionSearch(e.target.value)}
+                  placeholder="Tìm theo tên cửa hàng, mã KH, mã DO..."
+                  className="w-full min-w-0 rounded border border-slate-300 bg-white py-1 pl-7 pr-2 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:bg-slate-100"
+                />
+              </div>
+              <div className="text-[11px] text-slate-600">
+                Hiển thị <span className="font-bold text-slate-800">{filteredSuggestions.length}</span> /{" "}
+                {suggestions.length} cửa hàng ·{" "}
+                <span className="font-semibold text-slate-800">
+                  {formatNumber(suggestionSummary.totalDOs)} DO lẻ
+                </span>
+              </div>
+            </div>
+
+            {/* Bảng dữ liệu gợi ý */}
+            <div className="flex-1 overflow-y-auto overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead className="sticky top-0 z-10 bg-slate-100 text-[10px] font-semibold uppercase text-slate-600">
+                  <tr>
+                    <th className="w-10 px-2.5 py-2 text-center">#</th>
+                    <th className="px-2.5 py-2">Cửa hàng / Khách hàng</th>
+                    <th className="px-2.5 py-2">Mã DO lẻ</th>
+                    <th className="w-16 px-2.5 py-2 text-center">Số DO</th>
+                    <th className="w-16 px-2.5 py-2 text-center">Số đơn</th>
+                    <th className="w-32 px-2.5 py-2 text-right">Tổng tiền COD</th>
+                    <th className="w-28 px-2.5 py-2 text-right">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredSuggestions.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-3 py-8 text-center text-xs text-slate-500">
+                        {suggestions.length === 0
+                          ? "Không còn gợi ý gộp nào."
+                          : "Không tìm thấy cửa hàng phù hợp từ khóa."}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredSuggestions.map((sg, idx) => {
+                      const storeLabel =
+                        sg.store_name || sg.customer_name || sg.customer_code || "Chưa rõ";
+                      const isRowMerging = merging && mergingGroupKey === sg.group_key;
+                      const isExpanded = expandedSuggestionKey === sg.group_key;
+                      const selectedSuggestionIds = selectedSuggestionDOs[sg.group_key] ?? [];
+                      const suggestedDeliveryOrders =
+                        Array.isArray(sg.delivery_orders) && sg.delivery_orders.length > 0
+                          ? sg.delivery_orders
+                          : sg.delivery_order_ids.flatMap((id) => {
+                              const order = deliveryOrdersById.get(id);
+                              if (!order) return [];
+                              return [{
+                                id: order.id,
+                                code: order.code,
+                                status: order.status,
+                                order_count: order.order_count,
+                                total_qty: order.total_qty,
+                                total_amount: order.total_amount,
+                                created_at: order.created_at,
+                                orders: order.sources.map((source) => ({
+                                  order_number: source.order_number,
+                                  order_date: source.order_date,
+                                  total_qty: source.total_qty,
+                                  amount: source.amount,
+                                })),
+                                items: order.items.map((item) => ({
+                                  source_order_number: item.source_order_number,
+                                  sku: item.sku,
+                                  product_name: item.product_name,
+                                  invoice_product_code: item.invoice_product_code ?? null,
+                                  invoice_product_name: item.invoice_product_name ?? null,
+                                  unit_name: item.unit_name ?? null,
+                                  sale_qty: item.sale_qty ?? 0,
+                                  promo_qty: item.promo_qty ?? 0,
+                                  quantity: item.quantity,
+                                  unit_price: item.unit_price,
+                                  discount_amount: item.discount_amount ?? 0,
+                                  amount: item.amount,
+                                })),
+                              }];
+                            });
+                      return (
+                        <Fragment key={sg.group_key}>
+                          <tr className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50">
+                            <td className="px-2.5 py-1.5 text-center text-slate-500">{idx + 1}</td>
+                            <td className="px-2.5 py-1.5">
+                              <button
+                                type="button"
+                                aria-expanded={isExpanded}
+                                onClick={() =>
+                                  setExpandedSuggestionKey(isExpanded ? null : sg.group_key)
+                                }
+                                className="inline-flex items-center gap-1 text-left font-semibold text-slate-800 hover:text-sky-700"
+                              >
+                                <ChevronDown
+                                  size={13}
+                                  className={`shrink-0 transition-transform ${isExpanded ? "rotate-180" : ""}`}
+                                />
+                                {storeLabel}
+                              </button>
+                              {sg.customer_code && (
+                                <div className="pl-4 font-mono text-[10px] text-slate-500">
+                                  {sg.customer_code}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-2.5 py-1.5">
+                              <div
+                                className="max-w-[220px] truncate font-mono text-[10px] text-slate-600"
+                                title={(sg.delivery_order_codes || []).join(", ")}
+                              >
+                                {(sg.delivery_order_codes || []).join(", ")}
+                              </div>
+                            </td>
+                            <td className="px-2.5 py-1.5 text-center font-semibold text-amber-700">
+                              {sg.delivery_order_ids.length}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-center font-semibold text-slate-700">
+                              {sg.order_count}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right font-medium text-slate-700">
+                              {formatVNDFull(sg.total_amount)}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right">
+                              <button
+                                type="button"
+                                disabled={merging}
+                                onClick={() =>
+                                  void handleMerge(
+                                    sg.delivery_order_ids,
+                                    storeLabel,
+                                    sg.group_key
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                              >
+                                {isRowMerging ? (
+                                  <Loader2 size={11} className="animate-spin" />
+                                ) : (
+                                  <Merge size={11} />
+                                )}
+                                Gộp tất cả
+                              </button>
+                            </td>
+                          </tr>
+                          {isExpanded && (
+                            <tr className="border-b border-slate-200 bg-sky-50/40">
+                              <td colSpan={7} className="px-3 py-2.5">
+                                <div className="space-y-2">
+                                  {suggestedDeliveryOrders.length === 0 ? (
+                                    <p className="rounded border border-amber-200 bg-amber-50 px-2.5 py-3 text-center text-[10px] text-amber-800">
+                                      Máy chủ chưa trả chi tiết DO. Hãy tải lại trang; nếu vẫn gặp lỗi,
+                                      cần cập nhật API backend.
+                                    </p>
+                                  ) : suggestedDeliveryOrders.map((deliveryOrder) => {
+                                      const sourceOrders = Array.isArray(deliveryOrder.orders)
+                                        ? deliveryOrder.orders
+                                        : [];
+                                      const deliveryItems = Array.isArray(deliveryOrder.items)
+                                        ? deliveryOrder.items
+                                        : [];
+                                      return (
+                                        <section
+                                          key={deliveryOrder.id}
+                                          className="overflow-hidden rounded border border-slate-200 bg-white"
+                                        >
+                                          <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10px]">
+                                            <div className="font-semibold text-slate-800">
+                                              {deliveryOrder.code}
+                                              <span className="ml-2 font-normal text-slate-500">
+                                                {sourceOrders.map((order) => order.order_number).join(", ") ||
+                                                  "Chưa có mã đơn"}
+                                              </span>
+                                            </div>
+                                            <div className="flex items-center gap-3">
+                                              <div className="text-slate-600">
+                                                {formatNumber(deliveryOrder.total_qty)} sản phẩm ·{" "}
+                                                <span className="font-semibold">
+                                                  {formatVNDFull(deliveryOrder.total_amount)}
+                                                </span>
+                                              </div>
+                                              <label className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap font-semibold text-sky-700">
+                                                <input
+                                                  type="checkbox"
+                                                  checked={selectedSuggestionIds.includes(deliveryOrder.id)}
+                                                  disabled={merging}
+                                                  onChange={() =>
+                                                    toggleSuggestionDO(sg.group_key, deliveryOrder.id)
+                                                  }
+                                                  className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500 disabled:cursor-not-allowed"
+                                                />
+                                                Chọn gộp
+                                              </label>
+                                            </div>
+                                          </div>
+                                          {deliveryItems.length === 0 ? (
+                                            <p className="px-2.5 py-3 text-center text-[10px] text-slate-500">
+                                              DO này chưa có chi tiết sản phẩm.
+                                            </p>
+                                          ) : (
+                                            <div className="overflow-x-auto">
+                                              <table className="w-full border-collapse text-left text-[10px]">
+                                                <thead className="bg-white text-slate-500">
+                                                  <tr>
+                                                    <th className="px-2 py-1.5">Đơn hàng</th>
+                                                    <th className="px-2 py-1.5">Sản phẩm</th>
+                                                    <th className="px-2 py-1.5">ĐVT</th>
+                                                    <th className="px-2 py-1.5 text-center">SL bán</th>
+                                                    <th className="px-2 py-1.5 text-center">SL KM</th>
+                                                    <th className="px-2 py-1.5 text-right">Đơn giá</th>
+                                                    <th className="px-2 py-1.5 text-right">Chiết khấu</th>
+                                                    <th className="px-2 py-1.5 text-right">Thành tiền</th>
+                                                  </tr>
+                                                </thead>
+                                                <tbody>
+                                                  {deliveryItems.map((item, itemIndex) => (
+                                                    <tr
+                                                      key={`${item.sku}-${item.source_order_number || ""}-${itemIndex}`}
+                                                      className="border-t border-slate-100 even:bg-amber-50/30"
+                                                    >
+                                                      <td className="whitespace-nowrap px-2 py-1.5 font-mono text-slate-600">
+                                                        {item.source_order_number || "—"}
+                                                      </td>
+                                                      <td className="px-2 py-1.5">
+                                                        <div className="font-medium text-slate-800">
+                                                          {item.invoice_product_name || item.product_name}
+                                                        </div>
+                                                        <div className="font-mono text-[9px] text-slate-500">
+                                                          {item.invoice_product_code
+                                                            ? `${item.invoice_product_code} · `
+                                                            : ""}
+                                                          {item.sku}
+                                                        </div>
+                                                      </td>
+                                                      <td className="whitespace-nowrap px-2 py-1.5 text-slate-600">
+                                                        {item.unit_name || "—"}
+                                                      </td>
+                                                      <td className="px-2 py-1.5 text-center font-semibold">
+                                                        {formatNumber(item.sale_qty)}
+                                                      </td>
+                                                      <td className="px-2 py-1.5 text-center font-semibold text-emerald-700">
+                                                        {formatNumber(item.promo_qty)}
+                                                      </td>
+                                                      <td className="whitespace-nowrap px-2 py-1.5 text-right text-slate-700">
+                                                        {formatVNDFull(item.unit_price)}
+                                                      </td>
+                                                      <td className="whitespace-nowrap px-2 py-1.5 text-right text-slate-700">
+                                                        {formatVNDFull(item.discount_amount)}
+                                                      </td>
+                                                      <td className="whitespace-nowrap px-2 py-1.5 text-right font-semibold text-slate-800">
+                                                        {formatVNDFull(item.amount)}
+                                                      </td>
+                                                    </tr>
+                                                  ))}
+                                                </tbody>
+                                              </table>
+                                            </div>
+                                          )}
+                                        </section>
+                                      );
+                                    })}
+                                  {suggestedDeliveryOrders.length > 0 && (
+                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-sky-200 bg-white px-2.5 py-2">
+                                      <span className="text-[10px] text-slate-600">
+                                        Đã chọn{" "}
+                                        <strong className="text-slate-800">
+                                          {selectedSuggestionIds.length}
+                                        </strong>{" "}
+                                        / {suggestedDeliveryOrders.length} DO · Chọn ít nhất 2 DO để gộp riêng.
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={merging || selectedSuggestionIds.length < 2}
+                                        onClick={() =>
+                                          void handleMerge(
+                                            selectedSuggestionIds,
+                                            `${storeLabel} (${selectedSuggestionIds.length} DO đã chọn)`,
+                                            sg.group_key
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                                      >
+                                        {isRowMerging ? (
+                                          <Loader2 size={12} className="animate-spin" />
+                                        ) : (
+                                          <Merge size={12} />
+                                        )}
+                                        Gộp {selectedSuggestionIds.length} DO đã chọn
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })
+                  )}
+                </tbody>
+                {filteredSuggestions.length > 0 && (
+                  <tfoot className="sticky bottom-0 border-t border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-600">
+                    <tr>
+                      <td colSpan={3} className="px-2.5 py-2 text-right uppercase">
+                        Tổng cộng ({filteredSuggestions.length} cửa hàng):
+                      </td>
+                      <td className="px-2.5 py-2 text-center text-amber-700">
+                        {formatNumber(
+                          filteredSuggestions.reduce((s, g) => s + g.delivery_order_ids.length, 0)
+                        )}
+                      </td>
+                      <td className="px-2.5 py-2 text-center text-slate-800">
+                        {formatNumber(
+                          filteredSuggestions.reduce((s, g) => s + (g.order_count || 0), 0)
+                        )}
+                      </td>
+                      <td className="px-2.5 py-2 text-right text-slate-800">
+                        {formatVNDFull(
+                          filteredSuggestions.reduce((s, g) => s + Number(g.total_amount || 0), 0)
+                        )}
+                      </td>
+                      <td />
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+
+            {/* Footer Action Bar chuẩn CreateOrderForm */}
+            <div className="flex items-center justify-between gap-3 border-t border-slate-300 bg-slate-100 px-3 py-2">
+              <span className="text-[10px] text-slate-500">
+                Gộp nhiều DO lẻ cùng Cửa hàng thành 1 DO Tổng để xếp xe &amp; giao hàng tập trung.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSuggestionsModal(false)}
+                  className="rounded bg-red-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-800"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="button"
+                  disabled={merging || suggestions.length === 0}
+                  onClick={() => void handleMergeAllSuggestions()}
+                  className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                >
+                  {merging && !mergingGroupKey ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <CheckCircle2 size={13} />
+                  )}
+                  Gộp tất cả ({suggestions.length})
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

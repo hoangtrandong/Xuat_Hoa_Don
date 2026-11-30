@@ -560,8 +560,10 @@ def list_merge_suggestions(db: Session) -> list[dict[str, Any]]:
     dos = db.scalars(
         _eager_do_query()
         .where(DeliveryOrder.status.in_(("DRAFT", "ASSIGNED", "IN_TRANSIT")))
+        .where(DeliveryOrder.is_master.is_(False))
         .order_by(DeliveryOrder.id.asc())
     ).all()
+    _enrich_dos_with_invoice_products(db, dos)
 
     groups: dict[str, list[DeliveryOrder]] = defaultdict(list)
     for d in dos:
@@ -587,6 +589,44 @@ def list_merge_suggestions(db: Session) -> list[dict[str, Any]]:
             "order_count": sum(int(d.order_count or 1) for d in items),
             "total_qty": sum(int(d.total_qty or 0) for d in items),
             "total_amount": round(sum(float(d.total_amount or 0) for d in items), 2),
+            "delivery_orders": [
+                {
+                    "id": d.id,
+                    "code": d.code,
+                    "status": d.status,
+                    "order_count": int(d.order_count or len(d.sources or []) or 1),
+                    "total_qty": int(d.total_qty or 0),
+                    "total_amount": round(float(d.total_amount or 0), 2),
+                    "created_at": d.created_at,
+                    "orders": [
+                        {
+                            "order_number": src.order_number,
+                            "order_date": src.order_date,
+                            "total_qty": int(src.total_qty or 0),
+                            "amount": round(float(src.amount or 0), 2),
+                        }
+                        for src in (d.sources or [])
+                    ],
+                    "items": [
+                        {
+                            "source_order_number": item.source_order_number,
+                            "sku": item.sku,
+                            "product_name": item.product_name,
+                            "invoice_product_code": item.invoice_product_code,
+                            "invoice_product_name": item.invoice_product_name,
+                            "unit_name": item.unit_name,
+                            "sale_qty": int(item.sale_qty or 0),
+                            "promo_qty": int(item.promo_qty or 0),
+                            "quantity": int(item.quantity or 0),
+                            "unit_price": round(float(item.unit_price or 0), 2),
+                            "discount_amount": round(float(item.discount_amount or 0), 2),
+                            "amount": round(float(item.amount or 0), 2),
+                        }
+                        for item in (d.items or [])
+                    ],
+                }
+                for d in items
+            ],
         })
     suggestions.sort(key=lambda x: (-x["order_count"], -x["total_amount"]))
     return suggestions

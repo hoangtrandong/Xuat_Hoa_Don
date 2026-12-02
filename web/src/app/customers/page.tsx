@@ -269,10 +269,6 @@ export default function CustomersPage() {
       : uploadDistId
         ? Number(uploadDistId)
         : null;
-    if (!targetDistId) {
-      setUploadError("Vui lòng chọn Nhà phân phối cần nhập danh sách khách hàng.");
-      return;
-    }
     if (!uploadFile) {
       setUploadError("Vui lòng chọn file Excel (.xlsx hoặc .xlsm).");
       return;
@@ -281,8 +277,9 @@ export default function CustomersPage() {
     try {
       const body = new FormData();
       body.append("file", uploadFile);
+      const qs = targetDistId !== null ? `?distributor_id=${targetDistId}` : "";
       const response = await apiFetch(
-        `${API_URL}/customers/upload?distributor_id=${targetDistId}`,
+        `${API_URL}/customers/upload${qs}`,
         { method: "POST", body },
       );
       const result = (await response.json()) as {
@@ -292,7 +289,9 @@ export default function CustomersPage() {
         detail?: string;
       };
       if (!response.ok) throw new Error(result.detail ?? "Không thể tải danh sách khách hàng.");
-      const distLabel = distributors.find((d) => d.id === targetDistId)?.name || `NPP #${targetDistId}`;
+      const distLabel = targetDistId
+        ? distributors.find((d) => d.id === targetDistId)?.name || `NPP #${targetDistId}`
+        : "theo cột Nhà phân phối trong Excel";
       const createdCount = result.created ?? result.imported ?? 0;
       const updatedCount = result.updated ?? 0;
       setCreateMessage(
@@ -927,11 +926,22 @@ export default function CustomersPage() {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 dark:border-slate-700">
-              {selectedCustomerIds.length > 0 && (
-                <span className="text-[11px] text-slate-600 dark:text-slate-300">
-                  Đã chọn {selectedCustomerIds.length} khách hàng
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {filtered.length > 0 && selectedRowKeys.size < filtered.length && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRowKeys(new Set(filtered.map((r) => r.rowKey)))}
+                    className="rounded border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-700 hover:bg-sky-100 transition-colors dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
+                  >
+                    Chọn tất cả ({uniqueFilteredCustomers.length} KH)
+                  </button>
+                )}
+                {selectedCustomerIds.length > 0 && (
+                  <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Đã chọn {selectedCustomerIds.length} khách hàng
+                  </span>
+                )}
+              </div>
               {selectedCustomerIds.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1">
                   <button
@@ -1555,14 +1565,14 @@ export default function CustomersPage() {
               {isSuperAdmin && effectiveDistributorId === null && (
                 <div>
                   <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
-                    Chọn Nhà phân phối đích <span className="text-red-600">*</span>
+                    Nhà phân phối mặc định (dùng khi cột &ldquo;Nhà phân phối&rdquo; trong Excel để trống)
                   </label>
                   <select
                     value={uploadDistId}
                     onChange={(e) => setUploadDistId(e.target.value)}
                     className={inputCls}
                   >
-                    <option value="">— Chọn Nhà phân phối —</option>
+                    <option value="">— Lấy theo cột Nhà phân phối trong Excel —</option>
                     {distributors.map((d) => (
                       <option key={d.id} value={String(d.id)}>
                         [{d.code}] {d.name}

@@ -739,6 +739,7 @@ export default function StoresPage() {
         data={filtered}
         columns={columns}
         selectable
+        selectAllAcrossPages
         selectedKeys={selectedRowKeys}
         onSelectedKeysChange={setSelectedRowKeys}
         getRowKey={(row) => row.id}
@@ -753,6 +754,15 @@ export default function StoresPage() {
                 <option key={rt} value={rt} />
               ))}
             </datalist>
+            {filtered.length > 0 && selectedRowKeys.size < filtered.length && (
+              <button
+                type="button"
+                onClick={() => setSelectedRowKeys(new Set(filtered.map((s) => s.id)))}
+                className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100 whitespace-nowrap transition-colors"
+              >
+                Chọn tất cả ({filtered.length} CH)
+              </button>
+            )}
             {selectedRowKeys.size > 0 && (
               <>
                 <div className="flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1">

@@ -2244,6 +2244,29 @@ def _kiotviet_invoice_details(payload: Any) -> list[dict[str, Any]]:
     return [detail for detail in details if isinstance(detail, dict)]
 
 
+def extract_kiotviet_jwt_claims(token: str) -> tuple[str | None, int | None]:
+    """Giải mã không cần key (payload base64url) từ Bearer JWT KiotViet để lấy (kvrcode, kvbid)."""
+    try:
+        clean = (token or "").strip()
+        if clean.lower().startswith("bearer "):
+            clean = clean[7:].strip()
+        parts = clean.split(".")
+        if len(parts) < 2:
+            return None, None
+        payload_b64 = parts[1]
+        payload_b64 += "=" * (-len(payload_b64) % 4)
+        import base64 as _b64
+        decoded = json.loads(_b64.urlsafe_b64decode(payload_b64).decode("utf-8"))
+        if not isinstance(decoded, dict):
+            return None, None
+        kvrcode = str(decoded.get("kvrcode") or "").strip().lower() or None
+        raw_bid = decoded.get("kvbid")
+        kvbid = int(raw_bid) if raw_bid not in (None, "") else None
+        return kvrcode, kvbid
+    except Exception:
+        return None, None
+
+
 def _fetch_kiotviet_invoice_rows(
     client: httpx.Client,
     retailer: str,
@@ -2254,6 +2277,11 @@ def _fetch_kiotviet_invoice_rows(
     progress_cb: Any = None,
     max_invoices: int | None = None,
 ) -> list[dict[str, Any]]:
+    jwt_retailer, jwt_branch_id = extract_kiotviet_jwt_claims(token)
+    if jwt_retailer:
+        retailer = jwt_retailer
+    if not branch_ids and jwt_branch_id is not None:
+        branch_ids = [jwt_branch_id]
     api_base = "https://api-man1.kiotviet.vn"
     invoices_url = f"{api_base}/api/invoices"
     headers = {

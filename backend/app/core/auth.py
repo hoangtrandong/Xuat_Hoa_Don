@@ -26,7 +26,7 @@ _RESOURCE_CODES = {
     "delivery-requests", "sync", "users",
     "employee-debts", "store-debts", "cash-receipts", "debt-transfers",
     "delivery-returns", "delivery-orders", "bank-receipts", "employee-borrowing", "promotions",
-    "einvoice", "supplier-dictionaries", "invoice-products", "vehicles", "accounting-periods",
+    "einvoice", "supplier-dictionaries", "invoice-products", "dms-non-invoice-products", "vehicles", "accounting-periods",
 }
 
 

@@ -25,13 +25,6 @@ const customerTypes = ["Đại lý", "Cửa hàng", "Nhà phân phối", "HORECA
 const inputCls =
   "w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:bg-slate-100";
 
-function typeVariant(type: string) {
-  if (type === "Nhà phân phối") return "purple";
-  if (type === "Đại lý") return "info";
-  if (type === "HORECA") return "warning";
-  return "default";
-}
-
 interface CompanyOption {
   id: string;
   distributorId: number | null;
@@ -50,6 +43,7 @@ const emptyForm = {
   distributor_id: "",
   code: "",
   name: "",
+  address: "",
   type: "RETAIL",
   tier: "B",
   email: "",
@@ -358,6 +352,7 @@ export default function CustomersPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...form,
+          address: form.address.trim() || null,
           distributor_id: targetDistId,
           store_id: form.store_id ? Number(form.store_id) : null,
           store_route: form.store_id ? form.store_route : null,
@@ -428,6 +423,7 @@ export default function CustomersPage() {
         (effectiveDistributorId !== null ? String(effectiveDistributorId) : ""),
       code: row.code,
       name: row.name,
+      address: row.address ?? "",
       type:
         row.type === "Cửa hàng"
           ? "RETAIL"
@@ -619,6 +615,7 @@ export default function CustomersPage() {
         "Tên NPP": customer.distributorName ?? "",
         "Mã KH": customer.code,
         "Tên khách hàng": customer.name,
+        "Địa chỉ": [customer.address, customer.district].filter(Boolean).join(", "),
         "Mã NVQL": customer.managerCode ?? "",
         "Tên NVQL": customer.managerName ?? "",
         "Loại": customer.type,
@@ -677,11 +674,26 @@ export default function CustomersPage() {
         title: "Tên khách hàng",
         sortable: true,
         render: (_, row) => (
-          <div>
-            <p className="font-medium text-gray-900">{row.name}</p>
-            <p className="text-xs text-gray-400">{row.address || row.district}</p>
-          </div>
+          <p className="font-medium text-gray-900">{row.name}</p>
         ),
+      },
+      {
+        key: "address",
+        title: "Địa chỉ",
+        sortable: true,
+        render: (_, row) => {
+          const fullAddress = [row.address, row.district].filter(Boolean).join(", ");
+          return fullAddress ? (
+            <span
+              className="block max-w-[260px] text-xs text-gray-700 line-clamp-2"
+              title={fullAddress}
+            >
+              {fullAddress}
+            </span>
+          ) : (
+            <span className="text-gray-400">—</span>
+          );
+        },
       },
       {
         key: "managerCode",
@@ -704,12 +716,6 @@ export default function CustomersPage() {
           ) : (
             <span className="text-gray-400">—</span>
           ),
-      },
-      {
-        key: "type",
-        title: "Loại",
-        sortable: true,
-        render: (val) => <Badge variant={typeVariant(String(val))}>{String(val)}</Badge>,
       },
       { key: "citizenId", title: "CCCD", sortable: true },
       { key: "taxCode", title: "Mã số thuế", sortable: true },
@@ -846,6 +852,7 @@ export default function CustomersPage() {
         searchKeys={[
           "code",
           "name",
+          "address",
           "taxCode",
           "citizenId",
           "managerCode",
@@ -859,7 +866,7 @@ export default function CustomersPage() {
           "distributorName",
         ]}
         multiValueSearchKeys={["code"]}
-        searchPlaceholder="Tìm KH, NVQL... (nhiều mã KH: 001,002)"
+        searchPlaceholder="Tìm KH, địa chỉ, NVQL... (nhiều mã KH: 001,002)"
         toolbarBelowSearch
         onRowClick={(row) => setSelected(row)}
         emptyMessage="Không có khách hàng phù hợp trong phạm vi Nhà phân phối này"
@@ -1255,6 +1262,18 @@ export default function CustomersPage() {
               placeholder="Tên khách hàng / Tên xuất hóa đơn"
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
+              className={inputCls}
+            />
+          </div>
+
+          <div>
+            <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+              Địa chỉ
+            </label>
+            <input
+              placeholder="Số nhà, đường, phường/xã, quận/huyện, tỉnh/TP"
+              value={form.address}
+              onChange={(e) => setForm({ ...form, address: e.target.value })}
               className={inputCls}
             />
           </div>

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException, UploadFile
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -14,6 +14,7 @@ from app.api.v1.endpoints.customers import (
     bulk_assign_manager,
     bulk_assign_company,
     create_customer,
+    download_customer_template,
     list_customers,
     update_customer,
     upload_customers,
@@ -313,4 +314,61 @@ def test_upload_exported_customer_sheet_with_numeric_company_codes(db_session):
     assert custs["00O"].company_ids == [comp1.id, comp2.id]
     assert custs["00J"].type == "RETAIL"
     assert custs["00J"].status == "active"
+
+
+def test_customer_address_crud_search_upload_and_template(db_session):
+    db, dist_a, _ = db_session
+    user_a = _user(dist_a.id)
+
+    # 1. Create & update customer with address
+    created = create_customer(
+        CustomerCreate(code="KH-ADDR-1", name="Cửa hàng Minh Tâm", address="128 Nguyễn Thị Minh Khai, Q.1"),
+        db=db,
+        current_user=user_a,
+    )
+    assert created.address == "128 Nguyễn Thị Minh Khai, Q.1"
+
+    # Search by address via list_customers(q=...)
+    found = list_customers(distributor_id=None, company_id=None, q="Minh Khai", db=db, current_user=user_a)
+    assert [c.code for c in found] == ["KH-ADDR-1"]
+
+    # Update address
+    updated = update_customer(
+        created.id,
+        CustomerUpdate(address="45 Lê Lợi, Vinh, Nghệ An"),
+        db=db,
+        current_user=user_a,
+    )
+    assert updated.address == "45 Lê Lợi, Vinh, Nghệ An"
+
+    # Clear address
+    cleared = update_customer(
+        created.id,
+        CustomerUpdate(address=""),
+        db=db,
+        current_user=user_a,
+    )
+    assert cleared.address is None
+
+    # 2. Upload Excel with "Địa chỉ" column (create & update)
+    upload_file = _make_excel_upload([
+        ["Mã KH", "Tên khách hàng", "Địa chỉ", "Loại"],
+        ["KH-ADDR-1", "Cửa hàng Minh Tâm", "99 Quang Trung, TP Vinh", "RETAIL"],
+        ["KH-ADDR-2", "Đại lý Bình An", "12 Nguyễn Văn Cừ, TP Vinh", "WHOLESALE"],
+    ])
+    res = upload_customers(file=upload_file, distributor_id=dist_a.id, db=db, current_user=user_a)
+    assert res["created"] == 1
+    assert res["updated"] == 1
+
+    custs = {c.code: c for c in list_customers(distributor_id=None, company_id=None, q=None, db=db, current_user=user_a)}
+    assert custs["KH-ADDR-1"].address == "99 Quang Trung, TP Vinh"
+    assert custs["KH-ADDR-2"].address == "12 Nguyễn Văn Cừ, TP Vinh"
+
+    # 3. Template includes "Địa chỉ" column and excludes "Loại"
+    tpl_resp = download_customer_template()
+    wb = load_workbook(BytesIO(tpl_resp.body), read_only=True)
+    headers = [cell for cell in next(wb.active.iter_rows(min_row=1, max_row=1, values_only=True))]
+    assert "Địa chỉ" in headers
+    assert "Loại" not in headers
+
 

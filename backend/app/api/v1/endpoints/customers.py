@@ -68,13 +68,22 @@ CUSTOMER_HEADER_ALIASES = {
     "Tên nhân viên quản lý": "manager_name",
     "Tên trên hoá đơn": "invoice_name",
     "Tên trên hóa đơn": "invoice_name",
+    "Địa chỉ": "invoice_address",
+    "Địa chỉ khách hàng": "invoice_address",
+    "address": "invoice_address",
     "Địa chỉ trên hoá đơn": "invoice_address",
     "Địa chỉ trên hóa đơn": "invoice_address",
 }
 
 
+_CUSTOMER_HEADER_ALIASES_LOWER = {k.lower(): v for k, v in CUSTOMER_HEADER_ALIASES.items()}
+
+
 def _canonical_customer_headers(headers: list[str]) -> list[str]:
-    return [CUSTOMER_HEADER_ALIASES.get(header, header) for header in headers]
+    return [
+        CUSTOMER_HEADER_ALIASES.get(header) or _CUSTOMER_HEADER_ALIASES_LOWER.get(header.lower(), header)
+        for header in headers
+    ]
 
 
 def _cell_to_str(raw: object) -> str:
@@ -154,14 +163,14 @@ def download_customer_template():
     output = create_smart_template(
         sheet_title="Khách hàng",
         headers=[
-            "Mã KH", "Tên khách hàng", "Loại", "Email", "CCCD",
+            "Mã KH", "Tên khách hàng", "Địa chỉ", "Email", "CCCD",
             "Mã số thuế", "Hạn mức công nợ", "Trạng thái", "Mã cửa hàng", "Tuyến", "Mã công ty quản lý",
             "Mã NVQL",
         ],
         sub_guides=[
             "Bắt buộc. VD: KH-0001 (Đã có -> Cập nhật; Chưa có -> Thêm mới)",
             "Bắt buộc khi thêm mới. Tên khách hàng / xuất hóa đơn",
-            "Chọn: RETAIL, WHOLESALE, DISTRIBUTOR, HORECA",
+            "Tùy chọn. Địa chỉ khách hàng / địa chỉ xuất hóa đơn",
             "Tùy chọn. Email nhận hóa đơn điện tử",
             "Tùy chọn. Căn cước công dân người đại diện",
             "Tùy chọn. Mã số thuế",
@@ -173,10 +182,10 @@ def download_customer_template():
             "Tùy chọn. Mã nhân viên quản lý khách hàng (tồn tại trong danh sách nhân viên)",
         ],
         sample_rows=[
-            ["KH-0001", "Hộ kinh doanh Mai Linh", "RETAIL", "mailinh@gmail.com", "012345678901", "8012345678", 20000000, "active", "CH-0001", "Tuyến 1", "CT001", "NV001"],
-            ["KH-0002", "Công ty TNHH Hưng Thịnh", "WHOLESALE", "hungthinh@gmail.com", "", "0102030405", 50000000, "active", "CH-0002", "Tuyến 2", "CT001, CT002", "NV002"],
+            ["KH-0001", "Hộ kinh doanh Mai Linh", "128 Nguyễn Thị Minh Khai, Q.1, TP.HCM", "mailinh@gmail.com", "012345678901", "8012345678", 20000000, "active", "CH-0001", "Tuyến 1", "CT001", "NV001"],
+            ["KH-0002", "Công ty TNHH Hưng Thịnh", "45 Xô Viết Nghệ Tĩnh, Bình Thạnh, TP.HCM", "hungthinh@gmail.com", "", "0102030405", 50000000, "active", "CH-0002", "Tuyến 2", "CT001, CT002", "NV002"],
         ],
-        col_widths=[18, 28, 16, 24, 18, 18, 20, 16, 18, 18, 26, 16],
+        col_widths=[18, 28, 34, 24, 18, 18, 20, 16, 18, 18, 26, 16],
         guide_title="HƯỚNG DẪN NHẬP / CẬP NHẬT DANH SÁCH KHÁCH HÀNG",
         guide_sections=[
             ("1. Quy tắc thêm mới & cập nhật (Upsert):", [
@@ -192,7 +201,6 @@ def download_customer_template():
             ]),
         ],
         validations=[
-            ("C3:C500", '"RETAIL,WHOLESALE,DISTRIBUTOR,HORECA"', "Chọn loại khách hàng", "Chỉ chọn: RETAIL, WHOLESALE, DISTRIBUTOR, HORECA"),
             ("H3:H500", '"active,inactive"', "Chọn trạng thái", "Chỉ chọn active hoặc inactive"),
         ],
     )
@@ -271,7 +279,7 @@ def upload_customers(
                     "store_code": _cell_to_str(data.get("store_code")) or None,
                     "store_route": _cell_to_str(data.get("store_route")) or None,
                     "invoice_name": _cell_to_str(data.get("invoice_name")) or None,
-                    "invoice_address": _cell_to_str(data.get("invoice_address")) or None,
+                    "invoice_address": (_cell_to_str(data.get("invoice_address"))[:255]) or None,
                     "company_codes": list(row_company_codes),
                 }
             else:
@@ -292,7 +300,7 @@ def upload_customers(
                     "store_code": _cell_to_str(data.get("store_code")) or None,
                     "store_route": _cell_to_str(data.get("store_route")) or None,
                     "invoice_name": _cell_to_str(data.get("invoice_name")) or None,
-                    "invoice_address": _cell_to_str(data.get("invoice_address")) or None,
+                    "invoice_address": (_cell_to_str(data.get("invoice_address"))[:255]) or None,
                 }
                 for key_name, val in scalar_updates.items():
                     if val is not None:

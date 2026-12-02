@@ -177,6 +177,7 @@ def list_(
                 Customer.name.ilike(like),
                 Customer.tax_code.ilike(like),
                 Customer.phone.ilike(like),
+                Customer.addresses.any(CustomerAddress.address.ilike(like)),
             )
         )
     return list(db.execute(stmt).scalars().all())
@@ -279,8 +280,39 @@ def resolve_manager_assignment(db: Session, manager_code: str | None) -> tuple[s
     return employee.code, employee.name
 
 
+def _sync_customer_address(db: Session, customer: Customer, address_value: Optional[str]) -> None:
+    cleaned = (address_value or "").strip()[:255]
+    existing_addresses = list(
+        db.scalars(
+            select(CustomerAddress)
+            .where(CustomerAddress.customer_id == customer.id)
+            .order_by(CustomerAddress.is_default.desc(), CustomerAddress.id.asc())
+        ).all()
+    )
+    if cleaned:
+        if existing_addresses:
+            existing_addresses[0].address = cleaned
+            existing_addresses[0].is_default = True
+        else:
+            db.add(
+                CustomerAddress(
+                    customer_id=customer.id,
+                    label="Mặc định",
+                    address=cleaned,
+                    district="",
+                    city="",
+                    is_default=True,
+                )
+            )
+    else:
+        for addr in existing_addresses:
+            db.delete(addr)
+    db.flush()
+
+
 def create(db: Session, obj_in: CustomerCreate) -> Customer:
     data = obj_in.model_dump()
+    address_value = data.pop("address", None)
     store_route = data.pop("store_route", None)
     raw_company_ids = data.pop("company_ids", None)
     resolved_company_ids = _normalize_company_ids(raw_company_ids, data.get("company_id"))
@@ -300,17 +332,21 @@ def create(db: Session, obj_in: CustomerCreate) -> Customer:
     db.flush()
     if resolved_company_ids:
         sync_customer_companies(db, customer, resolved_company_ids)
+    if (address_value or "").strip():
+        _sync_customer_address(db, customer, address_value)
     if customer.store_id and store_route is not None:
         store = db.get(Store, customer.store_id)
         if store:
             store.route = store_route.strip() or None
     db.commit()
-    db.refresh(customer)
+    db.expire(customer)
     return get(db, customer.id) or customer
 
 
 def update(db: Session, customer: Customer, obj_in: CustomerUpdate) -> Customer:
     data = obj_in.model_dump(exclude_unset=True)
+    has_address = "address" in data
+    address_value = data.pop("address", None)
     store_route = data.pop("store_route", None)
     has_company_ids = "company_ids" in data
     raw_company_ids = data.pop("company_ids", None)
@@ -344,12 +380,14 @@ def update(db: Session, customer: Customer, obj_in: CustomerUpdate) -> Customer:
         setattr(customer, field, value)
     if resolved_company_ids is not None:
         sync_customer_companies(db, customer, resolved_company_ids)
+    if has_address:
+        _sync_customer_address(db, customer, address_value)
     if customer.store_id and store_route is not None:
         store = db.get(Store, customer.store_id)
         if store:
             store.route = store_route.strip() or None
     db.commit()
-    db.refresh(customer)
+    db.expire(customer)
     return get(db, customer.id) or customer
 
 

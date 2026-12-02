@@ -34,6 +34,7 @@ class CustomerBase(BaseModel):
 
 
 class CustomerCreate(CustomerBase):
+    address: Optional[str] = None
     store_route: Optional[str] = None
     company_ids: Optional[List[int]] = None
 
@@ -45,6 +46,7 @@ class CustomerUpdate(BaseModel):
     tier: Optional[str] = None
     phone: Optional[str] = None
     email: Optional[str] = None
+    address: Optional[str] = None
     citizen_id: Optional[str] = None
     tax_code: Optional[str] = None
     credit_limit: Optional[float] = None

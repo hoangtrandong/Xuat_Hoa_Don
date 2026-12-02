@@ -4,7 +4,7 @@ from app.api.v1.endpoints import (
     stores, companies, sync, product_groups, users,
     employee_debts, store_debts, cash_receipts, debt_transfers, delivery_returns, delivery_orders,
     bank_receipts, promotions, multi_tenant_einvoice, supplier_dictionaries, invoice_products,
-    vehicles, accounting_periods, uploads,
+    dms_non_invoice_products, vehicles, accounting_periods, uploads,
 )
 
 api_router = APIRouter()
@@ -13,6 +13,7 @@ api_router.include_router(stores.router)
 api_router.include_router(companies.router)
 api_router.include_router(products.router)
 api_router.include_router(invoice_products.router)
+api_router.include_router(dms_non_invoice_products.router)
 api_router.include_router(supplier_dictionaries.router)
 api_router.include_router(sales.router)
 api_router.include_router(inventory.router)

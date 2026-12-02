@@ -278,3 +278,24 @@ class DistributorProduct(Base):
     invoice_product: Mapped[Optional["InvoiceProduct"]] = relationship(
         back_populates="dms_products", foreign_keys=[invoice_product_id]
     )
+
+
+class DmsNonInvoiceProduct(Base):
+    """Danh mục Sản phẩm DMS không xuất hóa đơn (bỏ qua khi tổng hợp & tính xuất hóa đơn từ đơn hàng DMS)."""
+
+    __tablename__ = "dms_non_invoice_products"
+    __table_args__ = (
+        UniqueConstraint("distributor_id", "product_code", name="uq_dms_non_invoice_products_dist_code"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("distributors.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    product_code: Mapped[str] = mapped_column(String(60), index=True)
+    product_name: Mapped[str] = mapped_column(String(255), default="")
+    supplier: Mapped[str] = mapped_column(String(120), default="")
+    reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="active", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

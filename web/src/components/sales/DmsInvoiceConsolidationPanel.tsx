@@ -759,7 +759,19 @@ export default function DmsInvoiceConsolidationPanel({
                         <td className="px-2.5 py-2">
                           <p className="font-semibold text-slate-900">{grp.buyer_name}</p>
                           <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                            {grp.buyer_tax_code ? (
+                            {grp.buyer_tax_code && grp.buyer_citizen_id ? (
+                              <>
+                                <span className="font-mono text-[10px] bg-red-50 text-red-700 border border-red-200 rounded px-1">
+                                  MST: {grp.buyer_tax_code}
+                                </span>
+                                <span className="font-mono text-[10px] bg-red-50 text-red-700 border border-red-200 rounded px-1">
+                                  CCCD: {grp.buyer_citizen_id}
+                                </span>
+                                <span className="text-[10px] text-red-600 font-semibold">
+                                  (Trùng MST &amp; CCCD - chỉ giữ 1)
+                                </span>
+                              </>
+                            ) : grp.buyer_tax_code ? (
                               <span className="font-mono text-[10px] bg-indigo-50 text-indigo-800 border border-indigo-200 rounded px-1">
                                 MST: {grp.buyer_tax_code}
                               </span>
@@ -769,7 +781,7 @@ export default function DmsInvoiceConsolidationPanel({
                               </span>
                             ) : (
                               <span className="text-[10px] text-red-600 font-semibold">
-                                Thiếu MST & CCCD
+                                Thiếu MST / CCCD
                               </span>
                             )}
                           </div>

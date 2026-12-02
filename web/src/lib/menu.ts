@@ -64,6 +64,7 @@ export const menuItems: MenuItem[] = [
       { key: "products-invoice", label: "Sản phẩm XHĐ", icon: "FileCheck2", href: "/products/invoice-products" },
       { key: "products-list", label: "Sản phẩm CQT", icon: "List", href: "/products" },
       { key: "products-company-management", label: "Sản phẩm DMS", icon: "Building2", href: "/products/company-management" },
+      { key: "products-dms-non-invoice", label: "Sản phẩm DMS không XHĐ", icon: "Ban", href: "/products/dms-non-invoice" },
       { key: "products-suppliers", label: "Từ điển Nhà cung cấp", icon: "Boxes", href: "/products/suppliers" },
       { key: "products-categories", label: "Danh mục", icon: "FolderOpen", href: "/products/categories" },
       { key: "products-price", label: "Bảng giá", icon: "Tag", href: "/products/price-lists" },

@@ -16,7 +16,13 @@ from xlutils.copy import copy as xl_copy
 
 from app.models.customer import Company, Customer, CustomerCompany
 from app.models.multi_tenant_invoice import Distributor, IssuedInvoice
-from app.models.product import DistributorProduct, InvoiceProduct, Product, ProductCompany
+from app.models.product import (
+    DistributorProduct,
+    DmsNonInvoiceProduct,
+    InvoiceProduct,
+    Product,
+    ProductCompany,
+)
 from app.models.vinamilk import VinamilkOrderSnapshot
 from app.services.vinamilk_customer_code import is_vinamilk_supplier, normalize_vinamilk_customer_code
 
@@ -363,6 +369,22 @@ def consolidate_dms_orders_for_invoicing(
             if distributor_id is None or link.company.distributor_id in (None, distributor_id):
                 prod_primary_company[link.product_id] = link.company
 
+    # Nạp danh sách Sản phẩm DMS không xuất hóa đơn (chỉ áp dụng bản ghi đang active)
+    non_inv_stmt = select(DmsNonInvoiceProduct.product_code).where(
+        DmsNonInvoiceProduct.status == "active"
+    )
+    if distributor_id is not None:
+        non_inv_stmt = non_inv_stmt.where(
+            (DmsNonInvoiceProduct.distributor_id == distributor_id)
+            | (DmsNonInvoiceProduct.distributor_id.is_(None))
+        )
+    excluded_dms_codes: set[str] = {
+        (code or "").strip().upper()
+        for code in db.scalars(non_inv_stmt).all()
+        if (code or "").strip()
+    }
+    excluded_non_invoice_lines = 0
+
     # 4. Gom nhóm theo (company_id, identity_type, identity_value)
     groups_acc: dict[str, dict[str, Any]] = {}
     companies_seen: dict[int, dict[str, Any]] = {}
@@ -429,6 +451,9 @@ def consolidate_dms_orders_for_invoicing(
             continue
 
         raw_prod_code = (snap.product_code or "").strip().upper()
+        if raw_prod_code and raw_prod_code in excluded_dms_codes:
+            excluded_non_invoice_lines += 1
+            continue
         prod = prod_map.get(raw_prod_code)
         npp_lookup_sku = ((prod._npp_code or prod.sku) if prod else raw_prod_code).strip().upper()
 
@@ -564,6 +589,7 @@ def consolidate_dms_orders_for_invoicing(
                 "missing_customers": set(),
                 "missing_companies": set(),
                 "missing_tax_or_cccd": set(),
+                "both_tax_and_cccd": set(),
                 "missing_products": {},  # raw_code -> product_name
                 "missing_invoice_products": {},  # dms_code -> product_name (chưa gán SP xuất HĐ)
                 "warnings": set(),
@@ -586,6 +612,8 @@ def consolidate_dms_orders_for_invoicing(
         else:
             if not tax_code and not citizen_id:
                 grp["missing_tax_or_cccd"].add(f"{customer.code} ({customer.name})")
+            elif tax_code and citizen_id:
+                grp["both_tax_and_cccd"].add(f"{customer.code} ({customer.name})")
 
         if comp is None:
             if allocation_mode in ("BY_PRODUCT", "HYBRID_PRODUCT_FIRST"):
@@ -799,7 +827,13 @@ def consolidate_dms_orders_for_invoicing(
             missing_flags.append("TAX_OR_CCCD")
             codes_str = ", ".join(sorted(grp["missing_tax_or_cccd"]))
             validation_errors.append(
-                f"Thiếu cả Mã số thuế (MST) và CCCD cho: {codes_str}"
+                f"Chưa đăng ký Mã số thuế (MST) hoặc CCCD cho: {codes_str}"
+            )
+        if grp["both_tax_and_cccd"]:
+            missing_flags.append("BOTH_TAX_AND_CCCD")
+            codes_str = ", ".join(sorted(grp["both_tax_and_cccd"]))
+            validation_errors.append(
+                f"Đang đăng ký đồng thời cả MST và CCCD (chỉ được giữ 1 trong 2) cho: {codes_str}"
             )
         if grp["missing_invoice_products"]:
             missing_flags.append("INVOICE_PRODUCT")
@@ -980,6 +1014,7 @@ def consolidate_dms_orders_for_invoicing(
             "total_before_tax": round(grand_before_tax, 2),
             "total_vat": round(grand_vat, 2),
             "total_payment": round(grand_payment, 2),
+            "excluded_non_invoice_lines": excluded_non_invoice_lines,
             "companies": sorted(companies_seen.values(), key=lambda c: c["code"]),
         },
         "groups": result_groups,

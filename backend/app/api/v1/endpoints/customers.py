@@ -27,6 +27,7 @@ from app.models.customer import (
     Store as StoreModel,
     Company as CompanyModel,
 )
+from app.models.multi_tenant_invoice import Distributor
 from app.models.user import User
 
 router = APIRouter(prefix="/customers", tags=["customers"])
@@ -73,6 +74,11 @@ CUSTOMER_HEADER_ALIASES = {
     "address": "invoice_address",
     "Địa chỉ trên hoá đơn": "invoice_address",
     "Địa chỉ trên hóa đơn": "invoice_address",
+    "Nhà phân phối": "distributor",
+    "Mã NPP": "distributor",
+    "NPP": "distributor",
+    "Mã nhà phân phối": "distributor",
+    "Tên nhà phân phối": "distributor",
 }
 
 
@@ -165,7 +171,7 @@ def download_customer_template():
         headers=[
             "Mã KH", "Tên khách hàng", "Địa chỉ", "Email", "CCCD",
             "Mã số thuế", "Hạn mức công nợ", "Trạng thái", "Mã cửa hàng", "Tuyến", "Mã công ty quản lý",
-            "Mã NVQL",
+            "Mã NVQL", "Nhà phân phối",
         ],
         sub_guides=[
             "Bắt buộc. VD: KH-0001 (Đã có -> Cập nhật; Chưa có -> Thêm mới)",
@@ -180,12 +186,13 @@ def download_customer_template():
             "Tùy chọn. Tuyến của cửa hàng (VD: Tuyến 1)",
             "Tùy chọn. Nhập 1 hoặc nhiều mã cách nhau bởi dấu phẩy (VD: CT001, CT002)",
             "Tùy chọn. Mã nhân viên quản lý khách hàng (tồn tại trong danh sách nhân viên)",
+            "Mã hoặc Tên NPP (VD: NPP-MAIGOLD). Để trống sẽ lấy NPP đang chọn khi upload",
         ],
         sample_rows=[
-            ["KH-0001", "Hộ kinh doanh Mai Linh", "128 Nguyễn Thị Minh Khai, Q.1, TP.HCM", "mailinh@gmail.com", "012345678901", "8012345678", 20000000, "active", "CH-0001", "Tuyến 1", "CT001", "NV001"],
-            ["KH-0002", "Công ty TNHH Hưng Thịnh", "45 Xô Viết Nghệ Tĩnh, Bình Thạnh, TP.HCM", "hungthinh@gmail.com", "", "0102030405", 50000000, "active", "CH-0002", "Tuyến 2", "CT001, CT002", "NV002"],
+            ["KH-0001", "Hộ kinh doanh Mai Linh", "128 Nguyễn Thị Minh Khai, Q.1, TP.HCM", "mailinh@gmail.com", "012345678901", "8012345678", 20000000, "active", "CH-0001", "Tuyến 1", "CT001", "NV001", "NPP-MAIGOLD"],
+            ["KH-0002", "Công ty TNHH Hưng Thịnh", "45 Xô Viết Nghệ Tĩnh, Bình Thạnh, TP.HCM", "hungthinh@gmail.com", "", "0102030405", 50000000, "active", "CH-0002", "Tuyến 2", "CT001, CT002", "NV002", "NPP-MAIGOLD"],
         ],
-        col_widths=[18, 28, 34, 24, 18, 18, 20, 16, 18, 18, 26, 16],
+        col_widths=[18, 28, 34, 24, 18, 18, 20, 16, 18, 18, 26, 16, 22],
         guide_title="HƯỚNG DẪN NHẬP / CẬP NHẬT DANH SÁCH KHÁCH HÀNG",
         guide_sections=[
             ("1. Quy tắc thêm mới & cập nhật (Upsert):", [
@@ -219,7 +226,7 @@ def upload_customers(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    effective_dist_id = resolve_distributor_scope(current_user, distributor_id, require_for_write=True)
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id, require_for_write=False)
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
         raise HTTPException(status_code=400, detail="Vui lòng tải lên file Excel .xlsx hoặc .xlsm.")
     try:
@@ -235,8 +242,16 @@ def upload_customers(
 
         has_explicit_company_code_col = "company_code" in headers
 
-        # Gom các dòng có cùng Mã KH trong file (cho phép 1 KH khai báo trên nhiều dòng với nhiều công ty quản lý khác nhau)
-        grouped_rows: dict[str, dict] = {}
+        all_distributors = list(db.scalars(select(Distributor)).all())
+        dist_by_key: dict[str, Distributor] = {}
+        for d in all_distributors:
+            if d.code:
+                dist_by_key[d.code.strip().upper()] = d
+            if d.name:
+                dist_by_key[d.name.strip().upper()] = d
+
+        # Gom các dòng có cùng (NPP, Mã KH) trong file (cho phép 1 KH khai báo trên nhiều dòng với nhiều công ty quản lý khác nhau)
+        grouped_rows: dict[tuple[int | None, str], dict] = {}
         for row_number, values in enumerate(rows[1:], start=2):
             if not any(value is not None and str(value).strip() for value in values):
                 continue
@@ -249,6 +264,32 @@ def upload_customers(
             if not code:
                 raise HTTPException(status_code=400, detail=f"Dòng {row_number}: mã khách hàng không được để trống.")
 
+            raw_dist = _cell_to_str(data.get("distributor"))
+            if raw_dist:
+                matched_dist = dist_by_key.get(raw_dist.upper())
+                if matched_dist is None:
+                    if effective_dist_id is not None:
+                        row_dist_id = effective_dist_id
+                    else:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Dòng {row_number}: không tìm thấy Nhà phân phối '{raw_dist}'.",
+                        )
+                else:
+                    if current_user.distributor_id is not None and matched_dist.id != current_user.distributor_id:
+                        raise HTTPException(
+                            status_code=403,
+                            detail=f"Dòng {row_number}: bạn không có quyền upload khách hàng sang Nhà phân phối '{raw_dist}'.",
+                        )
+                    row_dist_id = matched_dist.id
+            else:
+                if effective_dist_id is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Dòng {row_number}: thiếu Nhà phân phối (vui lòng điền cột Nhà phân phối trong Excel hoặc chọn Nhà phân phối khi upload).",
+                    )
+                row_dist_id = effective_dist_id
+
             raw_company_val = (
                 data.get("company_code")
                 if has_explicit_company_code_col
@@ -260,8 +301,10 @@ def upload_customers(
             row_status = _normalize_customer_status(data.get("status"))
 
             code_key = code.upper()
-            if code_key not in grouped_rows:
-                grouped_rows[code_key] = {
+            pair_key = (row_dist_id, code_key)
+            if pair_key not in grouped_rows:
+                grouped_rows[pair_key] = {
+                    "distributor_id": row_dist_id,
                     "row_number": row_number,
                     "code": code,
                     "name": name,
@@ -283,7 +326,7 @@ def upload_customers(
                     "company_codes": list(row_company_codes),
                 }
             else:
-                entry = grouped_rows[code_key]
+                entry = grouped_rows[pair_key]
                 scalar_updates = {
                     "name": name or None,
                     "type": row_type,
@@ -311,47 +354,50 @@ def upload_customers(
                         seen_comp_keys.add(comp_code.upper())
                         entry["company_codes"].append(comp_code)
 
-        # Nạp sẵn khách hàng, cửa hàng và công ty quản lý của NPP (zero N+1)
-        existing_customers = db.scalars(
-            select(CustomerModel)
-            .options(
-                selectinload(CustomerModel.company_links),
-                selectinload(CustomerModel.addresses),
-                selectinload(CustomerModel.contacts),
-                selectinload(CustomerModel.store),
-            )
-            .where(CustomerModel.distributor_id == effective_dist_id)
-        ).all()
-        existing_by_code = {
-            (c.code or "").strip().upper(): c for c in existing_customers if c.code
+        # Nạp sẵn khách hàng, cửa hàng và công ty quản lý theo các NPP có trong file (zero N+1)
+        target_dist_ids = {entry["distributor_id"] for entry in grouped_rows.values() if entry["distributor_id"] is not None}
+        existing_cust_stmt = select(CustomerModel).options(
+            selectinload(CustomerModel.company_links),
+            selectinload(CustomerModel.addresses),
+            selectinload(CustomerModel.contacts),
+            selectinload(CustomerModel.store),
+        )
+        if target_dist_ids:
+            existing_cust_stmt = existing_cust_stmt.where(CustomerModel.distributor_id.in_(target_dist_ids))
+        existing_customers = db.scalars(existing_cust_stmt).all()
+        existing_by_key = {
+            (c.distributor_id, (c.code or "").strip().upper()): c for c in existing_customers if c.code
         }
 
-        stores_by_code = {
-            (s.code or "").strip().upper(): s
-            for s in db.scalars(
-                select(StoreModel).where(StoreModel.distributor_id == effective_dist_id)
-            ).all()
+        stores_stmt = select(StoreModel)
+        if target_dist_ids:
+            stores_stmt = stores_stmt.where(StoreModel.distributor_id.in_(target_dist_ids))
+        stores_by_key = {
+            (s.distributor_id, (s.code or "").strip().upper()): s
+            for s in db.scalars(stores_stmt).all()
             if s.code
         }
 
-        companies_all = db.scalars(
-            select(CompanyModel).where(CompanyModel.distributor_id == effective_dist_id)
-        ).all()
+        companies_stmt = select(CompanyModel)
+        if target_dist_ids:
+            companies_stmt = companies_stmt.where(CompanyModel.distributor_id.in_(target_dist_ids))
+        companies_all = db.scalars(companies_stmt).all()
         companies_by_code = {
-            (c.code or "").strip().upper(): c for c in companies_all if c.code
+            (c.distributor_id, (c.code or "").strip().upper()): c for c in companies_all if c.code
         }
         companies_by_tax_code = {
-            (c.tax_code or "").strip().upper(): c for c in companies_all if c.tax_code
+            (c.distributor_id, (c.tax_code or "").strip().upper()): c for c in companies_all if c.tax_code
         }
         companies_by_name = {
-            (c.name or "").strip().upper(): c for c in companies_all if c.name
+            (c.distributor_id, (c.name or "").strip().upper()): c for c in companies_all if c.name
         }
 
         created = 0
         updated = 0
 
-        for code_key, entry in grouped_rows.items():
-            existing = existing_by_code.get(code_key)
+        for pair_key, entry in grouped_rows.items():
+            row_dist_id = entry["distributor_id"]
+            existing = existing_by_key.get(pair_key)
             row_number = entry["row_number"]
 
             if existing is None and not entry["name"]:
@@ -365,18 +411,18 @@ def upload_customers(
             store_code = entry["store_code"]
             store_route = entry["store_route"]
             if store_code:
-                store_key = store_code.upper()
-                store_obj = stores_by_code.get(store_key)
+                store_pair = (row_dist_id, store_code.upper())
+                store_obj = stores_by_key.get(store_pair)
                 if store_obj is None:
                     store_obj = StoreModel(
-                        distributor_id=effective_dist_id,
+                        distributor_id=row_dist_id,
                         code=store_code,
                         name=entry["name"] or (existing.name if existing else store_code),
                         route=store_route or None,
                     )
                     db.add(store_obj)
                     db.flush()
-                    stores_by_code[store_key] = store_obj
+                    stores_by_key[store_pair] = store_obj
                 elif store_route:
                     store_obj.route = store_route
             elif store_route and existing is not None and existing.store is not None:
@@ -385,7 +431,7 @@ def upload_customers(
             # Phân giải danh sách nhiều Công ty quản lý (cùng NPP)
             resolved_company_ids: list[int] = []
             for comp_token in entry["company_codes"]:
-                comp_key = comp_token.upper()
+                comp_key = (row_dist_id, comp_token.upper())
                 comp_obj = (
                     companies_by_code.get(comp_key)
                     or companies_by_tax_code.get(comp_key)
@@ -393,7 +439,7 @@ def upload_customers(
                 )
                 if comp_obj is None:
                     comp_obj = CompanyModel(
-                        distributor_id=effective_dist_id,
+                        distributor_id=row_dist_id,
                         code=comp_token,
                         name=comp_token,
                     )
@@ -485,7 +531,7 @@ def upload_customers(
                 updated += 1
             else:
                 customer = CustomerModel(
-                    distributor_id=effective_dist_id,
+                    distributor_id=row_dist_id,
                     code=entry["code"],
                     name=entry["name"],
                     type=entry["type"] or "RETAIL",
@@ -524,7 +570,7 @@ def upload_customers(
                         position="Tên trên hóa đơn",
                         is_primary=True,
                     ))
-                existing_by_code[code_key] = customer
+                existing_by_key[pair_key] = customer
                 created += 1
 
         db.commit()

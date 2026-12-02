@@ -22,12 +22,15 @@ import {
   X,
   Eye,
   EyeOff,
+  KeyRound,
+  Loader2,
 } from "lucide-react";
 import PageHeader from "@/components/ui/PageHeader";
 import StatCard from "@/components/ui/StatCard";
 import Badge from "@/components/ui/Badge";
 import Drawer from "@/components/ui/Drawer";
 import { API_URL, apiFetch } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import { useAuthSession } from "@/lib/auth-session";
 import { useDistributorContext } from "@/lib/distributor-context";
 
@@ -482,6 +485,153 @@ export default function MultiTenantSupplierConfigsPage() {
   });
 
   const [testLoading, setTestLoading] = useState(false);
+
+  // Modal Đăng nhập / Lấy Bearer Token KiotViet (giống luồng CQT)
+  const [kvModalOpen, setKvModalOpen] = useState(false);
+  const [kvTab, setKvTab] = useState<"LOGIN" | "PASTE">("LOGIN");
+  const [kvRetailer, setKvRetailer] = useState("");
+  const [kvUsername, setKvUsername] = useState("");
+  const [kvPassword, setKvPassword] = useState("");
+  const [kvOtpSessionId, setKvOtpSessionId] = useState("");
+  const [kvOtpCode, setKvOtpCode] = useState("");
+  const [kvOtpMethods, setKvOtpMethods] = useState<Array<{ channel: string; masked: string }>>([]);
+  const [kvRawTokenInput, setKvRawTokenInput] = useState("");
+  const [kvLoading, setKvLoading] = useState(false);
+  const [kvError, setKvError] = useState("");
+  const [kvSuccess, setKvSuccess] = useState("");
+
+  function openKvModal() {
+    const rawUser = (supForm.username || "").trim();
+    let initRetailer = "";
+    let initUser = rawUser;
+    if (rawUser.includes("/")) {
+      const [r, u] = rawUser.split("/", 2);
+      initRetailer = r.trim();
+      initUser = u.trim();
+    }
+    setKvRetailer(initRetailer);
+    setKvUsername(initUser);
+    setKvPassword("");
+    setKvOtpSessionId("");
+    setKvOtpCode("");
+    setKvOtpMethods([]);
+    setKvRawTokenInput("");
+    setKvError("");
+    setKvSuccess("");
+    setKvTab("LOGIN");
+    setKvModalOpen(true);
+  }
+
+  function applyKvTokenResult(data: {
+    token?: string;
+    username?: string;
+    retailer?: string;
+    message?: string;
+  }) {
+    if (!data.token) return;
+    setSupForm((prev) => ({
+      ...prev,
+      auth_type: "BEARER_TOKEN",
+      username: data.username || prev.username,
+      encrypted_secret: data.token || prev.encrypted_secret,
+      api_endpoint_url:
+        !prev.api_endpoint_url || prev.api_endpoint_url.includes("public.kiotapi.com")
+          ? "https://api-man1.kiotviet.vn/api/invoices?format=json&$top=15"
+          : prev.api_endpoint_url,
+    }));
+    setKvSuccess(data.message || "Đã lấy Bearer token KiotViet thành công!");
+    setKvModalOpen(false);
+    setTestResult({
+      success: true,
+      is_live: true,
+      message: data.message || "Đã điền Bearer token KiotViet vào form. Hãy bấm 'Lưu cấu hình' để lưu lại.",
+      detected_fields: [],
+      sample_row: {},
+    });
+  }
+
+  async function handleKvLoginStart() {
+    setKvError("");
+    setKvSuccess("");
+    setKvLoading(true);
+    try {
+      const res = await apiFetch(`${API_URL}/einvoice/kiotviet/login-start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          retailer: kvRetailer.trim(),
+          username: kvUsername.trim(),
+          password: kvPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Không thể đăng nhập KiotViet.");
+      if (data.status === "AUTHENTICATED" && data.token) {
+        applyKvTokenResult(data);
+        return;
+      }
+      if (data.status === "OTP_REQUIRED") {
+        setKvOtpSessionId(String(data.session_id || ""));
+        setKvOtpMethods(Array.isArray(data.two_fa_methods) ? data.two_fa_methods : []);
+        setKvSuccess(data.message || "KiotViet yêu cầu nhập mã OTP.");
+      }
+    } catch (err) {
+      setKvError(err instanceof Error ? err.message : "Lỗi đăng nhập KiotViet.");
+    } finally {
+      setKvLoading(false);
+    }
+  }
+
+  async function handleKvVerifyOtp() {
+    setKvError("");
+    setKvSuccess("");
+    setKvLoading(true);
+    try {
+      const res = await apiFetch(`${API_URL}/einvoice/kiotviet/login-verify-otp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: kvOtpSessionId,
+          otp_code: kvOtpCode.trim(),
+          channel: kvOtpMethods[0]?.channel || "phone",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Xác thực OTP thất bại.");
+      if (data.status === "AUTHENTICATED" && data.token) {
+        applyKvTokenResult(data);
+      }
+    } catch (err) {
+      setKvError(err instanceof Error ? err.message : "Lỗi xác thực OTP KiotViet.");
+    } finally {
+      setKvLoading(false);
+    }
+  }
+
+  async function handleKvParseToken() {
+    setKvError("");
+    setKvSuccess("");
+    setKvLoading(true);
+    try {
+      const res = await apiFetch(`${API_URL}/einvoice/kiotviet/parse-token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          raw_input: kvRawTokenInput,
+          retailer: kvRetailer.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Token KiotViet không hợp lệ.");
+      if (data.status === "AUTHENTICATED" && data.token) {
+        applyKvTokenResult(data);
+      }
+    } catch (err) {
+      setKvError(err instanceof Error ? err.message : "Lỗi kiểm tra Bearer token.");
+    } finally {
+      setKvLoading(false);
+    }
+  }
   const [colFilterMode, setColFilterMode] = useState<"ALL" | "MAPPED" | "UNMAPPED">("ALL");
   const [colSearch, setColSearch] = useState("");
   const [mappedColumnsFirst, setMappedColumnsFirst] = useState(true);
@@ -1903,11 +2053,22 @@ export default function MultiTenantSupplierConfigsPage() {
                     ? "Mật khẩu hoặc Cookie phiên"
                     : "Mật khẩu đăng nhập"}
                 </label>
-                {supForm.has_secret && (
-                  <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 border border-emerald-300">
-                    <CheckCircle2 size={11} className="text-emerald-600" /> Đã lưu thông tin xác thực
-                  </span>
-                )}
+                <div className="flex items-center gap-1.5">
+                  {supForm.supplier_code.toUpperCase() === "KIOTVIET" && (
+                    <button
+                      type="button"
+                      onClick={openKvModal}
+                      className="inline-flex items-center gap-1 rounded bg-sky-600 hover:bg-sky-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-colors"
+                    >
+                      <KeyRound size={11} /> Đăng nhập / Lấy Bearer KiotViet
+                    </button>
+                  )}
+                  {supForm.has_secret && (
+                    <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 border border-emerald-300">
+                      <CheckCircle2 size={11} className="text-emerald-600" /> Đã lưu thông tin xác thực
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="relative mt-1">
                 <input
@@ -2850,6 +3011,197 @@ export default function MultiTenantSupplierConfigsPage() {
           </div>
         </div>
       </Drawer>
+
+      {/* Modal Đăng nhập / Lấy Bearer Token KiotViet (chuẩn CreateOrderForm - GEMINI.md) */}
+      {kvModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-lg border border-slate-400 bg-white shadow-lg">
+            <div className="bg-[#14263d] px-3 py-2 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <KeyRound size={17} className="text-red-500" />
+                <span className="text-xs font-bold uppercase tracking-wide text-white">
+                  Đăng nhập &amp; Lấy Bearer Token KiotViet
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKvModalOpen(false)}
+                className="rounded p-1 text-white hover:bg-white/10"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="border-b border-slate-200 bg-slate-50 px-3 py-1.5 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setKvTab("LOGIN");
+                  setKvError("");
+                }}
+                className={cn(
+                  "rounded px-2.5 py-1 text-xs font-semibold transition-colors",
+                  kvTab === "LOGIN"
+                    ? "bg-sky-600 text-white"
+                    : "bg-white text-slate-600 border border-slate-300 hover:bg-slate-100"
+                )}
+              >
+                1. Đăng nhập tài khoản + OTP
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setKvTab("PASTE");
+                  setKvError("");
+                }}
+                className={cn(
+                  "rounded px-2.5 py-1 text-xs font-semibold transition-colors",
+                  kvTab === "PASTE"
+                    ? "bg-sky-600 text-white"
+                    : "bg-white text-slate-600 border border-slate-300 hover:bg-slate-100"
+                )}
+              >
+                2. Dán Token / cURL từ trình duyệt
+              </button>
+            </div>
+
+            <div className="border-b border-slate-200 px-3 py-2.5 space-y-2.5">
+              {kvTab === "LOGIN" ? (
+                <>
+                  <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2">
+                    <div>
+                      <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+                        Tên gian hàng (Retailer) <span className="text-red-600">*</span>
+                      </label>
+                      <input
+                        value={kvRetailer}
+                        onChange={(e) => setKvRetailer(e.target.value)}
+                        placeholder="VD: npploithien01"
+                        className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+                        Tên đăng nhập <span className="text-red-600">*</span>
+                      </label>
+                      <input
+                        value={kvUsername}
+                        onChange={(e) => setKvUsername(e.target.value)}
+                        placeholder="VD: 0364341308"
+                        className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+                      Mật khẩu KiotViet <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      type="password"
+                      value={kvPassword}
+                      onChange={(e) => setKvPassword(e.target.value)}
+                      placeholder="Nhập mật khẩu đăng nhập KiotViet"
+                      className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                    />
+                  </div>
+                  {kvOtpSessionId && (
+                    <div className="rounded border border-amber-300 bg-amber-50 p-2.5 space-y-1.5">
+                      <label className="text-[10px] font-semibold text-amber-900 block">
+                        Nhập mã OTP xác thực 2 bước (KiotViet gửi về{" "}
+                        {kvOtpMethods.map((m) => m.masked || m.channel).join(", ") || "SĐT"})
+                      </label>
+                      <input
+                        value={kvOtpCode}
+                        onChange={(e) => setKvOtpCode(e.target.value)}
+                        placeholder="VD: 123456"
+                        className="w-full min-w-0 rounded border border-amber-400 bg-white px-2 py-1 text-xs font-mono text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                      />
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="rounded border border-sky-200 bg-sky-50 px-2.5 py-2 text-[11px] text-sky-900 space-y-0.5">
+                    <p>• Đăng nhập KiotViet trên trình duyệt → mở <strong>F12 (Network)</strong> → bấm <strong>Copy as cURL</strong> hoặc copy giá trị header <code>Authorization: Bearer eyJ...</code>.</p>
+                    <p>• Dán trực tiếp vào ô bên dưới — hệ thống tự trích xuất Token, Tên gian hàng, Mã chi nhánh và kiểm tra kết nối thật.</p>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+                      Bearer Token hoặc lệnh cURL từ KiotViet <span className="text-red-600">*</span>
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={kvRawTokenInput}
+                      onChange={(e) => setKvRawTokenInput(e.target.value)}
+                      placeholder="Dán 'Bearer eyJ...' hoặc nguyên lệnh cURL từ DevTools..."
+                      className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                    />
+                  </div>
+                </>
+              )}
+
+              {kvSuccess && (
+                <div className="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-800">
+                  {kvSuccess}
+                </div>
+              )}
+              {kvError && (
+                <div className="rounded border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
+                  {kvError}
+                </div>
+              )}
+            </div>
+
+            <div className="border-t border-slate-300 bg-slate-100 px-3 py-2 flex items-center justify-between gap-3">
+              <span className="text-[10px] text-slate-500">
+                Bearer token KiotViet có hiệu lực ~28 ngày.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setKvModalOpen(false)}
+                  className="rounded bg-red-700 hover:bg-red-800 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+                >
+                  Đóng
+                </button>
+                {kvTab === "LOGIN" ? (
+                  kvOtpSessionId ? (
+                    <button
+                      type="button"
+                      disabled={kvLoading || !kvOtpCode.trim()}
+                      onClick={() => void handleKvVerifyOtp()}
+                      className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-300"
+                    >
+                      {kvLoading ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+                      Xác thực OTP &amp; Lấy Token
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={kvLoading || !kvRetailer.trim() || !kvUsername.trim() || !kvPassword}
+                      onClick={() => void handleKvLoginStart()}
+                      className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-300"
+                    >
+                      {kvLoading ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+                      Đăng nhập KiotViet
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    disabled={kvLoading || !kvRawTokenInput.trim()}
+                    onClick={() => void handleKvParseToken()}
+                    className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-300"
+                  >
+                    {kvLoading ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+                    Kiểm tra &amp; Áp dụng Token
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

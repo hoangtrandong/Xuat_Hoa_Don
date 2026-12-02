@@ -4477,3 +4477,312 @@ def list_monthly_tax_snapshots_endpoint(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ==============================================================================
+# KIOTVIET INTERACTIVE LOGIN (Tài khoản + Mật khẩu + OTP / Dán Token hoặc cURL)
+# ==============================================================================
+
+_KIOTVIET_OTP_SESSIONS: dict[str, dict[str, Any]] = {}
+
+
+def _cleanup_expired_kiotviet_sessions() -> None:
+    now_ts = datetime.utcnow().timestamp()
+    expired = [k for k, v in _KIOTVIET_OTP_SESSIONS.items() if now_ts - float(v.get("created_at", 0)) > 600]
+    for k in expired:
+        _KIOTVIET_OTP_SESSIONS.pop(k, None)
+
+
+def _decode_kiotviet_jwt_meta(token: str) -> dict[str, Any]:
+    import base64 as _b64
+
+    clean = (token or "").strip()
+    if clean.lower().startswith("bearer "):
+        clean = clean[7:].strip()
+    parts = clean.split(".")
+    if len(parts) < 2:
+        return {"token": clean}
+    payload_b64 = parts[1] + ("=" * (-len(parts[1]) % 4))
+    try:
+        decoded = json.loads(_b64.urlsafe_b64decode(payload_b64).decode("utf-8"))
+        if not isinstance(decoded, dict):
+            return {"token": clean}
+        exp_ts = decoded.get("exp")
+        expires_at = datetime.utcfromtimestamp(int(exp_ts)).isoformat() + "Z" if exp_ts else None
+        days_left = max(0, int((int(exp_ts) - datetime.utcnow().timestamp()) // 86400)) if exp_ts else None
+        return {
+            "token": clean,
+            "retailer": str(decoded.get("kvrcode") or "").strip().lower() or None,
+            "username": str(decoded.get("preferred_username") or "").strip() or None,
+            "branch_id": int(decoded["kvbid"]) if decoded.get("kvbid") not in (None, "") else None,
+            "expires_at": expires_at,
+            "days_left": days_left,
+        }
+    except Exception:
+        return {"token": clean}
+
+
+class KiotVietLoginStartRequest(BaseModel):
+    retailer: str = ""
+    username: str
+    password: str
+
+
+class KiotVietVerifyOtpRequest(BaseModel):
+    session_id: str
+    otp_code: str
+    channel: str = "phone"
+
+
+class KiotVietParseTokenRequest(BaseModel):
+    raw_input: str
+    retailer: str = ""
+
+
+@router.post("/kiotviet/login-start")
+def kiotviet_login_start(
+    payload: KiotVietLoginStartRequest,
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Bước 1 đăng nhập KiotViet: gửi tài khoản/mật khẩu, trả về Bearer token ngay hoặc yêu cầu OTP."""
+    import uuid as _uuid
+
+    _cleanup_expired_kiotviet_sessions()
+    raw_user = (payload.username or "").strip()
+    retailer = (payload.retailer or "").strip().lower()
+    clean_user = raw_user
+    if "/" in raw_user:
+        parts = raw_user.split("/", 1)
+        if not retailer:
+            retailer = parts[0].strip().lower()
+        clean_user = parts[1].strip()
+    if not retailer:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập Tên gian hàng KiotViet (VD: npploithien01).")
+    if not clean_user or not payload.password:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập đầy đủ Tên đăng nhập và Mật khẩu KiotViet.")
+
+    headers = {
+        "Retailer": retailer,
+        "Origin": f"https://{retailer}.kiotviet.vn",
+        "Referer": f"https://{retailer}.kiotviet.vn/",
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        ),
+        "Content-Type": "application/json",
+    }
+    try:
+        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+            resp = client.post(
+                "https://api-man1.kiotviet.vn/api/account/login",
+                json={"model": {"UserName": clean_user, "Password": payload.password, "RememberMe": True}},
+                headers=headers,
+            )
+            if resp.status_code != 200:
+                raise HTTPException(status_code=400, detail=f"KiotViet trả HTTP {resp.status_code}: {resp.text[:250]}")
+            data = resp.json() if resp.content else {}
+            if not isinstance(data, dict):
+                raise HTTPException(status_code=400, detail="Phản hồi đăng nhập từ KiotViet không hợp lệ.")
+            model = data.get("model") if isinstance(data.get("model"), dict) else {}
+            if model.get("ShowCaptcha") or data.get("ShowCaptcha"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="KiotViet đang yêu cầu Captcha. Vui lòng đăng nhập trên trình duyệt rồi dùng tab 'Dán Token / cURL'.",
+                )
+            if data.get("error"):
+                raise HTTPException(status_code=400, detail=f"KiotViet từ chối đăng nhập: {data.get('error')}")
+
+            token = ""
+            for key in ("Token", "token", "AccessToken", "accessToken", "BearerToken", "bearerToken"):
+                if data.get(key):
+                    token = str(data[key]).strip()
+                    break
+            if token:
+                meta = _decode_kiotviet_jwt_meta(token)
+                return {
+                    "status": "AUTHENTICATED",
+                    "token": meta["token"],
+                    "retailer": meta.get("retailer") or retailer,
+                    "username": f"{meta.get('retailer') or retailer}/{meta.get('username') or clean_user}",
+                    "branch_id": meta.get("branch_id") or data.get("currentBranch"),
+                    "expires_at": meta.get("expires_at"),
+                    "days_left": meta.get("days_left"),
+                    "message": "Đăng nhập KiotViet thành công và đã lấy Bearer token.",
+                }
+
+            if (
+                data.get("isOTPVerifcationRequired") is True
+                or data.get("isForce2FAFlow") is True
+                or model.get("isOTPVerifcationRequired") is True
+            ):
+                session_id = _uuid.uuid4().hex
+                two_fa_methods = [
+                    {"channel": str(m.get("channel") or "phone"), "masked": str(m.get("masked") or "")}
+                    for m in (data.get("twoFaMethods") or [])
+                    if isinstance(m, dict)
+                ]
+                _KIOTVIET_OTP_SESSIONS[session_id] = {
+                    "created_at": datetime.utcnow().timestamp(),
+                    "retailer": retailer,
+                    "username": clean_user,
+                    "cookies": dict(client.cookies),
+                    "headers": headers,
+                    "current_branch": data.get("currentBranch"),
+                }
+                masked_desc = ", ".join(
+                    f"{m['channel']} ({m['masked']})" if m["masked"] else m["channel"]
+                    for m in two_fa_methods
+                )
+                return {
+                    "status": "OTP_REQUIRED",
+                    "session_id": session_id,
+                    "retailer": retailer,
+                    "two_fa_methods": two_fa_methods,
+                    "message": (
+                        f"KiotViet yêu cầu xác thực OTP ({masked_desc or '2FA'}). "
+                        "Nhập mã OTP hoặc chuyển sang tab 'Dán Token / cURL' từ trình duyệt đã đăng nhập."
+                    ),
+                }
+
+            raise HTTPException(
+                status_code=400,
+                detail="KiotViet không trả về Bearer token. Vui lòng kiểm tra lại tài khoản/mật khẩu hoặc dùng tab 'Dán Token / cURL'.",
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Không thể kết nối máy chủ KiotViet: {exc}") from exc
+
+
+@router.post("/kiotviet/login-verify-otp")
+def kiotviet_login_verify_otp(
+    payload: KiotVietVerifyOtpRequest,
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Bước 2 đăng nhập KiotViet: xác thực mã OTP để lấy Bearer token."""
+    _cleanup_expired_kiotviet_sessions()
+    sess = _KIOTVIET_OTP_SESSIONS.get(payload.session_id)
+    if not sess:
+        raise HTTPException(status_code=400, detail="Phiên OTP đã hết hạn. Vui lòng bấm Đăng nhập lại.")
+    otp_code = (payload.otp_code or "").strip()
+    if not otp_code:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập mã OTP.")
+
+    retailer = sess["retailer"]
+    clean_user = sess["username"]
+    headers = dict(sess["headers"])
+    cookies = dict(sess["cookies"])
+
+    verify_candidates = [
+        ("https://api-man1.kiotviet.vn/api/account/verify-otp", {"otp": otp_code, "code": otp_code, "channel": payload.channel}),
+        ("https://api-man1.kiotviet.vn/api/account/verifyotp", {"Otp": otp_code, "Code": otp_code, "Channel": payload.channel}),
+        ("https://api-man1.kiotviet.vn/api/account/login", {"model": {"UserName": clean_user, "Otp": otp_code, "OtpCode": otp_code, "RememberMe": True}}),
+    ]
+    last_err = ""
+    try:
+        with httpx.Client(timeout=20.0, follow_redirects=True, cookies=cookies) as client:
+            for endpoint, body in verify_candidates:
+                resp = client.post(endpoint, json=body, headers=headers)
+                if resp.status_code != 200:
+                    last_err = f"HTTP {resp.status_code}"
+                    continue
+                data = resp.json() if resp.content else {}
+                if not isinstance(data, dict):
+                    continue
+                token = ""
+                for key in ("Token", "token", "AccessToken", "accessToken", "BearerToken", "bearerToken"):
+                    if data.get(key):
+                        token = str(data[key]).strip()
+                        break
+                if token:
+                    _KIOTVIET_OTP_SESSIONS.pop(payload.session_id, None)
+                    meta = _decode_kiotviet_jwt_meta(token)
+                    return {
+                        "status": "AUTHENTICATED",
+                        "token": meta["token"],
+                        "retailer": meta.get("retailer") or retailer,
+                        "username": f"{meta.get('retailer') or retailer}/{meta.get('username') or clean_user}",
+                        "branch_id": meta.get("branch_id") or sess.get("current_branch"),
+                        "expires_at": meta.get("expires_at"),
+                        "days_left": meta.get("days_left"),
+                        "message": "Xác thực OTP thành công và đã lấy Bearer token KiotViet.",
+                    }
+                if data.get("error") or data.get("message"):
+                    last_err = str(data.get("error") or data.get("message"))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Lỗi khi xác thực OTP KiotViet: {exc}") from exc
+
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            f"Không thể xác thực OTP tự động ({last_err or 'KiotViet yêu cầu xác thực trên web'}). "
+            "Bạn hãy dùng tab 'Dán Token / cURL' từ trình duyệt đã đăng nhập KiotViet."
+        ),
+    )
+
+
+@router.post("/kiotviet/parse-token")
+def kiotviet_parse_and_verify_token(
+    payload: KiotVietParseTokenRequest,
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Trích xuất Bearer JWT từ chuỗi Token thô hoặc cURL (DevTools), giải mã gian hàng & kiểm tra trực tiếp."""
+    import re as _re
+
+    raw = (payload.raw_input or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Vui lòng dán Bearer token hoặc lệnh cURL từ trình duyệt KiotViet.")
+
+    match = _re.search(r"(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)", raw)
+    if not match:
+        raise HTTPException(
+            status_code=400,
+            detail="Không tìm thấy chuỗi Bearer JWT (bắt đầu bằng 'eyJ...') trong nội dung bạn dán.",
+        )
+    token = match.group(1)
+    meta = _decode_kiotviet_jwt_meta(token)
+    retailer = meta.get("retailer") or (payload.retailer or "").strip().lower()
+    if not retailer:
+        raise HTTPException(status_code=400, detail="Không xác định được tên gian hàng (kvrcode) từ token.")
+
+    headers = {
+        "Accept": "application/json",
+        "Retailer": retailer,
+        "Origin": f"https://{retailer}.kiotviet.vn",
+        "Referer": f"https://{retailer}.kiotviet.vn/",
+        "Authorization": f"Bearer {token}",
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        ),
+    }
+    try:
+        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+            resp = client.get(
+                "https://api-man1.kiotviet.vn/api/invoices",
+                params={"format": "json", "$top": "1"},
+                headers=headers,
+            )
+            if resp.status_code in (401, 403):
+                raise HTTPException(status_code=400, detail="Bearer token KiotViet đã hết hạn hoặc không hợp lệ (HTTP 401/403).")
+            if resp.status_code != 200:
+                raise HTTPException(status_code=400, detail=f"KiotViet trả HTTP {resp.status_code} khi kiểm tra token.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Không thể kết nối KiotViet để kiểm tra token: {exc}") from exc
+
+    user_part = meta.get("username") or ""
+    full_username = f"{retailer}/{user_part}" if user_part else retailer
+    days_left = meta.get("days_left")
+    days_str = f" (còn khoảng {days_left} ngày)" if days_left is not None else ""
+    return {
+        "status": "AUTHENTICATED",
+        "token": token,
+        "retailer": retailer,
+        "username": full_username,
+        "branch_id": meta.get("branch_id"),
+        "expires_at": meta.get("expires_at"),
+        "days_left": days_left,
+        "message": f"Token hợp lệ! Gian hàng: {retailer}{days_str}.",
+    }

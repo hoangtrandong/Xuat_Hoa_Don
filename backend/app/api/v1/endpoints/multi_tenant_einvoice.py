@@ -1242,7 +1242,6 @@ def test_supplier_connection(
         )
         if is_asiafoods and not sample_row:
             try:
-                from datetime import timedelta
                 from urllib.parse import urlparse
                 from app.services.supplier_connectors import (
                     _normalize_asiafoods_cookie,

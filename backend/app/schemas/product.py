@@ -160,6 +160,7 @@ class ProductStats(BaseModel):
     priced_count: int = 0
     zero_price_count: int = 0
     supplier_count: int = 0
+    unmapped_invoice_count: int = 0
 
 
 class ProductPagination(BaseModel):

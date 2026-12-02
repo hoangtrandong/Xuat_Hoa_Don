@@ -1036,6 +1036,7 @@ def list_paged(
         "priced_count": 0,
         "zero_price_count": 0,
         "supplier_count": 0,
+        "unmapped_invoice_count": 0,
     }
     try:
         stats_row = db.execute(text("""
@@ -1044,7 +1045,11 @@ def list_paged(
                 COUNT(*) FILTER (WHERE status = 'active') as active_count,
                 COUNT(*) FILTER (WHERE (base_price > 0 OR cost_price > 0)) as priced_count,
                 COUNT(*) FILTER (WHERE (base_price <= 0 OR base_price IS NULL) AND (cost_price <= 0 OR cost_price IS NULL)) as zero_price_count,
-                COUNT(DISTINCT supplier) as supplier_count
+                COUNT(DISTINCT supplier) as supplier_count,
+                COUNT(*) FILTER (
+                    WHERE invoice_product_id IS NULL
+                      AND (npp_code IS NULL OR TRIM(npp_code) = '')
+                ) as unmapped_invoice_count
             FROM products
             WHERE sku IS NOT NULL AND sku <> ''
         """)).mappings().first()
@@ -1381,6 +1386,7 @@ def list_paged_by_mst(
         "priced_count": 0,
         "zero_price_count": 0,
         "supplier_count": 0,
+        "unmapped_invoice_count": 0,
     }
     try:
         stats_row = db.execute(text("""
@@ -1389,7 +1395,18 @@ def list_paged_by_mst(
                 COUNT(*) FILTER (WHERE status = 'active') as active_count,
                 COUNT(*) FILTER (WHERE (base_price > 0 OR cost_price > 0)) as priced_count,
                 COUNT(*) FILTER (WHERE (base_price <= 0 OR base_price IS NULL) AND (cost_price <= 0 OR cost_price IS NULL)) as zero_price_count,
-                COUNT(DISTINCT supplier) as supplier_count
+                COUNT(DISTINCT supplier) as supplier_count,
+                (
+                    SELECT COUNT(*)
+                    FROM products p
+                    LEFT JOIN product_companies pc ON pc.product_id = p.id
+                    WHERE p.sku IS NOT NULL AND p.sku <> ''
+                      AND (
+                          (pc.id IS NOT NULL AND pc.invoice_product_id IS NULL AND (pc.npp_code IS NULL OR TRIM(pc.npp_code) = ''))
+                          OR
+                          (pc.id IS NULL AND p.invoice_product_id IS NULL AND (p.npp_code IS NULL OR TRIM(p.npp_code) = ''))
+                      )
+                ) as unmapped_invoice_count
             FROM products
             WHERE sku IS NOT NULL AND sku <> ''
         """)).mappings().first()

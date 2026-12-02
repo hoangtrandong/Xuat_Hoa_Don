@@ -613,7 +613,19 @@ def update_distributor(
     dist = db.get(Distributor, distributor_id)
     if dist is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy Nhà phân phối.")
-    dist.code = payload.code.strip().upper()
+    old_code = (dist.code or "").strip().upper()
+    new_code = payload.code.strip().upper()
+    if new_code != old_code:
+        dup = db.scalar(
+            select(Distributor).where(
+                func.upper(Distributor.code) == new_code,
+                Distributor.id != dist.id,
+            )
+        )
+        if dup is not None:
+            raise HTTPException(status_code=409, detail=f"Mã Nhà phân phối '{new_code}' đã tồn tại.")
+
+    dist.code = new_code
     dist.name = payload.name.strip()
     dist.tax_code = (payload.tax_code or "").strip() or None
     dist.phone = (payload.phone or "").strip() or None
@@ -628,12 +640,37 @@ def update_distributor(
         login_username=payload.login_username,
         login_password=payload.login_password,
     )
+
+    migrated_snapshots = 0
+    if old_code and new_code != old_code:
+        snaps_to_update = db.scalars(
+            select(VinamilkOrderSnapshot).where(
+                or_(
+                    func.upper(VinamilkOrderSnapshot.distributor_code) == old_code,
+                    VinamilkOrderSnapshot.distributor_code.is_(None),
+                )
+            )
+        ).all()
+        for snap in snaps_to_update:
+            payload_dict = dict(snap.raw_payload) if isinstance(snap.raw_payload, dict) else {}
+            raw_dist = str(payload_dict.get("Mã NPP") or "").strip().upper()
+            col_dist = (snap.distributor_code or "").strip().upper()
+            if col_dist == old_code or raw_dist == old_code:
+                snap.distributor_code = new_code
+                if raw_dist == old_code or not raw_dist:
+                    payload_dict["Mã NPP"] = new_code
+                    snap.raw_payload = payload_dict
+                if (snap.performed_by or "").strip().upper() == old_code:
+                    snap.performed_by = new_code
+                migrated_snapshots += 1
+
     db.commit()
     return {
         "id": dist.id,
         "code": dist.code,
         "name": dist.name,
         "login_username": dist_user.username if dist_user else None,
+        "migrated_snapshots": migrated_snapshots,
     }
 
 

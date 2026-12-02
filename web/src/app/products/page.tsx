@@ -281,6 +281,7 @@ export default function ProductsPage() {
     pricedCount: 0,
     zeroPriceCount: 0,
     supplierCount: 0,
+    unmappedInvoiceCount: 0,
   });
   const [supplierOptions, setSupplierOptions] = useState<{ name: string; count: number }[]>([]);
   const [categoryCounts, setCategoryCounts] = useState<Map<number, number>>(new Map());
@@ -587,6 +588,7 @@ export default function ProductsPage() {
           pricedCount: data.stats.priced_count || 0,
           zeroPriceCount: data.stats.zero_price_count || 0,
           supplierCount: data.stats.supplier_count || 0,
+          unmappedInvoiceCount: data.stats.unmapped_invoice_count || 0,
           fromOrdersCount: 0,
           fromPurchaseCount: 0,
         });
@@ -1511,7 +1513,7 @@ export default function ProductsPage() {
 
         {/* 2. THANH CHỈ SỐ NGHIỆP VỤ (COMPACT KPI STRIP) */}
         <section className="border-b border-slate-200 bg-slate-50/90 px-3 py-2">
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
             <div className="flex items-center justify-between rounded border border-slate-300 bg-white px-2.5 py-1.5">
               <div>
                 <p className="text-[10px] font-semibold uppercase text-slate-500">Tổng danh mục SKU</p>
@@ -1522,6 +1524,34 @@ export default function ProductsPage() {
               </div>
               <Package size={16} className="text-sky-700" />
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setInternalCodeFilter((prev) => (prev === "UNMAPPED" ? "ALL" : "UNMAPPED"));
+                setCurrentPage(1);
+              }}
+              title="Bấm để lọc nhanh các mã SP CQT chưa gán mã SP XHĐ"
+              className={cn(
+                "flex items-center justify-between rounded border px-2.5 py-1.5 text-left transition-colors",
+                internalCodeFilter === "UNMAPPED"
+                  ? "border-red-600 bg-red-50/90"
+                  : stats.unmappedInvoiceCount > 0
+                    ? "border-red-300 bg-red-50/40 hover:border-red-500"
+                    : "border-slate-300 bg-white hover:border-sky-400"
+              )}
+            >
+              <div>
+                <p className="text-[10px] font-semibold uppercase text-red-700">
+                  Chưa gán SP XHĐ
+                </p>
+                <p className="text-sm font-bold text-red-700">
+                  {formatNumber(stats.unmappedInvoiceCount)}{" "}
+                  <span className="text-[10px] font-normal text-slate-500">SKU</span>
+                </p>
+              </div>
+              <Link2 size={16} className="shrink-0 text-red-600" />
+            </button>
 
             <div className="flex items-center justify-between rounded border border-slate-300 bg-white px-2.5 py-1.5">
               <div>

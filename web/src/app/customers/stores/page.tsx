@@ -289,10 +289,6 @@ export default function StoresPage() {
         : uploadDistId
         ? Number(uploadDistId)
         : null;
-    if (isSuperAdmin && targetDistId === null) {
-      setUploadError("Vui lòng chọn Nhà phân phối trước khi tải lên.");
-      return;
-    }
     setUploading(true);
     setUploadError("");
     setError("");
@@ -1078,16 +1074,15 @@ export default function StoresPage() {
 
               <div>
                 <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
-                  Nhà phân phối nhận dữ liệu <span className="text-red-600">*</span>
+                  Nhà phân phối mặc định (dùng khi cột &ldquo;Nhà phân phối&rdquo; trong Excel để trống)
                 </label>
                 {isSuperAdmin && effectiveDistributorId === null ? (
                   <select
-                    required
                     value={uploadDistId}
                     onChange={(e) => setUploadDistId(e.target.value)}
                     className={inputCls}
                   >
-                    <option value="">— Chọn Nhà phân phối —</option>
+                    <option value="">— Lấy theo cột Nhà phân phối trong Excel —</option>
                     {distributors.map((d) => (
                       <option key={d.id} value={String(d.id)}>
                         [{d.code}] {d.name}

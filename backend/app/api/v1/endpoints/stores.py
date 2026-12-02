@@ -19,6 +19,7 @@ from app.core.database import get_db
 from app.schemas.store import Store, StoreCreate, StoreUpdate
 from app.crud import store as store_crud
 from app.models.customer import Store as StoreModel
+from app.models.multi_tenant_invoice import Distributor
 from app.models.user import User
 
 router = APIRouter(prefix="/stores", tags=["stores"])
@@ -40,6 +41,11 @@ STORE_HEADER_ALIASES = {
     "Tuyến": "route",
     "Tuyến bán hàng": "route",
     "Mã tuyến": "route",
+    "Nhà phân phối": "distributor",
+    "Mã NPP": "distributor",
+    "NPP": "distributor",
+    "Mã nhà phân phối": "distributor",
+    "Tên nhà phân phối": "distributor",
     "Trạng thái": "status",
 }
 
@@ -54,26 +60,55 @@ def download_store_template():
 
     output = create_smart_template(
         sheet_title="Cửa hàng",
-        headers=["Mã cửa hàng", "Tên cửa hàng", "Điện thoại", "Chủ hộ", "Địa chỉ", "Tuyến", "Trạng thái"],
+        headers=[
+            "Mã cửa hàng",
+            "Tên cửa hàng",
+            "Điện thoại",
+            "Chủ hộ",
+            "Địa chỉ",
+            "Tuyến",
+            "Nhà phân phối",
+            "Trạng thái",
+        ],
         sub_guides=[
-            "Bắt buộc. VD: CH-0001 (Không trùng lặp)",
+            "Bắt buộc. VD: CH-0001 (Không trùng lặp trong cùng NPP)",
             "Bắt buộc. Tên cửa hàng / điểm bán",
             "Tùy chọn. Số điện thoại liên hệ",
             "Tùy chọn. Họ tên người đứng tên / chủ hộ",
             "Tùy chọn. Địa chỉ đầy đủ điểm bán",
             "Tùy chọn. Tuyến bán hàng / giao hàng",
+            "Mã hoặc Tên NPP (VD: NPP-MAIGOLD). Để trống sẽ lấy NPP đã chọn khi upload",
             "Chọn: active / inactive",
         ],
         sample_rows=[
-            ["CH-0001", "Tạp Hóa Mai Linh", "0912345678", "Nguyễn Thị Mai", "123 Đường 3/2, Quận Ninh Kiều, Cần Thơ", "Tuyến 1", "active"],
-            ["CH-0002", "Đại Lý Sữa Hưng Thịnh", "0987654321", "Trần Văn Hưng", "45 Nguyễn Trãi, TP Vinh, Nghệ An", "Tuyến 2", "active"],
+            [
+                "CH-0001",
+                "Tạp Hóa Mai Linh",
+                "0912345678",
+                "Nguyễn Thị Mai",
+                "123 Đường 3/2, Quận Ninh Kiều, Cần Thơ",
+                "Tuyến 1",
+                "NPP-MAIGOLD",
+                "active",
+            ],
+            [
+                "CH-0002",
+                "Đại Lý Sữa Hưng Thịnh",
+                "0987654321",
+                "Trần Văn Hưng",
+                "45 Nguyễn Trãi, TP Vinh, Nghệ An",
+                "Tuyến 2",
+                "NPP-MAIGOLD",
+                "active",
+            ],
         ],
-        col_widths=[18, 28, 18, 22, 40, 20, 16],
+        col_widths=[18, 28, 18, 22, 40, 20, 22, 16],
         guide_title="HƯỚNG DẪN NHẬP DANH SÁCH CỬA HÀNG / ĐIỂM BÁN",
         guide_sections=[
             ("1. Quy tắc chung:", [
                 "• Dòng 1: Tiêu đề cột. Dòng 2: Hướng dẫn mờ. Dữ liệu bắt đầu từ dòng 3.",
-                "• Nếu Mã cửa hàng đã tồn tại, hệ thống sẽ tự động cập nhật thông tin.",
+                "• Cột Nhà phân phối: nhập Mã NPP hoặc Tên NPP. Nếu để trống, hệ thống lấy theo Nhà phân phối đang chọn trên màn hình Upload.",
+                "• Nếu Mã cửa hàng đã tồn tại trong cùng Nhà phân phối, hệ thống sẽ tự động cập nhật thông tin.",
                 "• Nếu Mã cửa hàng chưa có, hệ thống sẽ thêm mới cửa hàng.",
             ]),
             ("2. Vai trò của Cửa hàng trong hệ sinh thái DMS:", [
@@ -81,7 +116,7 @@ def download_store_template():
                 "• Một cửa hàng có thể có nhiều Khách hàng (mã hóa đơn) gắn kèm theo.",
             ]),
         ],
-        validations=[("G3:G500", '"active,inactive"', "Chọn trạng thái", "Chỉ chọn active hoặc inactive")],
+        validations=[("H3:H500", '"active,inactive"', "Chọn trạng thái", "Chỉ chọn active hoặc inactive")],
     )
     return Response(
         content=output.getvalue(),
@@ -99,7 +134,7 @@ def upload_stores(
 ):
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
         raise HTTPException(status_code=400, detail="Vui lòng tải lên file Excel .xlsx hoặc .xlsm.")
-    effective_dist_id = resolve_distributor_scope(current_user, distributor_id, require_for_write=True)
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id, require_for_write=False)
     try:
         workbook = load_workbook(BytesIO(file.file.read()), read_only=True, data_only=True)
         rows = list(workbook.active.iter_rows(values_only=True))
@@ -111,13 +146,22 @@ def upload_stores(
         if "code" not in headers or "name" not in headers:
             raise HTTPException(status_code=400, detail="Thiếu cột bắt buộc: Mã cửa hàng / Tên cửa hàng.")
 
+        all_distributors = list(db.scalars(select(Distributor)).all())
+        dist_by_key: dict[str, Distributor] = {}
+        for d in all_distributors:
+            if d.code:
+                dist_by_key[d.code.strip().upper()] = d
+            if d.name:
+                dist_by_key[d.name.strip().upper()] = d
+
         existing_stmt = select(StoreModel)
-        if effective_dist_id is not None:
-            existing_stmt = existing_stmt.where(StoreModel.distributor_id == effective_dist_id)
-        existing_by_code = {
-            (s.code or "").strip().upper(): s for s in db.scalars(existing_stmt).all()
+        if current_user.distributor_id is not None:
+            existing_stmt = existing_stmt.where(StoreModel.distributor_id == current_user.distributor_id)
+        existing_by_key = {
+            (s.distributor_id, (s.code or "").strip().upper()): s
+            for s in db.scalars(existing_stmt).all()
         }
-        file_codes: set[str] = set()
+        file_keys: set[tuple[int | None, str]] = set()
         imported = 0
         updated = 0
         for row_number, values in enumerate(rows[1:], start=2):
@@ -134,12 +178,35 @@ def upload_stores(
             if not name:
                 raise HTTPException(status_code=400, detail=f"Dòng {row_number}: tên cửa hàng không được để trống.")
 
-            code_key = code.upper()
-            if code_key in file_codes:
-                raise HTTPException(status_code=409, detail=f"Dòng {row_number}: mã cửa hàng {code} lặp trong file.")
-            file_codes.add(code_key)
+            raw_dist = str(data.get("distributor") or "").strip()
+            if raw_dist:
+                matched_dist = dist_by_key.get(raw_dist.upper())
+                if matched_dist is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Dòng {row_number}: không tìm thấy Nhà phân phối '{raw_dist}'.",
+                    )
+                if current_user.distributor_id is not None and matched_dist.id != current_user.distributor_id:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"Dòng {row_number}: bạn không có quyền upload cửa hàng sang Nhà phân phối '{raw_dist}'.",
+                    )
+                row_dist_id = matched_dist.id
+            else:
+                if effective_dist_id is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Dòng {row_number}: thiếu Nhà phân phối (vui lòng điền cột Nhà phân phối trong Excel hoặc chọn Nhà phân phối khi upload).",
+                    )
+                row_dist_id = effective_dist_id
 
-            existing_store = existing_by_code.get(code_key)
+            code_key = code.upper()
+            pair_key = (row_dist_id, code_key)
+            if pair_key in file_keys:
+                raise HTTPException(status_code=409, detail=f"Dòng {row_number}: mã cửa hàng {code} lặp trong file.")
+            file_keys.add(pair_key)
+
+            existing_store = existing_by_key.get(pair_key)
             if existing_store is not None:
                 for field in ("name", "phone", "owner_name", "address", "district", "city", "route", "status"):
                     value = str(data.get(field) or "").strip()
@@ -148,7 +215,7 @@ def upload_stores(
                 updated += 1
             else:
                 store = StoreModel(
-                    distributor_id=effective_dist_id,
+                    distributor_id=row_dist_id,
                     code=code,
                     name=name,
                     phone=str(data.get("phone") or "").strip() or None,
@@ -160,7 +227,7 @@ def upload_stores(
                     status=str(data.get("status") or "active").strip(),
                 )
                 db.add(store)
-                existing_by_code[code_key] = store
+                existing_by_key[pair_key] = store
                 imported += 1
         db.commit()
         return {"imported": imported + updated, "created": imported, "updated": updated}

@@ -268,16 +268,35 @@ def validate_customer_links(
             raise ValueError("Cửa hàng được chọn không thuộc cùng Nhà phân phối với khách hàng.")
 
 
-def resolve_manager_assignment(db: Session, manager_code: str | None) -> tuple[str | None, str | None]:
-    code = (manager_code or "").strip().upper()
-    if not code:
+def resolve_manager_assignment(
+    db: Session,
+    manager_code: str | None,
+    *,
+    allow_unmatched_fallback: bool = False,
+) -> tuple[str | None, str | None]:
+    raw = (manager_code or "").strip()
+    if not raw:
         return None, None
-    employee = db.scalar(select(Employee).where(func.upper(Employee.code) == code))
-    if employee is None:
-        employee = db.scalar(select(Employee).where(func.upper(Employee.vinamilk_code) == code))
-    if employee is None:
-        raise ValueError(f"Không tìm thấy nhân viên có mã {code}.")
-    return employee.code, employee.name
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for part in raw.replace(";", ",").split(","):
+        t = part.strip().upper()
+        if t and t not in seen:
+            seen.add(t)
+            tokens.append(t)
+    if not tokens:
+        return None, None
+
+    for code in tokens:
+        employee = db.scalar(select(Employee).where(func.upper(Employee.code) == code))
+        if employee is None:
+            employee = db.scalar(select(Employee).where(func.upper(Employee.vinamilk_code) == code))
+        if employee is not None:
+            return employee.code, employee.name
+
+    if allow_unmatched_fallback:
+        return tokens[0][:50], None
+    raise ValueError(f"Không tìm thấy nhân viên có mã {', '.join(tokens)}.")
 
 
 def _sync_customer_address(db: Session, customer: Customer, address_value: Optional[str]) -> None:

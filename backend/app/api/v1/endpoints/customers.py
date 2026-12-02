@@ -403,10 +403,14 @@ def upload_customers(
                 if comp_obj.id not in resolved_company_ids:
                     resolved_company_ids.append(comp_obj.id)
 
-            # Kiểm tra NVQL nếu có nhập
+            # Kiểm tra NVQL nếu có nhập (hỗ trợ danh sách nhiều mã cách nhau dấu phẩy)
             manager_pair = None
             if entry["manager_code"]:
-                manager_pair = crud.resolve_manager_assignment(db, entry["manager_code"])
+                manager_pair = crud.resolve_manager_assignment(
+                    db,
+                    entry["manager_code"],
+                    allow_unmatched_fallback=True,
+                )
 
             if existing is not None:
                 # Cập nhật thông tin khách hàng đã tồn tại theo các cột có dữ liệu trong file

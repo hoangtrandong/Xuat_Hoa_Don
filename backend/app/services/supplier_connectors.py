@@ -1001,28 +1001,41 @@ def persist_canonical_orders_to_snapshots(
     if to_insert:
         db.add_all(to_insert)
 
-    # Bước 3b: Dọn các dòng cũ dư thừa của các đơn vừa đồng bộ lại (tránh trùng dòng khi thay đổi cấu trúc/thứ tự dòng)
+    # Bước 3b: Dọn các dòng cũ dư thừa của các đơn vừa đồng bộ lại (tránh trùng dòng khi thay đổi cấu trúc/thứ tự dòng/remote_key)
     deleted_stale_lines = 0
     if valid_keys_by_order:
-        from sqlalchemy import delete as sa_delete
+        from sqlalchemy import delete as sa_delete, or_
 
-        synced_order_numbers = sorted({ord_num for ord_num, _ in valid_keys_by_order})
+        valid_keys_by_order_num: dict[str, set[str]] = {}
+        for (ord_num, _proc), rkeys in valid_keys_by_order.items():
+            valid_keys_by_order_num.setdefault(ord_num, set()).update(rkeys)
+
+        synced_order_numbers = sorted(valid_keys_by_order_num.keys())
+        norm_dist = (distributor_code or "").strip().upper() or None
         stale_ids: list[int] = []
         for start in range(0, len(synced_order_numbers), 500):
             ord_chunk = synced_order_numbers[start : start + 500]
             stmt = select(
                 VinamilkOrderSnapshot.id,
                 VinamilkOrderSnapshot.order_number,
-                VinamilkOrderSnapshot.processing_status,
                 VinamilkOrderSnapshot.remote_key,
             ).where(
                 VinamilkOrderSnapshot.order_number.in_(ord_chunk),
                 VinamilkOrderSnapshot.is_synthetic.is_(False),
             )
-            if distributor_code:
-                stmt = stmt.where(VinamilkOrderSnapshot.performed_by == distributor_code)
-            for snap_id, snap_ord_num, snap_proc, snap_rkey in db.execute(stmt).all():
-                expected_keys = valid_keys_by_order.get((snap_ord_num, snap_proc or ""))
+            if norm_dist:
+                stmt = stmt.where(
+                    or_(
+                        VinamilkOrderSnapshot.distributor_code == norm_dist,
+                        VinamilkOrderSnapshot.performed_by == distributor_code,
+                        (
+                            VinamilkOrderSnapshot.distributor_code.is_(None)
+                            & VinamilkOrderSnapshot.performed_by.is_(None)
+                        ),
+                    )
+                )
+            for snap_id, snap_ord_num, snap_rkey in db.execute(stmt).all():
+                expected_keys = valid_keys_by_order_num.get(snap_ord_num)
                 if expected_keys is not None and snap_rkey not in expected_keys:
                     stale_ids.append(snap_id)
         if stale_ids:
@@ -1947,6 +1960,7 @@ def fetch_asiafoods_orders(
 
     all_summaries: list[dict[str, Any]] = []
     seen_order_ids: set[str] = set()
+    seen_order_numbers: set[str] = set()
     page_size = 100
     current_page = 1
     total_records = 0
@@ -2014,9 +2028,14 @@ def fetch_asiafoods_orders(
                 if not isinstance(r, dict):
                     continue
                 oid = str(r.get("id") or r.get("orderNumber") or "").strip()
+                ord_num_key = str(r.get("orderNumber") or "").strip().upper()
                 if not oid or oid in seen_order_ids:
                     continue
+                if ord_num_key and ord_num_key in seen_order_numbers:
+                    continue
                 seen_order_ids.add(oid)
+                if ord_num_key:
+                    seen_order_numbers.add(ord_num_key)
                 all_summaries.append(r)
                 added_in_page += 1
 

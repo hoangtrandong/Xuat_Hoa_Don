@@ -509,11 +509,11 @@ def _prepare_split_vinamilk_order(
             raise HTTPException(status_code=400, detail="Vui lòng chọn NVGH nhận phần thiếu.")
     delivery_employees = {
         employee.code.strip().upper(): employee
-        for employee in db.scalars(select(Employee).where(func.upper(Employee.code).in_(delivery_codes))).all()
+        for employee in db.scalars(select(Employee).where(func.upper(func.trim(Employee.code)).in_(delivery_codes))).all()
     } if delivery_codes else {}
     for code in delivery_codes:
         employee = delivery_employees.get(code)
-        if not code.startswith("NV") or employee is None or (employee.status or "").lower() != "active":
+        if employee is None or (employee.status or "").strip().lower() != "active":
             raise HTTPException(status_code=400, detail=f"Không tìm thấy NVGH đang hoạt động {code}.")
     alloc_by_split: list[dict[int, tuple[float, float]]] = []
     custom_val_by_split_item: dict[tuple[int, int], float] = {}
@@ -1175,8 +1175,8 @@ def _merge_vinamilk_orders(
     delivery_code = (payload.delivery_employee_code or "").strip().upper()
     delivery_employee = None
     if delivery_code:
-        delivery_employee = db.scalar(select(Employee).where(func.upper(Employee.code) == delivery_code))
-        if not delivery_code.startswith("NV") or delivery_employee is None or (delivery_employee.status or "").lower() != "active":
+        delivery_employee = db.scalar(select(Employee).where(func.upper(func.trim(Employee.code)) == delivery_code))
+        if delivery_employee is None or (delivery_employee.status or "").strip().lower() != "active":
             raise HTTPException(status_code=400, detail=f"Không tìm thấy NVGH đang hoạt động {delivery_code}.")
 
     final_cust_code = custom_cust_code or (
@@ -3521,8 +3521,8 @@ def _build_manual_order_snapshots(
     delivery_code = (payload.delivery_employee_code or "").strip()
     delivery_name = (payload.delivery_employee_name or "").strip()
     if delivery_code:
-        delivery_employee = db.scalar(select(Employee).where(func.upper(Employee.code) == delivery_code.upper()))
-        if delivery_employee is None or (delivery_employee.status or "").lower() != "active":
+        delivery_employee = db.scalar(select(Employee).where(func.upper(func.trim(Employee.code)) == delivery_code.upper()))
+        if delivery_employee is None or (delivery_employee.status or "").strip().lower() != "active":
             raise HTTPException(status_code=404, detail=f"Không tìm thấy NVGH đang hoạt động {delivery_code}.")
         delivery_code = delivery_employee.code
         delivery_name = delivery_employee.name

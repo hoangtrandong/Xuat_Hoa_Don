@@ -3119,7 +3119,7 @@ return Array.from(map.values());
         from_date: fromDate,
         to_date: toDate,
         skip: "0",
-        limit: "1000",
+        limit: "500",
       });
       if (activeDistributorCode) {
         params.set("distributor_code", activeDistributorCode);
@@ -3132,9 +3132,10 @@ return Array.from(map.values());
         setDeliveryEmployees(employees);
         if (!employees.length) setDeliveryEmployeeError("Không tìm thấy nhân viên đang hoạt động.");
       }
-      const payload = (await groupedRes.json().catch(() => ({}))) as { rows?: RemoteOrder[]; detail?: string };
+      const payload = (await groupedRes.json().catch(() => ({}))) as { rows?: RemoteOrder[]; detail?: unknown };
       if (!groupedRes.ok || !Array.isArray(payload.rows)) {
-        throw new Error(payload.detail ?? "Không thể tải danh sách đơn hàng để tách.");
+        const errMsg = typeof payload.detail === "string" ? payload.detail : "Không thể tải danh sách đơn hàng để tách.";
+        throw new Error(errMsg);
       }
       const summaries: (GroupedOrderSummary & { lineCount?: number })[] = [];
       for (const rawRow of payload.rows) {

@@ -381,6 +381,44 @@ def consolidate_dms_orders_for_invoicing(
         if (code or "").strip()
     }
     excluded_non_invoice_lines = 0
+    # Bộ đếm đối soát DMS <-> HĐĐT
+    rec_dms_orders: set[str] = set()
+    rec_dms_sale_qty = 0.0
+    rec_dms_promo_qty = 0.0
+    rec_dms_before_tax = 0.0
+
+    rec_excl_invoiced_orders: set[str] = set()
+    rec_excl_invoiced_lines = 0
+    rec_excl_invoiced_sale_qty = 0.0
+    rec_excl_invoiced_promo_qty = 0.0
+    rec_excl_invoiced_amount = 0.0
+
+    rec_excl_non_inv_orders: set[str] = set()
+    rec_excl_non_inv_sale_qty = 0.0
+    rec_excl_non_inv_promo_qty = 0.0
+    rec_excl_non_inv_amount = 0.0
+    rec_excl_non_inv_details: list[dict[str, Any]] = []
+
+    rec_excl_other_comp_orders: set[str] = set()
+    rec_excl_other_comp_lines = 0
+    rec_excl_other_comp_sale_qty = 0.0
+    rec_excl_other_comp_promo_qty = 0.0
+    rec_excl_other_comp_amount = 0.0
+
+    def _extract_line_metrics(raw_dict: dict[str, Any]) -> tuple[float, float, float]:
+        q = _to_float(raw_dict.get("Số lượng") or raw_dict.get("quantity"), 0.0)
+        pq = _to_float(raw_dict.get("Số lượng KM") or raw_dict.get("promotionQuantity"), 0.0)
+        pr = _to_float(raw_dict.get("Giá bán") or raw_dict.get("unitPrice") or raw_dict.get("price"), 0.0)
+        rv = _to_float(
+            raw_dict.get("Thành tiền") or raw_dict.get("Giá trị") or raw_dict.get("amount") or raw_dict.get("totalValue"),
+            0.0,
+        )
+        dc = _to_float(raw_dict.get("Số tiền CK") or raw_dict.get("discountAmount"), 0.0)
+        amt = 0.0
+        if q > 0 or rv > 0:
+            line_amt = rv if rv > 0 else round(q * pr, 2)
+            amt = max(0.0, round(line_amt - dc, 2))
+        return q, pq, amt
 
     # 4. Gom nhóm theo (company_id, identity_type, identity_value)
     groups_acc: dict[str, dict[str, Any]] = {}
@@ -390,8 +428,6 @@ def consolidate_dms_orders_for_invoicing(
         order_num = (snap.order_number or "").strip()
         if not order_num:
             continue
-        if exclude_invoiced and order_num in invoiced_orders:
-            continue
 
         raw = snap.raw_payload if isinstance(snap.raw_payload, dict) else {}
         row_dist_code = str(raw.get("Mã NPP") or "").strip().upper()
@@ -400,6 +436,20 @@ def consolidate_dms_orders_for_invoicing(
 
         sup = str(raw.get("Nhà cung cấp") or "VINAMILK").strip().upper()
         if supplier_code and sup != supplier_code.strip().upper():
+            continue
+
+        m_qty, m_promo_qty, m_net_amt = _extract_line_metrics(raw)
+        rec_dms_orders.add(order_num)
+        rec_dms_sale_qty += m_qty
+        rec_dms_promo_qty += m_promo_qty
+        rec_dms_before_tax += m_net_amt
+
+        if exclude_invoiced and order_num in invoiced_orders:
+            rec_excl_invoiced_orders.add(order_num)
+            rec_excl_invoiced_lines += 1
+            rec_excl_invoiced_sale_qty += m_qty
+            rec_excl_invoiced_promo_qty += m_promo_qty
+            rec_excl_invoiced_amount += m_net_amt
             continue
 
         cust_code_raw = (snap.customer_code or "").strip()
@@ -450,6 +500,21 @@ def consolidate_dms_orders_for_invoicing(
         raw_prod_code = (snap.product_code or "").strip().upper()
         if raw_prod_code and raw_prod_code in excluded_dms_codes:
             excluded_non_invoice_lines += 1
+            rec_excl_non_inv_orders.add(order_num)
+            rec_excl_non_inv_sale_qty += m_qty
+            rec_excl_non_inv_promo_qty += m_promo_qty
+            rec_excl_non_inv_amount += m_net_amt
+            if len(rec_excl_non_inv_details) < 200:
+                rec_excl_non_inv_details.append(
+                    {
+                        "order_number": order_num,
+                        "product_code": raw_prod_code,
+                        "product_name": snap.product_name or str(raw.get("Tên sản phẩm") or raw.get("Sản phẩm") or ""),
+                        "sale_qty": round(m_qty, 4),
+                        "promo_qty": round(m_promo_qty, 4),
+                        "amount": round(m_net_amt, 2),
+                    }
+                )
             continue
         prod = prod_map.get(raw_prod_code)
         npp_lookup_sku = ((prod._npp_code or prod.sku) if prod else raw_prod_code).strip().upper()
@@ -525,6 +590,11 @@ def consolidate_dms_orders_for_invoicing(
         comp_id = comp.id if comp else None
 
         if company_id is not None and comp_id != company_id:
+            rec_excl_other_comp_orders.add(order_num)
+            rec_excl_other_comp_lines += 1
+            rec_excl_other_comp_sale_qty += m_qty
+            rec_excl_other_comp_promo_qty += m_promo_qty
+            rec_excl_other_comp_amount += m_net_amt
             continue
 
         if comp is not None:
@@ -1012,6 +1082,39 @@ def consolidate_dms_orders_for_invoicing(
         )
     )
 
+    inv_sale_qty = sum(
+        float(it["quantity"])
+        for g in result_groups
+        for it in g["items"]
+        if not it.get("is_promo")
+    )
+    inv_promo_qty = sum(
+        float(it["quantity"])
+        for g in result_groups
+        for it in g["items"]
+        if it.get("is_promo")
+    )
+    expected_sale_qty = round(
+        rec_dms_sale_qty - rec_excl_invoiced_sale_qty - rec_excl_non_inv_sale_qty - rec_excl_other_comp_sale_qty,
+        4,
+    )
+    expected_promo_qty = round(
+        rec_dms_promo_qty - rec_excl_invoiced_promo_qty - rec_excl_non_inv_promo_qty - rec_excl_other_comp_promo_qty,
+        4,
+    )
+    expected_before_tax = round(
+        rec_dms_before_tax - rec_excl_invoiced_amount - rec_excl_non_inv_amount - rec_excl_other_comp_amount,
+        2,
+    )
+    diff_sale_qty = round(inv_sale_qty - expected_sale_qty, 4)
+    diff_promo_qty = round(inv_promo_qty - expected_promo_qty, 4)
+    diff_before_tax = round(grand_before_tax - expected_before_tax, 2)
+    is_reconciled = (
+        abs(diff_sale_qty) < 1e-4
+        and abs(diff_promo_qty) < 1e-4
+        and abs(diff_before_tax) <= 1.0
+    )
+
     return {
         "from_date": from_date.isoformat(),
         "to_date": to_date.isoformat(),
@@ -1030,6 +1133,39 @@ def consolidate_dms_orders_for_invoicing(
             "total_payment": round(grand_payment, 2),
             "excluded_non_invoice_lines": excluded_non_invoice_lines,
             "companies": sorted(companies_seen.values(), key=lambda c: c["code"]),
+        },
+        "reconciliation": {
+            "is_matched": is_reconciled,
+            "dms_total_orders": len(rec_dms_orders),
+            "dms_total_sale_qty": round(rec_dms_sale_qty, 4),
+            "dms_total_promo_qty": round(rec_dms_promo_qty, 4),
+            "dms_total_before_tax": round(rec_dms_before_tax, 2),
+            "excluded_invoiced_orders": len(rec_excl_invoiced_orders),
+            "excluded_invoiced_lines": rec_excl_invoiced_lines,
+            "excluded_invoiced_sale_qty": round(rec_excl_invoiced_sale_qty, 4),
+            "excluded_invoiced_promo_qty": round(rec_excl_invoiced_promo_qty, 4),
+            "excluded_invoiced_amount": round(rec_excl_invoiced_amount, 2),
+            "excluded_non_invoice_orders": len(rec_excl_non_inv_orders),
+            "excluded_non_invoice_lines": excluded_non_invoice_lines,
+            "excluded_non_invoice_sale_qty": round(rec_excl_non_inv_sale_qty, 4),
+            "excluded_non_invoice_promo_qty": round(rec_excl_non_inv_promo_qty, 4),
+            "excluded_non_invoice_amount": round(rec_excl_non_inv_amount, 2),
+            "excluded_non_invoice_details": rec_excl_non_inv_details,
+            "excluded_other_company_orders": len(rec_excl_other_comp_orders),
+            "excluded_other_company_lines": rec_excl_other_comp_lines,
+            "excluded_other_company_sale_qty": round(rec_excl_other_comp_sale_qty, 4),
+            "excluded_other_company_promo_qty": round(rec_excl_other_comp_promo_qty, 4),
+            "excluded_other_company_amount": round(rec_excl_other_comp_amount, 2),
+            "expected_sale_qty": expected_sale_qty,
+            "expected_promo_qty": expected_promo_qty,
+            "expected_before_tax": expected_before_tax,
+            "invoice_orders": len(total_orders_set),
+            "invoice_sale_qty": round(inv_sale_qty, 4),
+            "invoice_promo_qty": round(inv_promo_qty, 4),
+            "invoice_before_tax": round(grand_before_tax, 2),
+            "diff_sale_qty": diff_sale_qty,
+            "diff_promo_qty": diff_promo_qty,
+            "diff_before_tax": diff_before_tax,
         },
         "groups": result_groups,
     }

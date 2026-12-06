@@ -100,6 +100,49 @@ interface CompanySummaryOption {
   tax_code: string;
 }
 
+interface ReconciliationNonInvoiceItem {
+  order_number: string;
+  product_code: string;
+  product_name: string;
+  sale_qty: number;
+  promo_qty: number;
+  amount: number;
+}
+
+interface ReconciliationData {
+  is_matched: boolean;
+  dms_total_orders: number;
+  dms_total_sale_qty: number;
+  dms_total_promo_qty: number;
+  dms_total_before_tax: number;
+  excluded_invoiced_orders: number;
+  excluded_invoiced_lines: number;
+  excluded_invoiced_sale_qty: number;
+  excluded_invoiced_promo_qty: number;
+  excluded_invoiced_amount: number;
+  excluded_non_invoice_orders: number;
+  excluded_non_invoice_lines: number;
+  excluded_non_invoice_sale_qty: number;
+  excluded_non_invoice_promo_qty: number;
+  excluded_non_invoice_amount: number;
+  excluded_non_invoice_details: ReconciliationNonInvoiceItem[];
+  excluded_other_company_orders: number;
+  excluded_other_company_lines: number;
+  excluded_other_company_sale_qty: number;
+  excluded_other_company_promo_qty: number;
+  excluded_other_company_amount: number;
+  expected_sale_qty: number;
+  expected_promo_qty: number;
+  expected_before_tax: number;
+  invoice_orders: number;
+  invoice_sale_qty: number;
+  invoice_promo_qty: number;
+  invoice_before_tax: number;
+  diff_sale_qty: number;
+  diff_promo_qty: number;
+  diff_before_tax: number;
+}
+
 interface ConsolidationResponse {
   from_date: string;
   to_date: string;
@@ -116,8 +159,10 @@ interface ConsolidationResponse {
     total_before_tax: number;
     total_vat: number;
     total_payment: number;
+    excluded_non_invoice_lines?: number;
     companies: CompanySummaryOption[];
   };
+  reconciliation?: ReconciliationData;
   groups: ConsolidatedGroup[];
   supported_providers: ProviderOption[];
 }
@@ -165,6 +210,7 @@ export default function DmsInvoiceConsolidationPanel({
 
   // Modal Xuất file HĐĐT
   const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
+  const [reconcileModalOpen, setReconcileModalOpen] = useState<boolean>(false);
   const [provider, setProvider] = useState<string>("VIETTEL");
   const [customNote, setCustomNote] = useState<string>("");
   const [splitByCompany, setSplitByCompany] = useState<boolean>(true);
@@ -624,6 +670,60 @@ export default function DmsInvoiceConsolidationPanel({
               {formatNumber(data.summary.total_payment)}
             </p>
           </div>
+        </div>
+      )}
+
+      {/* Thanh Đối soát DMS <-> HĐĐT (Compact 1-line strip) */}
+      {data?.reconciliation && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs ${
+            data.reconciliation.is_matched
+              ? "border-emerald-300 bg-emerald-50/70 text-emerald-900"
+              : "border-red-300 bg-red-50/80 text-red-900"
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            {data.reconciliation.is_matched ? (
+              <span className="inline-flex items-center gap-1 font-bold text-emerald-800">
+                <CheckCircle2 size={14} className="shrink-0 text-emerald-600" />
+                Đối soát DMS ↔ HĐĐT: Khớp 100%
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 font-bold text-red-800">
+                <AlertTriangle size={14} className="shrink-0 text-red-600" />
+                Lệch đối soát DMS ↔ HĐĐT (Tiền: {formatNumber(data.reconciliation.diff_before_tax)} · SL bán:{" "}
+                {formatNumber(data.reconciliation.diff_sale_qty)} · SL KM: {formatNumber(data.reconciliation.diff_promo_qty)})
+              </span>
+            )}
+            <span className="text-[11px] opacity-85">
+              DMS gốc: <strong>{data.reconciliation.dms_total_orders}</strong> đơn ({formatNumber(data.reconciliation.dms_total_before_tax)})
+              {" · "}HĐĐT: <strong>{data.reconciliation.invoice_orders}</strong> đơn ({formatNumber(data.reconciliation.invoice_before_tax)})
+              {data.reconciliation.excluded_non_invoice_lines > 0 && (
+                <>
+                  {" · "}Loại trừ hợp lệ SP không XHĐ:{" "}
+                  <strong>{data.reconciliation.excluded_non_invoice_lines}</strong> dòng (
+                  {formatNumber(data.reconciliation.excluded_non_invoice_amount)})
+                </>
+              )}
+              {data.reconciliation.excluded_invoiced_orders > 0 && (
+                <>
+                  {" · "}Đã xuất HĐ trước đó:{" "}
+                  <strong>{data.reconciliation.excluded_invoiced_orders}</strong> đơn
+                </>
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReconcileModalOpen(true)}
+            className={`inline-flex shrink-0 items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+              data.reconciliation.is_matched
+                ? "border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-100/60"
+                : "border-red-300 bg-white text-red-800 hover:bg-red-100/60"
+            }`}
+          >
+            Xem bảng đối soát
+          </button>
         </div>
       )}
 
@@ -1089,6 +1189,158 @@ export default function DmsInvoiceConsolidationPanel({
                   {exporting ? "Đang tạo file..." : `Tải file mẫu ${provider}`}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Modal Bảng Đối Soát DMS <-> HĐĐT chuẩn CreateOrderForm */}
+      {reconcileModalOpen && data?.reconciliation && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3">
+          <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden border border-slate-400 bg-white shadow-2xl">
+            <div className="flex items-center justify-between bg-[#14263d] px-3 py-2 text-white">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 size={17} className="text-red-500" />
+                <span className="text-xs font-bold uppercase tracking-wide text-white">
+                  Bảng đối soát dữ liệu DMS ↔ Hóa đơn điện tử ({data.from_date} → {data.to_date})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReconcileModalOpen(false)}
+                className="rounded p-1 text-white hover:bg-white/10"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
+              <div className="border border-slate-300 bg-white">
+                <div className="border-b border-sky-100 bg-sky-50/60 px-3 py-2 text-[11px] font-bold uppercase text-sky-800">
+                  1. Phương trình cân đối tổng hợp
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left">
+                    <thead className="bg-slate-100 text-[10px] font-semibold text-slate-600">
+                      <tr>
+                        <th className="px-2.5 py-1.5">Hạng mục đối soát</th>
+                        <th className="px-2.5 py-1.5 text-center">Số đơn</th>
+                        <th className="px-2.5 py-1.5 text-right">SL Bán</th>
+                        <th className="px-2.5 py-1.5 text-right">SL KM</th>
+                        <th className="px-2.5 py-1.5 text-right">Tiền trước thuế</th>
+                      </tr>
+                    </thead>
+                    <tbody className="text-[11px]">
+                      <tr className="border-b border-slate-100 font-semibold">
+                        <td className="px-2.5 py-1.5 text-slate-800">Tổng nguồn DMS đã đồng bộ</td>
+                        <td className="px-2.5 py-1.5 text-center">{formatNumber(data.reconciliation.dms_total_orders)}</td>
+                        <td className="px-2.5 py-1.5 text-right">{formatNumber(data.reconciliation.dms_total_sale_qty)}</td>
+                        <td className="px-2.5 py-1.5 text-right">{formatNumber(data.reconciliation.dms_total_promo_qty)}</td>
+                        <td className="px-2.5 py-1.5 text-right">{formatNumber(data.reconciliation.dms_total_before_tax)}</td>
+                      </tr>
+                      <tr className="border-b border-slate-100 even:bg-amber-50/40 text-slate-600">
+                        <td className="px-2.5 py-1.5">(-) Trừ: Đơn đã xuất HĐ trước đó</td>
+                        <td className="px-2.5 py-1.5 text-center">{formatNumber(data.reconciliation.excluded_invoiced_orders)}</td>
+                        <td className="px-2.5 py-1.5 text-right">-{formatNumber(data.reconciliation.excluded_invoiced_sale_qty)}</td>
+                        <td className="px-2.5 py-1.5 text-right">-{formatNumber(data.reconciliation.excluded_invoiced_promo_qty)}</td>
+                        <td className="px-2.5 py-1.5 text-right">-{formatNumber(data.reconciliation.excluded_invoiced_amount)}</td>
+                      </tr>
+                      <tr className="border-b border-slate-100 text-slate-600">
+                        <td className="px-2.5 py-1.5">
+                          (-) Trừ: SP không xuất HĐ ({data.reconciliation.excluded_non_invoice_lines} dòng)
+                        </td>
+                        <td className="px-2.5 py-1.5 text-center">{formatNumber(data.reconciliation.excluded_non_invoice_orders)}</td>
+                        <td className="px-2.5 py-1.5 text-right">-{formatNumber(data.reconciliation.excluded_non_invoice_sale_qty)}</td>
+                        <td className="px-2.5 py-1.5 text-right">-{formatNumber(data.reconciliation.excluded_non_invoice_promo_qty)}</td>
+                        <td className="px-2.5 py-1.5 text-right">-{formatNumber(data.reconciliation.excluded_non_invoice_amount)}</td>
+                      </tr>
+                      {data.reconciliation.excluded_other_company_lines > 0 && (
+                        <tr className="border-b border-slate-100 text-slate-600">
+                          <td className="px-2.5 py-1.5">(-) Trừ: Thuộc công ty quản lý khác</td>
+                          <td className="px-2.5 py-1.5 text-center">{formatNumber(data.reconciliation.excluded_other_company_orders)}</td>
+                          <td className="px-2.5 py-1.5 text-right">-{formatNumber(data.reconciliation.excluded_other_company_sale_qty)}</td>
+                          <td className="px-2.5 py-1.5 text-right">-{formatNumber(data.reconciliation.excluded_other_company_promo_qty)}</td>
+                          <td className="px-2.5 py-1.5 text-right">-{formatNumber(data.reconciliation.excluded_other_company_amount)}</td>
+                        </tr>
+                      )}
+                      <tr className="border-b border-slate-200 bg-sky-50/50 font-semibold text-sky-900">
+                        <td className="px-2.5 py-1.5">(=) Số phải xuất HĐĐT (Lý thuyết)</td>
+                        <td className="px-2.5 py-1.5 text-center">—</td>
+                        <td className="px-2.5 py-1.5 text-right">{formatNumber(data.reconciliation.expected_sale_qty)}</td>
+                        <td className="px-2.5 py-1.5 text-right">{formatNumber(data.reconciliation.expected_promo_qty)}</td>
+                        <td className="px-2.5 py-1.5 text-right">{formatNumber(data.reconciliation.expected_before_tax)}</td>
+                      </tr>
+                      <tr className="border-b border-slate-200 font-bold text-slate-900">
+                        <td className="px-2.5 py-1.5">Thực tế đã gom lên HĐĐT</td>
+                        <td className="px-2.5 py-1.5 text-center">{formatNumber(data.reconciliation.invoice_orders)}</td>
+                        <td className="px-2.5 py-1.5 text-right">{formatNumber(data.reconciliation.invoice_sale_qty)}</td>
+                        <td className="px-2.5 py-1.5 text-right">{formatNumber(data.reconciliation.invoice_promo_qty)}</td>
+                        <td className="px-2.5 py-1.5 text-right">{formatNumber(data.reconciliation.invoice_before_tax)}</td>
+                      </tr>
+                    </tbody>
+                    <tfoot className="border-t border-slate-300 bg-slate-50 text-[11px] font-bold">
+                      <tr className={data.reconciliation.is_matched ? "text-emerald-700" : "text-red-700"}>
+                        <td className="px-2.5 py-2">
+                          Chênh lệch ({data.reconciliation.is_matched ? "✓ Khớp 100%" : "⚠ Có chênh lệch"})
+                        </td>
+                        <td className="px-2.5 py-2 text-center">—</td>
+                        <td className="px-2.5 py-2 text-right">{formatNumber(data.reconciliation.diff_sale_qty)}</td>
+                        <td className="px-2.5 py-2 text-right">{formatNumber(data.reconciliation.diff_promo_qty)}</td>
+                        <td className="px-2.5 py-2 text-right">{formatNumber(data.reconciliation.diff_before_tax)}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+
+              {data.reconciliation.excluded_non_invoice_details.length > 0 && (
+                <div className="border border-slate-300 bg-white">
+                  <div className="border-b border-sky-100 bg-sky-50/60 px-3 py-2 text-[11px] font-bold uppercase text-sky-800">
+                    2. Chi tiết các dòng SP không xuất HĐ đã loại trừ hợp lệ ({data.reconciliation.excluded_non_invoice_lines} dòng)
+                  </div>
+                  <div className="max-h-60 overflow-y-auto">
+                    <table className="w-full border-collapse text-left">
+                      <thead className="sticky top-0 bg-slate-100 text-[10px] font-semibold text-slate-600">
+                        <tr>
+                          <th className="px-2.5 py-1.5">Số đơn DMS</th>
+                          <th className="px-2.5 py-1.5">Mã SP</th>
+                          <th className="px-2.5 py-1.5">Tên sản phẩm</th>
+                          <th className="px-2.5 py-1.5 text-right">SL Bán</th>
+                          <th className="px-2.5 py-1.5 text-right">SL KM</th>
+                          <th className="px-2.5 py-1.5 text-right">Tiền loại trừ</th>
+                        </tr>
+                      </thead>
+                      <tbody className="text-[11px]">
+                        {data.reconciliation.excluded_non_invoice_details.map((item, idx) => (
+                          <tr
+                            key={`${item.order_number}-${item.product_code}-${idx}`}
+                            className="border-b border-slate-100 even:bg-amber-50/40"
+                          >
+                            <td className="whitespace-nowrap px-2.5 py-1 font-mono text-slate-700">{item.order_number}</td>
+                            <td className="whitespace-nowrap px-2.5 py-1 font-mono font-semibold text-sky-800">{item.product_code}</td>
+                            <td className="px-2.5 py-1 text-slate-700">{item.product_name || "—"}</td>
+                            <td className="px-2.5 py-1 text-right">{formatNumber(item.sale_qty)}</td>
+                            <td className="px-2.5 py-1 text-right">{formatNumber(item.promo_qty)}</td>
+                            <td className="px-2.5 py-1 text-right font-medium">{formatNumber(item.amount)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-3 border-t border-slate-300 bg-slate-100 px-3 py-2">
+              <span className="text-[10px] text-slate-500">
+                Công thức: Tổng DMS gốc − Loại trừ hợp lệ = Số phải xuất HĐĐT.
+              </span>
+              <button
+                type="button"
+                onClick={() => setReconcileModalOpen(false)}
+                className="rounded bg-red-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-800"
+              >
+                Đóng
+              </button>
             </div>
           </div>
         </div>

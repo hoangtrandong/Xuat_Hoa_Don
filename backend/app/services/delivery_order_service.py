@@ -1300,11 +1300,15 @@ def dispatch_dos_to_delivery_request(
             )
         )
 
-    # 2. Tạo danh sách DeliveryRequestOrder cho từng đơn hàng con trên các DO
+    # 2. Tạo danh sách DeliveryRequestOrder cho từng đơn hàng con trên các DO (giữ đúng NVGH riêng của từng DO)
     req_orders: list[DeliveryRequestOrderCreate] = []
+    emp_summary_map: dict[str, dict[str, Any]] = {}
     total_amount = 0.0
     total_qty = 0
     for d in dos:
+        do_emp_id = d.employee_id or emp.id
+        do_emp_code = d.employee_code or emp.code
+        do_emp_name = d.employee_name or emp.name
         items_by_src: dict[str, list[DeliveryOrderItem]] = defaultdict(list)
         for it in d.items:
             items_by_src[(it.source_order_number or "").strip()].append(it)
@@ -1317,9 +1321,9 @@ def dispatch_dos_to_delivery_request(
                 store_id=d.store_id,
                 order_date=src.order_date or d.planned_date or date.today(),
                 order_number=src.order_number,
-                employee_id=emp.id,
-                employee_code=emp.code,
-                employee_name=emp.name,
+                employee_id=do_emp_id,
+                employee_code=do_emp_code,
+                employee_name=do_emp_name,
                 customer_code=src.customer_code or d.customer_code,
                 customer_name=src.customer_name or d.customer_name,
                 amount=order_amt,
@@ -1333,16 +1337,33 @@ def dispatch_dos_to_delivery_request(
                     for i in src_items
                 ],
             ))
+            es = emp_summary_map.setdefault(
+                do_emp_code,
+                {
+                    "employee_id": do_emp_id,
+                    "employee_code": do_emp_code,
+                    "employee_name": do_emp_name,
+                    "order_count": 0,
+                    "amount": 0.0,
+                },
+            )
+            es["order_count"] += 1
+            es["amount"] = round(es["amount"] + order_amt, 2)
         total_amount = round(total_amount + float(d.total_amount or 0), 2)
         total_qty += int(d.total_qty or 0)
 
-    emp_summary = DeliveryRequestEmployeeSummaryCreate(
-        employee_id=emp.id,
-        employee_code=emp.code,
-        employee_name=emp.name,
-        order_count=len(req_orders),
-        amount=total_amount,
-    )
+    emp_summaries = [
+        DeliveryRequestEmployeeSummaryCreate(**es)
+        for es in emp_summary_map.values()
+    ] or [
+        DeliveryRequestEmployeeSummaryCreate(
+            employee_id=emp.id,
+            employee_code=emp.code,
+            employee_name=emp.name,
+            order_count=len(req_orders),
+            amount=total_amount,
+        )
+    ]
 
     dr_payload = DeliveryRequestCreate(
         warehouse_id=warehouse_id,
@@ -1352,7 +1373,7 @@ def dispatch_dos_to_delivery_request(
         note=note or f"Tạo từ {len(dos)} Lệnh Giao Hàng ({', '.join(d.code for d in dos[:4])})",
         created_by=created_by,
         items=req_items,
-        employee_summaries=[emp_summary],
+        employee_summaries=emp_summaries,
         orders=req_orders,
     )
 

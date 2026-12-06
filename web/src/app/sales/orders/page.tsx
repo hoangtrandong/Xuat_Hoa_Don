@@ -5492,6 +5492,55 @@ return Array.from(map.values());
                           );
                         })()}
                       </tr>
+                      <tr className="border-t border-slate-300 bg-sky-50/70 text-[11px] font-bold">
+                        <td colSpan={2} className="sticky left-0 z-30 border-r border-slate-300 bg-sky-50 px-2.5 py-1.5 text-right text-sky-900">
+                          Tổng đơn (SL + KM / Thực thu)
+                        </td>
+                        <td colSpan={3} className="border-r border-slate-300 px-2 py-1.5 text-right text-slate-900">
+                          <span>{selectedSplitOrderGroup.totalQty + selectedSplitOrderGroup.totalPromoQty} SP</span>
+                          <span className="ml-2 text-emerald-700">
+                            {formatNumber(selectedSplitOrderGroup.totalValue - selectedSplitOrderGroup.totalDiscount)}
+                          </span>
+                        </td>
+                        {Array.from({ length: splitCount }, (_, splitIdx) => {
+                          const totals = splitFinancials.splitTotals[splitIdx] ?? {
+                            totalQty: 0,
+                            totalPromoQty: 0,
+                            totalValue: 0,
+                            totalDiscount: 0,
+                          };
+                          return (
+                            <td key={`sum-order-${splitIdx}`} colSpan={3} className="border-r border-slate-300 px-2 py-1.5 text-right text-sky-900">
+                              <span>{totals.totalQty + totals.totalPromoQty} SP</span>
+                              <span className="ml-2 text-indigo-800">
+                                {formatNumber(totals.totalValue - totals.totalDiscount)}
+                              </span>
+                            </td>
+                          );
+                        })}
+                        {(() => {
+                          const totalVarAllQty = Number(
+                            (
+                              splitFinancials.splitTotals.reduce((s, t) => s + t.totalQty + t.totalPromoQty, 0) -
+                              (selectedSplitOrderGroup.totalQty + selectedSplitOrderGroup.totalPromoQty)
+                            ).toFixed(4)
+                          );
+                          const totalVarNet = Math.round(
+                            splitFinancials.splitTotals.reduce((s, t) => s + (t.totalValue - t.totalDiscount), 0) -
+                              (selectedSplitOrderGroup.totalValue - selectedSplitOrderGroup.totalDiscount)
+                          );
+                          return (
+                            <td colSpan={3} className="px-2 py-1.5 text-right">
+                              <span className={totalVarAllQty > 0 ? "text-sky-700" : totalVarAllQty < 0 ? "text-amber-800" : "text-emerald-700"}>
+                                {totalVarAllQty > 0 ? `+${totalVarAllQty}` : totalVarAllQty} SP
+                              </span>
+                              <span className={`ml-2 ${totalVarNet > 0 ? "text-sky-700" : totalVarNet < 0 ? "text-amber-800" : "text-emerald-700"}`}>
+                                {totalVarNet > 0 ? `+${formatNumber(totalVarNet)}` : formatNumber(totalVarNet)}
+                              </span>
+                            </td>
+                          );
+                        })()}
+                      </tr>
                     </tfoot>
                   </table>
                 </div>

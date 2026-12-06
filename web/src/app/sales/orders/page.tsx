@@ -5255,6 +5255,8 @@ return Array.from(map.values());
                         const finRow = splitFinancials.lineBreakdown[localId] ?? [];
                         const sumQty = allocs.reduce((s, a) => s + a.quantity, 0);
                         const sumPromo = allocs.reduce((s, a) => s + a.promoQuantity, 0);
+                        const sumLineNet = finRow.reduce((s, f) => s + ((f?.value || 0) - (f?.discount || 0)), 0);
+                        const lineNetDiff = Math.round(sumLineNet - (origVal - origDisc));
                         const remQty = Number((origQty - sumQty).toFixed(4));
                         const remPromo = Number((origPromo - sumPromo).toFixed(4));
 
@@ -5345,6 +5347,11 @@ return Array.from(map.values());
                               >
                                 {Math.abs(remQty) <= 1e-4 ? "✓ 0" : remQty > 0 ? `-${remQty}` : `+${Math.abs(remQty)}`}
                               </span>
+                              {Math.abs(lineNetDiff) >= 1 && (
+                                <div className={`mt-0.5 text-[10px] font-semibold ${lineNetDiff > 0 ? "text-sky-700" : "text-amber-700"}`}>
+                                  {lineNetDiff > 0 ? `+${formatNumber(lineNetDiff)}` : formatNumber(lineNetDiff)}
+                                </div>
+                              )}
                               {splitCount >= 2 && (remQty > 1e-4 || remPromo > 1e-4) && (
                                 <button
                                   type="button"

@@ -623,8 +623,6 @@ def _prepare_split_vinamilk_order(
                 idx for idx in range(normal_split_count)
                 if alloc_by_split[idx].get(s_id, (0.0, 0.0))[0] > 0
             ]
-            if not active_indices:
-                continue
             sum_normal_val = 0.0
             sum_normal_disc = 0.0
             for pos, idx in enumerate(active_indices):

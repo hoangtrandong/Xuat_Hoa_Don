@@ -192,12 +192,10 @@ export default function SalesStockVariancePage() {
                 <table className="w-full border-collapse text-left tabular-nums">
                   <thead className="bg-slate-100 text-[10px] font-semibold text-slate-600">
                     <tr>
-                      <th className="px-3 py-1.5">Mã SP</th>
+                      <th className="w-28 px-3 py-1.5">Mã SP</th>
                       <th className="px-3 py-1.5">Tên sản phẩm</th>
-                      <th className="px-3 py-1.5 text-right">SL Bán lệch</th>
-                      <th className="px-3 py-1.5 text-right">SL KM lệch</th>
-                      <th className="px-3 py-1.5 text-right">Tổng Âm_Dương (SL+KM)</th>
-                      <th className="px-3 py-1.5 text-right">Giá trị Thực thu</th>
+                      <th className="w-28 px-3 py-1.5 text-right">Số lượng</th>
+                      <th className="w-36 px-3 py-1.5 text-right">Thành tiền</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -210,14 +208,6 @@ export default function SalesStockVariancePage() {
                           {sku.product_code}
                         </td>
                         <td className="px-3 py-1.5 text-slate-800">{sku.product_name}</td>
-                        <td className="px-3 py-1.5 text-right font-medium text-slate-700">
-                          {(sku.net_sale_qty ?? 0) > 0 ? "+" : ""}
-                          {formatNumber(sku.net_sale_qty ?? 0)}
-                        </td>
-                        <td className="px-3 py-1.5 text-right font-medium text-amber-700">
-                          {(sku.net_promo_qty ?? 0) > 0 ? "+" : ""}
-                          {formatNumber(sku.net_promo_qty ?? 0)}
-                        </td>
                         <td
                           className={`px-3 py-1.5 text-right font-bold ${
                             sku.net_variance_qty < 0

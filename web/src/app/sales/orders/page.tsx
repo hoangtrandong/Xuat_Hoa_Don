@@ -1832,17 +1832,19 @@ return Array.from(map.values());
 
     const totalSplitDisc = splitFinancials.splitTotals.reduce((s, t) => s + t.totalDiscount, 0);
     const totalOrigDisc = Math.round(selectedSplitOrderGroup.totalDiscount);
-    if (!hasShortage && Math.abs(totalSplitDisc - totalOrigDisc) > Math.max(1, selectedSplitOrderGroup.lines.length)) {
-      setSplitError(
-        `Tổng Số tiền CK của các đơn tách (${formatVND(totalSplitDisc)}) phải khớp với Tổng Số tiền CK đơn gốc (${formatVND(totalOrigDisc)}).`
-      );
-      return;
-    }
-    if (hasShortage && totalSplitDisc - totalOrigDisc > Math.max(1, selectedSplitOrderGroup.lines.length)) {
-      setSplitError(
-        `Tổng Số tiền CK của các đơn tách (${formatVND(totalSplitDisc)}) vượt quá Tổng Số tiền CK đơn gốc (${formatVND(totalOrigDisc)}).`
-      );
-      return;
+    if (!splitAsVarianceDirect) {
+      if (!hasShortage && Math.abs(totalSplitDisc - totalOrigDisc) > Math.max(1, selectedSplitOrderGroup.lines.length)) {
+        setSplitError(
+          `Tổng Số tiền CK của các đơn tách (${formatVND(totalSplitDisc)}) phải khớp với Tổng Số tiền CK đơn gốc (${formatVND(totalOrigDisc)}).`
+        );
+        return;
+      }
+      if (hasShortage && totalSplitDisc - totalOrigDisc > Math.max(1, selectedSplitOrderGroup.lines.length)) {
+        setSplitError(
+          `Tổng Số tiền CK của các đơn tách (${formatVND(totalSplitDisc)}) vượt quá Tổng Số tiền CK đơn gốc (${formatVND(totalOrigDisc)}).`
+        );
+        return;
+      }
     }
 
     const rawSplitsPayload = Array.from({ length: splitCount }, (_, splitIdx) => {

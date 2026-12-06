@@ -1,3 +1,4 @@
+from datetime import date
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -32,7 +33,11 @@ def get_delivery_orders(
     route: Optional[str] = None,
     supplier: Optional[str] = None,
     is_master: Optional[bool] = None,
-    limit: int = 150,
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    date_field: str = "planned_date",
+    include_backlog: bool = True,
+    limit: int = 500,
     db: Session = Depends(get_db),
 ):
     return service.list_delivery_orders(
@@ -44,6 +49,10 @@ def get_delivery_orders(
         route=route,
         supplier=supplier,
         is_master=is_master,
+        date_from=date_from,
+        date_to=date_to,
+        date_field=date_field,
+        include_backlog=include_backlog,
         limit=limit,
     )
 

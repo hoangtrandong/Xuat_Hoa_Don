@@ -4145,8 +4145,7 @@ return Array.from(map.values());
             const inlinePromoLines = saleLines.filter(
               (line) =>
                 numericValue(line["Số lượng KM"]) > 0 ||
-                numericValue(line["Số tiền CK"]) > 0 ||
-                displayRemoteValue(line["Tên CTKM"]).trim() !== ""
+                numericValue(line["Số tiền CK"]) > 0
             );
             const allPromoLines = [...promoLines, ...inlinePromoLines];
 
@@ -4251,8 +4250,9 @@ return Array.from(map.values());
                             const supplier = displayRemoteValue(line["Nhà cung cấp"]).trim();
                             const unit = displayRemoteValue(line["ĐVT"]).trim();
                             const qty = numericValue(line["Số lượng"]);
-                            const price = numericValue(line["Đơn giá"] || line["Giá bán"]);
                             const value = numericValue(line["Giá trị"]);
+                            const rawPrice = numericValue(line["Đơn giá"] || line["Giá bán"]);
+                            const price = rawPrice > 0 ? rawPrice : (qty > 0 && value > 0 ? Math.round(value / qty) : 0);
                             return (
                               <tr key={orderRowKey(line, idx)} className="border-b border-slate-100 even:bg-amber-50/40 hover:bg-sky-50/50 text-[12px]">
                                 <td className="px-2 py-1.5 text-center text-slate-500">{idx + 1}</td>
@@ -4301,15 +4301,19 @@ return Array.from(map.values());
                         <thead className="bg-slate-100 text-[11px] font-semibold uppercase text-slate-600">
                           <tr>
                             <th className="w-9 px-2 py-1.5 text-center">TT</th>
-                            <th className="px-2 py-1.5">Tên chương trình KM</th>
+                            <th className="px-2 py-1.5">Mã CTKM</th>
+                            <th className="px-2 py-1.5">Tên CTKM</th>
                             <th className="px-2 py-1.5">Mã SP</th>
                             <th className="px-2 py-1.5">Sản phẩm KM / Loại</th>
-                            <th className="px-2 py-1.5 text-right">SL KM / Tiền CK</th>
+                            <th className="px-2 py-1.5 text-center">ĐVT</th>
+                            <th className="px-2 py-1.5 text-center">SL KM</th>
+                            <th className="px-2 py-1.5 text-right">Số tiền CK</th>
                           </tr>
                         </thead>
                         <tbody className="text-xs">
                           {allPromoLines.map((line, idx) => {
-                            const programName = displayRemoteValue(line["Tên CTKM"] || line["Mã CTKM"]).trim();
+                            const programCode = displayRemoteValue(line["Mã CTKM"]).trim();
+                            const programName = displayRemoteValue(line["Tên CTKM"]).trim();
                             const code = displayRemoteValue(line["Mã sản phẩm"]).trim();
                             const name = displayRemoteValue(line["Sản phẩm"] || line["Tên sản phẩm"]).trim();
                             const unit = displayRemoteValue(line["ĐVT"]).trim();
@@ -4321,24 +4325,30 @@ return Array.from(map.values());
                             return (
                               <tr key={`promo-${orderRowKey(line, idx)}`} className="border-b border-slate-100 even:bg-amber-50/40 hover:bg-sky-50/50">
                                 <td className="px-2 py-1.5 text-center text-slate-500">{idx + 1}</td>
+                                <td className="whitespace-nowrap px-2 py-1.5 font-mono font-semibold text-sky-800">{programCode || "—"}</td>
                                 <td className="px-2 py-1.5 font-medium text-slate-800">{programName || "—"}</td>
                                 <td className="whitespace-nowrap px-2 py-1.5 font-mono text-slate-600">
                                   {isCashDiscount ? "CHIETKHAU" : (code || "—")}
                                 </td>
                                 <td className="px-2 py-1.5 text-slate-700">{name || "—"}</td>
+                                <td className="whitespace-nowrap px-2 py-1.5 text-center text-slate-700">{unit || "—"}</td>
+                                <td className="whitespace-nowrap px-2 py-1.5 text-center">
+                                  {promoQty > 0 ? (
+                                    <span className="rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-800">
+                                      {formatNumber(promoQty)}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">—</span>
+                                  )}
+                                </td>
                                 <td className="whitespace-nowrap px-2 py-1.5 text-right">
-                                  <div className="inline-flex items-center justify-end gap-1.5">
-                                    {promoQty > 0 && (
-                                      <span className="rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-800">
-                                        {formatNumber(promoQty)} {unit || "Hộp"}
-                                      </span>
-                                    )}
-                                    {ck > 0 && (
-                                      <span className="rounded bg-red-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-red-700">
-                                        -{formatVNDFull(ck)}
-                                      </span>
-                                    )}
-                                  </div>
+                                  {ck > 0 ? (
+                                    <span className="rounded bg-red-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-red-700">
+                                      -{formatVNDFull(ck)}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">—</span>
+                                  )}
                                 </td>
                               </tr>
                             );

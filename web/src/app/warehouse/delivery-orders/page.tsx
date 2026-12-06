@@ -2,6 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ClipboardCheck,
@@ -12,6 +13,7 @@ import {
   Merge,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   Truck,
@@ -72,6 +74,37 @@ interface MergeSuggestionGroup {
 }
 
 type StatusTab = "ALL" | "DRAFT" | "ASSIGNED" | "IN_TRANSIT" | "DELIVERED" | "ISSUES" | "MASTER";
+type DatePreset = "TODAY" | "YESTERDAY" | "7D" | "THIS_MONTH" | "ALL" | "CUSTOM";
+type DateFieldType = "planned_date" | "created_at";
+
+function toLocalISODate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function getDatePresetRange(preset: Exclude<DatePreset, "CUSTOM">): { from: string; to: string } {
+  const today = new Date();
+  if (preset === "ALL") return { from: "", to: "" };
+  if (preset === "TODAY") {
+    const s = toLocalISODate(today);
+    return { from: s, to: s };
+  }
+  if (preset === "YESTERDAY") {
+    const y = new Date(today);
+    y.setDate(y.getDate() - 1);
+    const s = toLocalISODate(y);
+    return { from: s, to: s };
+  }
+  if (preset === "7D") {
+    const start = new Date(today);
+    start.setDate(start.getDate() - 6);
+    return { from: toLocalISODate(start), to: toLocalISODate(today) };
+  }
+  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+  return { from: toLocalISODate(monthStart), to: toLocalISODate(today) };
+}
 
 interface MultiSelectOption {
   value: string;
@@ -232,6 +265,12 @@ export default function DeliveryOrdersPage() {
   const [toast, setToast] = useState("");
 
   const [activeTab, setActiveTab] = useState<StatusTab>("ALL");
+  const [datePreset, setDatePreset] = useState<DatePreset>("7D");
+  const [dateField, setDateField] = useState<DateFieldType>("planned_date");
+  const [dateFrom, setDateFrom] = useState<string>(() => getDatePresetRange("7D").from);
+  const [dateTo, setDateTo] = useState<string>(() => getDatePresetRange("7D").to);
+  const [includeBacklog, setIncludeBacklog] = useState<boolean>(true);
+  const [selectedEmployees, setSelectedEmployees] = useState<string[]>([]);
   const [selectedRoutes, setSelectedRoutes] = useState<string[]>([]);
   const [selectedStores, setSelectedStores] = useState<string[]>([]);
   const [selectedSuppliers, setSelectedSuppliers] = useState<string[]>([]);
@@ -252,8 +291,15 @@ export default function DeliveryOrdersPage() {
     setLoading(true);
     setError("");
     try {
+      const params = new URLSearchParams({ limit: "500" });
+      if (dateFrom) params.set("date_from", dateFrom);
+      if (dateTo) params.set("date_to", dateTo);
+      if (dateFrom || dateTo) {
+        params.set("date_field", dateField);
+        params.set("include_backlog", includeBacklog ? "true" : "false");
+      }
       const [doRes, sugRes] = await Promise.all([
-        apiFetch(`${API_URL}/delivery-orders?limit=200`),
+        apiFetch(`${API_URL}/delivery-orders?${params.toString()}`),
         apiFetch(`${API_URL}/delivery-orders/merge-suggestions`),
       ]);
       if (!doRes.ok) throw new Error("Không thể tải danh sách Lệnh Giao Hàng (DO).");
@@ -270,7 +316,7 @@ export default function DeliveryOrdersPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [dateFrom, dateTo, dateField, includeBacklog]);
 
   useEffect(() => {
     void loadData();
@@ -301,6 +347,34 @@ export default function DeliveryOrdersPage() {
       .filter((o) => ["DRAFT", "ASSIGNED", "IN_TRANSIT"].includes(o.status))
       .reduce((s, o) => s + Number(o.total_amount || 0), 0);
     return { total: activeOrders.length, draft, inFlight, delivered, totalCod };
+  }, [activeOrders]);
+
+  const employeeOptions = useMemo(() => {
+    const map = new Map<string, { value: string; label: string; count: number }>();
+    for (const o of activeOrders) {
+      const hasEmp = Boolean(o.employee_id || (o.employee_name || "").trim() || (o.employee_code || "").trim());
+      const value = hasEmp
+        ? o.employee_id
+          ? `EMP:${o.employee_id}`
+          : `EMP_NAME:${(o.employee_name || o.employee_code || "").trim().toLowerCase()}`
+        : "__UNASSIGNED__";
+      const label = hasEmp
+        ? `${(o.employee_name || o.employee_code || "").trim()}${
+            o.employee_name && o.employee_code ? ` (${o.employee_code})` : ""
+          }`
+        : "Chưa phân công NVGH";
+      const prev = map.get(value);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        map.set(value, { value, label, count: 1 });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.value === "__UNASSIGNED__") return 1;
+      if (b.value === "__UNASSIGNED__") return -1;
+      return b.count - a.count || a.label.localeCompare(b.label, "vi");
+    });
   }, [activeOrders]);
 
   const routeOptions = useMemo(() => {
@@ -359,6 +433,16 @@ export default function DeliveryOrdersPage() {
       if (activeTab === "ISSUES" && !["PARTIAL_DELIVERED", "FAILED"].includes(o.status)) return false;
       if (activeTab === "MASTER" && !o.is_master) return false;
 
+      if (selectedEmployees.length > 0) {
+        const hasEmp = Boolean(o.employee_id || (o.employee_name || "").trim() || (o.employee_code || "").trim());
+        const empKey = hasEmp
+          ? o.employee_id
+            ? `EMP:${o.employee_id}`
+            : `EMP_NAME:${(o.employee_name || o.employee_code || "").trim().toLowerCase()}`
+          : "__UNASSIGNED__";
+        if (!selectedEmployees.includes(empKey)) return false;
+      }
+
       if (selectedRoutes.length > 0) {
         const routeKey = (o.store_route || "").trim() || "__NONE__";
         if (!selectedRoutes.includes(routeKey)) return false;
@@ -388,7 +472,42 @@ export default function DeliveryOrdersPage() {
         o.sources.some((s) => (s.order_number || "").toLowerCase().includes(q))
       );
     });
-  }, [activeOrders, activeTab, selectedRoutes, selectedStores, selectedSuppliers, search]);
+  }, [activeOrders, activeTab, selectedEmployees, selectedRoutes, selectedStores, selectedSuppliers, search]);
+
+  const hasActiveFilters =
+    activeTab !== "ALL" ||
+    selectedEmployees.length > 0 ||
+    selectedRoutes.length > 0 ||
+    selectedStores.length > 0 ||
+    selectedSuppliers.length > 0 ||
+    search.trim() !== "" ||
+    datePreset !== "7D" ||
+    dateField !== "planned_date" ||
+    !includeBacklog;
+
+  function handleApplyPreset(preset: Exclude<DatePreset, "CUSTOM">) {
+    const range = getDatePresetRange(preset);
+    setDatePreset(preset);
+    setDateFrom(range.from);
+    setDateTo(range.to);
+    setSelectedIds([]);
+  }
+
+  function handleResetFilters() {
+    const def = getDatePresetRange("7D");
+    setActiveTab("ALL");
+    setDatePreset("7D");
+    setDateField("planned_date");
+    setDateFrom(def.from);
+    setDateTo(def.to);
+    setIncludeBacklog(true);
+    setSelectedEmployees([]);
+    setSelectedRoutes([]);
+    setSelectedStores([]);
+    setSelectedSuppliers([]);
+    setSearch("");
+    setSelectedIds([]);
+  }
 
   const selectedRecords = useMemo(
     () => activeOrders.filter((o) => selectedIds.includes(o.id)),
@@ -574,7 +693,7 @@ export default function DeliveryOrdersPage() {
               <Sparkles size={14} className="shrink-0 text-amber-600" />
               Gợi ý gộp DO Tổng: {suggestions.length} cửa hàng
             </span>
-            <span className="text-[11px] text-amber-800/80">
+            <span className="text-[11px] font-medium text-amber-900 dark:text-amber-200">
               ({formatNumber(suggestionSummary.totalDOs)} DO lẻ ·{" "}
               {formatNumber(suggestionSummary.totalOrders)} đơn ·{" "}
               {formatVNDFull(suggestionSummary.totalAmount)})
@@ -609,112 +728,265 @@ export default function DeliveryOrdersPage() {
         </div>
       )}
 
-      {/* KPI Cards */}
+      {/* KPI Cards (Clickable quick filters) */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <StatCard
-          label="Chờ xếp xe (Mới tạo)"
-          value={stats.draft}
-          icon={<Clock3 size={20} />}
-          color="bg-slate-100 text-slate-700"
-        />
-        <StatCard
-          label="Đã xếp xe / Đang giao"
-          value={stats.inFlight}
-          icon={<Truck size={20} />}
-          color="bg-sky-50 text-sky-600"
-        />
-        <StatCard
-          label="Giao thành công"
-          value={stats.delivered}
-          icon={<ClipboardCheck size={20} />}
-          color="bg-emerald-50 text-emerald-600"
-        />
-        <StatCard
-          label="Tổng COD đang giao"
-          value={formatVNDFull(stats.totalCod)}
-          icon={<Wallet size={20} />}
-          color="bg-rose-50 text-rose-600"
-        />
+        <button
+          type="button"
+          onClick={() => setActiveTab(activeTab === "DRAFT" ? "ALL" : "DRAFT")}
+          className={`text-left rounded-xl transition-all ${
+            activeTab === "DRAFT" ? "ring-2 ring-sky-500 ring-offset-1" : "hover:opacity-95"
+          }`}
+          title="Bấm để lọc nhanh DO Chờ xếp xe"
+        >
+          <StatCard
+            label="Chờ xếp xe (Mới tạo)"
+            value={stats.draft}
+            icon={<Clock3 size={20} />}
+            color="bg-slate-100 text-slate-700"
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const hasInTransit = activeOrders.some((o) => o.status === "IN_TRANSIT");
+            const nextTab: StatusTab = hasInTransit ? "IN_TRANSIT" : "ASSIGNED";
+            setActiveTab(activeTab === nextTab ? "ALL" : nextTab);
+          }}
+          className={`text-left rounded-xl transition-all ${
+            activeTab === "ASSIGNED" || activeTab === "IN_TRANSIT"
+              ? "ring-2 ring-sky-500 ring-offset-1"
+              : "hover:opacity-95"
+          }`}
+          title="Bấm để lọc nhanh DO Đã xếp xe / Đang giao"
+        >
+          <StatCard
+            label="Đã xếp xe / Đang giao"
+            value={stats.inFlight}
+            icon={<Truck size={20} />}
+            color="bg-sky-50 text-sky-600"
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab(activeTab === "DELIVERED" ? "ALL" : "DELIVERED")}
+          className={`text-left rounded-xl transition-all ${
+            activeTab === "DELIVERED" ? "ring-2 ring-emerald-500 ring-offset-1" : "hover:opacity-95"
+          }`}
+          title="Bấm để lọc nhanh DO Giao thành công"
+        >
+          <StatCard
+            label="Giao thành công"
+            value={stats.delivered}
+            icon={<ClipboardCheck size={20} />}
+            color="bg-emerald-50 text-emerald-600"
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("ALL")}
+          className="text-left rounded-xl transition-all hover:opacity-95"
+          title="Xem tất cả DO"
+        >
+          <StatCard
+            label="Tổng COD đang giao"
+            value={formatVNDFull(stats.totalCod)}
+            icon={<Wallet size={20} />}
+            color="bg-rose-50 text-rose-600"
+          />
+        </button>
       </div>
 
-      {/* Filter & Search bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3 shadow-sm">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { key: "ALL", label: `Tất cả (${activeOrders.length})` },
-              { key: "DRAFT", label: `Chờ xếp xe (${stats.draft})` },
-              {
-                key: "ASSIGNED",
-                label: `Đã xếp xe (${activeOrders.filter((o) => o.status === "ASSIGNED").length})`,
-              },
-              {
-                key: "IN_TRANSIT",
-                label: `Đang giao (${activeOrders.filter((o) => o.status === "IN_TRANSIT").length})`,
-              },
-              { key: "DELIVERED", label: `Thành công (${stats.delivered})` },
-              {
-                key: "MASTER",
-                label: `DO Tổng (${activeOrders.filter((o) => o.is_master).length})`,
-              },
-              { key: "ISSUES", label: "Giao 1 phần / Thất bại" },
-            ] as { key: StatusTab; label: string }[]
-          ).map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setActiveTab(tab.key)}
-              className={`rounded px-2.5 py-1 text-xs font-semibold transition-colors ${
-                activeTab === tab.key
-                  ? "bg-[#14263d] text-white"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+      {/* Filter & Search bar (Enterprise 3-tier layout) */}
+      <div className="overflow-visible rounded-lg border border-slate-300 bg-white shadow-sm">
+        {/* Tier 1: Status Tabs & Reset */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { key: "ALL", label: `Tất cả (${activeOrders.length})` },
+                { key: "DRAFT", label: `Chờ xếp xe (${stats.draft})` },
+                {
+                  key: "ASSIGNED",
+                  label: `Đã xếp xe (${activeOrders.filter((o) => o.status === "ASSIGNED").length})`,
+                },
+                {
+                  key: "IN_TRANSIT",
+                  label: `Đang giao (${activeOrders.filter((o) => o.status === "IN_TRANSIT").length})`,
+                },
+                { key: "DELIVERED", label: `Thành công (${stats.delivered})` },
+                {
+                  key: "MASTER",
+                  label: `DO Tổng (${activeOrders.filter((o) => o.is_master).length})`,
+                },
+                { key: "ISSUES", label: "Giao 1 phần / Thất bại" },
+              ] as { key: StatusTab; label: string }[]
+            ).map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setActiveTab(tab.key)}
+                className={`rounded px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  activeTab === tab.key
+                    ? "bg-[#14263d] text-white shadow-xs"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-[11px] font-medium text-slate-500">
+              Hiển thị <strong className="text-slate-800">{filtered.length}</strong> / {activeOrders.length} DO
+            </span>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+                title="Đặt lại bộ lọc mặc định"
+              >
+                <RotateCcw size={12} />
+                Đặt lại
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <MultiSelectDropdown
-            label="Tuyến"
-            options={routeOptions}
-            selected={selectedRoutes}
-            onChange={(next) => {
-              setSelectedRoutes(next);
-              setSelectedIds([]);
-            }}
-          />
+        {/* Tier 2: Date Range, Presets & Backlog Toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-slate-50/70 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1.5">
+              <Calendar size={13} className="text-slate-500" />
+              <select
+                value={dateField}
+                onChange={(e) => setDateField(e.target.value as DateFieldType)}
+                className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              >
+                <option value="planned_date">Ngày dự kiến giao</option>
+                <option value="created_at">Ngày tạo DO</option>
+              </select>
+            </div>
 
-          <MultiSelectDropdown
-            label="Cửa hàng"
-            options={storeOptions.map((st) => ({
-              value: st.key,
-              label: st.label,
-              count: st.count,
-            }))}
-            selected={selectedStores}
-            onChange={(next) => {
-              setSelectedStores(next);
-              setSelectedIds([]);
-            }}
-          />
+            <div className="inline-flex overflow-hidden rounded border border-slate-300 bg-white">
+              {(
+                [
+                  { key: "TODAY", label: "Hôm nay" },
+                  { key: "YESTERDAY", label: "Hôm qua" },
+                  { key: "7D", label: "7 ngày" },
+                  { key: "THIS_MONTH", label: "Tháng này" },
+                  { key: "ALL", label: "Tất cả" },
+                ] as { key: Exclude<DatePreset, "CUSTOM">; label: string }[]
+              ).map((p, idx) => (
+                <button
+                  key={p.key}
+                  type="button"
+                  onClick={() => handleApplyPreset(p.key)}
+                  className={`px-2 py-1 text-[11px] font-semibold transition-colors ${
+                    idx > 0 ? "border-l border-slate-200" : ""
+                  } ${
+                    datePreset === p.key
+                      ? "bg-sky-600 text-white"
+                      : "text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
 
-          <MultiSelectDropdown
-            label="Nhà cung cấp"
-            options={supplierOptions.map(([sup, count]) => ({
-              value: sup,
-              label: sup,
-              count,
-            }))}
-            selected={selectedSuppliers}
-            onChange={(next) => {
-              setSelectedSuppliers(next);
-              setSelectedIds([]);
-            }}
-          />
+            <div className="inline-flex items-center gap-1.5">
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => {
+                  setDateFrom(e.target.value);
+                  setDatePreset("CUSTOM");
+                }}
+                aria-label="Từ ngày"
+                className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              />
+              <span className="text-[11px] font-medium text-slate-400">→</span>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => {
+                  setDateTo(e.target.value);
+                  setDatePreset("CUSTOM");
+                }}
+                aria-label="Đến ngày"
+                className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              />
+            </div>
+          </div>
 
-          <div className="relative w-full sm:w-64">
+          {(dateFrom || dateTo) && (
+            <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={includeBacklog}
+                onChange={(e) => setIncludeBacklog(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+              />
+              <span>Kèm DO tồn đọng chưa giao xong</span>
+            </label>
+          )}
+        </div>
+
+        {/* Tier 3: Dimension Filters (NVGH, Tuyến, Cửa hàng, NCC) & Search */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <MultiSelectDropdown
+              label="NV giao hàng"
+              options={employeeOptions}
+              selected={selectedEmployees}
+              onChange={(next) => {
+                setSelectedEmployees(next);
+                setSelectedIds([]);
+              }}
+            />
+
+            <MultiSelectDropdown
+              label="Tuyến"
+              options={routeOptions}
+              selected={selectedRoutes}
+              onChange={(next) => {
+                setSelectedRoutes(next);
+                setSelectedIds([]);
+              }}
+            />
+
+            <MultiSelectDropdown
+              label="Cửa hàng"
+              options={storeOptions.map((st) => ({
+                value: st.key,
+                label: st.label,
+                count: st.count,
+              }))}
+              selected={selectedStores}
+              onChange={(next) => {
+                setSelectedStores(next);
+                setSelectedIds([]);
+              }}
+            />
+
+            <MultiSelectDropdown
+              label="Nhà cung cấp"
+              options={supplierOptions.map(([sup, count]) => ({
+                value: sup,
+                label: sup,
+                count,
+              }))}
+              selected={selectedSuppliers}
+              onChange={(next) => {
+                setSelectedSuppliers(next);
+                setSelectedIds([]);
+              }}
+            />
+          </div>
+
+          <div className="relative w-full sm:w-72">
             <Search
               size={14}
               className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
@@ -724,10 +996,99 @@ export default function DeliveryOrdersPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Tìm mã DO, số đơn SO, cửa hàng, NVGH..."
-              className="w-full rounded border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              className="w-full rounded border border-slate-300 bg-white py-1.5 pl-8 pr-7 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                title="Xóa từ khóa"
+              >
+                <X size={12} />
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Active Filter Chips */}
+        {(selectedEmployees.length > 0 ||
+          selectedRoutes.length > 0 ||
+          selectedStores.length > 0 ||
+          selectedSuppliers.length > 0) && (
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-200 bg-sky-50/40 px-3 py-1.5 text-[11px]">
+            <span className="font-semibold text-slate-500">Đang lọc:</span>
+            {selectedEmployees.map((val) => {
+              const label = employeeOptions.find((o) => o.value === val)?.label ?? val;
+              return (
+                <span
+                  key={`chip-emp-${val}`}
+                  className="inline-flex items-center gap-1 rounded border border-sky-200 bg-white px-2 py-0.5 font-medium text-sky-900"
+                >
+                  <span className="text-slate-400">NVGH:</span> {label}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedEmployees((prev) => prev.filter((x) => x !== val))}
+                    className="rounded-full p-0.5 text-slate-400 hover:bg-sky-100 hover:text-sky-700"
+                  >
+                    <X size={10} />
+                  </button>
+                </span>
+              );
+            })}
+            {selectedRoutes.map((val) => {
+              const label = routeOptions.find((o) => o.value === val)?.label ?? val;
+              return (
+                <span
+                  key={`chip-route-${val}`}
+                  className="inline-flex items-center gap-1 rounded border border-sky-200 bg-white px-2 py-0.5 font-medium text-sky-900"
+                >
+                  <span className="text-slate-400">Tuyến:</span> {label}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRoutes((prev) => prev.filter((x) => x !== val))}
+                    className="rounded-full p-0.5 text-slate-400 hover:bg-sky-100 hover:text-sky-700"
+                  >
+                    <X size={10} />
+                  </button>
+                </span>
+              );
+            })}
+            {selectedStores.map((val) => {
+              const label = storeOptions.find((o) => o.key === val)?.label ?? val;
+              return (
+                <span
+                  key={`chip-store-${val}`}
+                  className="inline-flex items-center gap-1 rounded border border-sky-200 bg-white px-2 py-0.5 font-medium text-sky-900"
+                >
+                  <span className="text-slate-400">CH:</span> {label}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStores((prev) => prev.filter((x) => x !== val))}
+                    className="rounded-full p-0.5 text-slate-400 hover:bg-sky-100 hover:text-sky-700"
+                  >
+                    <X size={10} />
+                  </button>
+                </span>
+              );
+            })}
+            {selectedSuppliers.map((val) => (
+              <span
+                key={`chip-sup-${val}`}
+                className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-medium text-amber-900"
+              >
+                <span className="text-amber-600/80">NCC:</span> {val}
+                <button
+                  type="button"
+                  onClick={() => setSelectedSuppliers((prev) => prev.filter((x) => x !== val))}
+                  className="rounded-full p-0.5 text-amber-600 hover:bg-amber-200/70"
+                >
+                  <X size={10} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Table */}
@@ -1303,6 +1664,56 @@ export default function DeliveryOrdersPage() {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Sticky Bulk Action Bar */}
+      {selectedRecords.length > 0 && (
+        <div className="fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 flex-wrap items-center gap-3 rounded-lg border border-slate-700 bg-[#14263d] px-4 py-2.5 text-xs text-white shadow-2xl">
+          <div className="flex items-center gap-2">
+            <span className="rounded bg-sky-500/20 px-2 py-0.5 font-bold text-sky-300">
+              Đã chọn {selectedRecords.length} DO
+            </span>
+            <span className="text-slate-300">
+              Tổng tiền:{" "}
+              <strong className="tabular-nums text-white">
+                {formatVNDFull(
+                  selectedRecords.reduce((s, o) => s + Number(o.total_amount || 0), 0)
+                )}
+              </strong>
+            </span>
+          </div>
+          <div className="h-4 w-px bg-slate-600" />
+          <div className="flex items-center gap-2">
+            {canMergeSelected && (
+              <button
+                type="button"
+                disabled={merging}
+                onClick={() => void handleMerge(selectedIds)}
+                className="inline-flex items-center gap-1.5 rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-amber-700 disabled:opacity-50"
+              >
+                {merging ? <Loader2 size={13} className="animate-spin" /> : <Merge size={13} />}
+                Ghép DO Tổng ({selectedRecords.length})
+              </button>
+            )}
+            {canDispatchSelected && (
+              <button
+                type="button"
+                onClick={() => setDispatchDOs(selectedRecords)}
+                className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700"
+              >
+                <Truck size={13} />
+                Bố trí NVGH &amp; Check FEFO ({selectedRecords.length})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="inline-flex items-center gap-1 rounded bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:bg-white/20"
+            >
+              <X size={13} />
+              Bỏ chọn
+            </button>
           </div>
         </div>
       )}

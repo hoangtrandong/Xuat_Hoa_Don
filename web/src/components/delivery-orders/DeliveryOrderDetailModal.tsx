@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
-import { formatDateTime, formatNumber, formatVNDFull } from "@/lib/format";
+import { formatDateTime, formatNumber } from "@/lib/format";
 import { useDistributorContext } from "@/lib/distributor-context";
 
 const DO_STATUS_LABELS: Record<string, string> = {
@@ -462,7 +462,7 @@ export default function DeliveryOrderDetailModal({
             <div className="text-right">
               <span className="block text-[10px] font-semibold text-slate-500">Tổng thu hộ (COD)</span>
               <span className="text-sm font-bold text-rose-600">
-                {formatVNDFull(record.total_amount)}
+                {formatNumber(record.total_amount)}
               </span>
               <div className="text-[10px] text-slate-500">
                 {record.order_count} đơn · {formatNumber(record.total_qty)} SP
@@ -483,7 +483,7 @@ export default function DeliveryOrderDetailModal({
                 >
                   <span className="font-bold text-slate-800">{s.order_number}</span>
                   <span className="ml-1.5 text-slate-500">
-                    ({formatNumber(s.total_qty)} SP · {formatVNDFull(s.amount)})
+                    ({formatNumber(s.total_qty)} SP · {formatNumber(s.amount)})
                   </span>
                 </div>
               ))}
@@ -621,7 +621,7 @@ export default function DeliveryOrderDetailModal({
                           {r.unit_name || "—"}
                         </td>
                         <td className="px-2 py-1.5 text-right whitespace-nowrap text-slate-700">
-                          {r.unit_price > 0 ? formatVNDFull(r.unit_price) : "—"}
+                          {r.unit_price > 0 ? formatNumber(r.unit_price) : "—"}
                         </td>
                         <td className="px-2 py-1.5 text-center font-semibold text-slate-700">
                           {formatNumber(r.sale_qty)}
@@ -636,13 +636,13 @@ export default function DeliveryOrderDetailModal({
                           {cartons}/{loose}
                         </td>
                         <td className="px-2 py-1.5 text-right whitespace-nowrap text-slate-700">
-                          {formatVNDFull(r.gross_amount)}
+                          {formatNumber(r.gross_amount)}
                         </td>
                         <td className="px-2 py-1.5 text-right whitespace-nowrap text-red-600">
-                          {r.discount_amount > 0 ? `-${formatVNDFull(r.discount_amount)}` : "—"}
+                          {r.discount_amount > 0 ? `-${formatNumber(r.discount_amount)}` : "—"}
                         </td>
                         <td className="px-2 py-1.5 text-right whitespace-nowrap font-bold text-slate-900">
-                          {formatVNDFull(r.amount)}
+                          {formatNumber(r.amount)}
                         </td>
                       </tr>
                     );
@@ -663,15 +663,15 @@ export default function DeliveryOrderDetailModal({
                       {formatNumber(totalsSummary.totalQty)}
                     </td>
                     <td className="px-2 py-1.5 text-right font-semibold text-slate-700">
-                      {formatVNDFull(totalsSummary.grossAmount)}
+                      {formatNumber(totalsSummary.grossAmount)}
                     </td>
                     <td className="px-2 py-1.5 text-right font-semibold text-red-600">
                       {totalsSummary.discountAmount > 0
-                        ? `-${formatVNDFull(totalsSummary.discountAmount)}`
+                        ? `-${formatNumber(totalsSummary.discountAmount)}`
                         : "0 đ"}
                     </td>
                     <td className="px-2 py-1.5 text-right text-xs font-bold text-rose-700">
-                      {formatVNDFull(totalsSummary.netAmount)}
+                      {formatNumber(totalsSummary.netAmount)}
                     </td>
                   </tr>
                 </tfoot>

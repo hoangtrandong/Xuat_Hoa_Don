@@ -131,8 +131,6 @@ def resolve_invoice_item_presentation(
             resolved_name = link.invoice_name_override.strip()
         if (link.invoice_unit_name or "").strip():
             resolved_unit = link.invoice_unit_name.strip()
-        conv_num = max(1, int(link.conversion_num or 1))
-        conv_den = max(1, int(link.conversion_den or 1))
 
     manual_invoice_code = (distributor_invoice_code or "").strip().upper()
     if manual_invoice_code:
@@ -142,7 +140,6 @@ def resolve_invoice_item_presentation(
     if manual_invoice_name:
         resolved_name = manual_invoice_name
 
-    is_converted = (conv_num != conv_den) or (resolved_unit.strip().lower() != base_unit.strip().lower())
     return {
         "product_code": resolved_code,
         "product_name": resolved_name,
@@ -150,8 +147,8 @@ def resolve_invoice_item_presentation(
         "source_unit": base_unit,
         "conversion_num": conv_num,
         "conversion_den": conv_den,
-        "conversion_ratio": f"{conv_num}/{conv_den}" if conv_num != conv_den else None,
-        "is_converted": is_converted,
+        "conversion_ratio": None,
+        "is_converted": False,
         "naming_mode": mode,
         "warning": warning,
     }
@@ -659,8 +656,9 @@ def consolidate_dms_orders_for_invoicing(
         )
 
         if resolved_ip is not None:
-            conv_num = max(1, int(dp_obj.conversion_num or 1)) if dp_obj is not None else 1
-            conv_den = max(1, int(dp_obj.conversion_den or 1)) if dp_obj is not None else 1
+            # Đơn hàng DMS đã đồng bộ chuẩn về đơn vị lẻ (Hộp/Bịch/Lon/Chai/Gói) -> không nhân quy đổi khi xuất HĐĐT
+            conv_num = 1
+            conv_den = 1
             cqt_sku = resolved_ip.code.strip().upper()
             cqt_name = resolved_ip.name.strip()
             cqt_unit = (resolved_ip.unit_name or "Hộp").strip() or "Hộp"
@@ -671,8 +669,8 @@ def consolidate_dms_orders_for_invoicing(
                 "source_unit": raw_unit_str,
                 "conversion_num": conv_num,
                 "conversion_den": conv_den,
-                "conversion_ratio": f"{conv_num}/{conv_den}" if conv_num != conv_den else None,
-                "is_converted": (conv_num != conv_den) or (cqt_unit.lower() != raw_unit_str.lower()),
+                "conversion_ratio": None,
+                "is_converted": False,
                 "naming_mode": "INVOICE_PRODUCT",
                 "warning": None,
             }

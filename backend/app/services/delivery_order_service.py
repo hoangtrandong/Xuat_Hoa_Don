@@ -207,7 +207,11 @@ def list_delivery_orders(
     route: str | None = None,
     supplier: str | None = None,
     is_master: bool | None = None,
-    limit: int = 150,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    date_field: str = "planned_date",
+    include_backlog: bool = True,
+    limit: int = 500,
 ) -> list[DeliveryOrder]:
     stmt = _eager_do_query().order_by(DeliveryOrder.created_at.desc(), DeliveryOrder.id.desc())
     if status:
@@ -218,6 +222,26 @@ def list_delivery_orders(
         stmt = stmt.where(DeliveryOrder.store_id == store_id)
     if is_master is not None:
         stmt = stmt.where(DeliveryOrder.is_master.is_(is_master))
+    if date_from or date_to:
+        date_conditions = []
+        if date_field == "created_at":
+            if date_from:
+                date_conditions.append(DeliveryOrder.created_at >= datetime.combine(date_from, datetime.min.time()))
+            if date_to:
+                date_conditions.append(DeliveryOrder.created_at < datetime.combine(date_to + timedelta(days=1), datetime.min.time()))
+        else:
+            if date_from:
+                date_conditions.append(DeliveryOrder.planned_date >= date_from)
+            if date_to:
+                date_conditions.append(DeliveryOrder.planned_date <= date_to)
+        if date_conditions:
+            from sqlalchemy import and_, or_
+            in_range = and_(*date_conditions)
+            if include_backlog:
+                backlog_statuses = ("DRAFT", "ASSIGNED", "IN_TRANSIT", "PARTIAL_DELIVERED", "FAILED")
+                stmt = stmt.where(or_(in_range, DeliveryOrder.status.in_(backlog_statuses)))
+            else:
+                stmt = stmt.where(in_range)
     needs_post_filter = bool(
         (search and search.strip())
         or (supplier and supplier.strip())

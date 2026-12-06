@@ -676,26 +676,26 @@ export default function DmsInvoiceConsolidationPanel({
       {/* Thanh Đối soát DMS <-> HĐĐT (Compact 1-line strip) */}
       {data?.reconciliation && (
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs ${
+          className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs shadow-sm ${
             data.reconciliation.is_matched
-              ? "border-emerald-300 bg-emerald-50/70 text-emerald-900"
-              : "border-red-300 bg-red-50/80 text-red-900"
+              ? "border-emerald-600 bg-emerald-700 text-white"
+              : "border-red-600 bg-red-700 text-white"
           }`}
         >
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             {data.reconciliation.is_matched ? (
-              <span className="inline-flex items-center gap-1 font-bold text-emerald-800">
-                <CheckCircle2 size={14} className="shrink-0 text-emerald-600" />
+              <span className="inline-flex items-center gap-1 font-bold text-white">
+                <CheckCircle2 size={14} className="shrink-0 text-emerald-200" />
                 Đối soát DMS ↔ HĐĐT: Khớp 100%
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 font-bold text-red-800">
-                <AlertTriangle size={14} className="shrink-0 text-red-600" />
+              <span className="inline-flex items-center gap-1 font-bold text-white">
+                <AlertTriangle size={14} className="shrink-0 text-amber-200" />
                 Lệch đối soát DMS ↔ HĐĐT (Tiền: {formatNumber(data.reconciliation.diff_before_tax)} · SL bán:{" "}
                 {formatNumber(data.reconciliation.diff_sale_qty)} · SL KM: {formatNumber(data.reconciliation.diff_promo_qty)})
               </span>
             )}
-            <span className="text-[11px] opacity-85">
+            <span className="text-[11px] text-white/90">
               DMS gốc: <strong>{data.reconciliation.dms_total_orders}</strong> đơn ({formatNumber(data.reconciliation.dms_total_before_tax)})
               {" · "}HĐĐT: <strong>{data.reconciliation.invoice_orders}</strong> đơn ({formatNumber(data.reconciliation.invoice_before_tax)})
               {data.reconciliation.excluded_non_invoice_lines > 0 && (
@@ -716,11 +716,7 @@ export default function DmsInvoiceConsolidationPanel({
           <button
             type="button"
             onClick={() => setReconcileModalOpen(true)}
-            className={`inline-flex shrink-0 items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-              data.reconciliation.is_matched
-                ? "border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-100/60"
-                : "border-red-300 bg-white text-red-800 hover:bg-red-100/60"
-            }`}
+            className="inline-flex shrink-0 items-center gap-1 rounded border border-white/30 bg-white/15 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-white/25"
           >
             Xem bảng đối soát
           </button>

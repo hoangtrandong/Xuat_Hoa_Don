@@ -161,6 +161,13 @@ async def lifespan(_: FastAPI):
                     conn.execute(text("ALTER TABLE delivery_request_orders ADD COLUMN IF NOT EXISTS pod_captured_at TIMESTAMP"))
                     conn.execute(text("ALTER TABLE delivery_request_orders ADD COLUMN IF NOT EXISTS issued_invoice_id INTEGER"))
                     conn.execute(text("ALTER TABLE distributor_invoice_configs ADD COLUMN IF NOT EXISTS invoice_qty_source VARCHAR(20) DEFAULT 'DELIVERED' NOT NULL"))
+                    # DO Stock Variance (Âm kho / Dương kho) + NVBH columns safety-net
+                    conn.execute(text("ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS variance_type VARCHAR(30) DEFAULT 'NORMAL' NOT NULL"))
+                    conn.execute(text("ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS approval_status VARCHAR(30) DEFAULT 'APPROVED' NOT NULL"))
+                    conn.execute(text("ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS offset_target_do_id INTEGER"))
+                    conn.execute(text("ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS sales_employee_id INTEGER"))
+                    conn.execute(text("ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS sales_employee_code VARCHAR(30)"))
+                    conn.execute(text("ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS sales_employee_name VARCHAR(120)"))
                     # Chuyển unique(code) toàn cục sang composite unique (distributor_id, code) trên PostgreSQL
                     if engine.dialect.name == "postgresql":
                         conn.execute(text("ALTER TABLE companies DROP CONSTRAINT IF EXISTS companies_code_key"))

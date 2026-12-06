@@ -209,6 +209,32 @@ class OffsetPositiveDORequest(BaseModel):
     note: Optional[str] = Field(default=None, max_length=255)
 
 
+class ReportNegativeByOrderItemInput(BaseModel):
+    item_id: int = Field(gt=0)
+    negative_qty: int = Field(gt=0)
+
+
+class ReportNegativeByOrderRequest(BaseModel):
+    order_number: str = Field(min_length=1, max_length=120)
+    items: List[ReportNegativeByOrderItemInput] = Field(min_length=1)
+    sales_employee_id: Optional[int] = None
+    note: Optional[str] = Field(default=None, max_length=255)
+
+
+class OrderDOItemForNegativeOut(BaseModel):
+    item_id: int
+    delivery_order_id: int
+    delivery_order_code: str
+    delivery_order_status: str
+    is_master: bool = False
+    product_id: int
+    sku: str
+    product_name: str
+    quantity: int
+    unit_price: float = 0.0
+    amount: float = 0.0
+
+
 class StockVarianceSkuSummaryOut(BaseModel):
     product_id: int
     sku: str

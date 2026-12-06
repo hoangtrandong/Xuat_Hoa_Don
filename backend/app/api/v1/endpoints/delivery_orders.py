@@ -18,8 +18,10 @@ from app.schemas.delivery_order import (
     MergeDeliveryOrdersRequest,
     MergeSuggestionGroupOut,
     OffsetPositiveDORequest,
+    OrderDOItemForNegativeOut,
     PendingOrderForDOOut,
     ReleaseNegativeHoldRequest,
+    ReportNegativeByOrderRequest,
     SplitDeliveryOrderRequest,
     StockVarianceSummaryOut,
     UpdateDOStatusRequest,
@@ -154,6 +156,33 @@ def split_delivery_order(
             do_id=do_id,
             split_items=payload.items,
             variance_type=payload.variance_type,
+            note=payload.note,
+            performed_by=current_user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/by-order/{order_number}", response_model=List[OrderDOItemForNegativeOut])
+def get_do_items_by_order(
+    order_number: str,
+    db: Session = Depends(get_db),
+):
+    return service.list_do_items_by_order_number(db, order_number=order_number)
+
+
+@router.post("/report-negative-by-order", response_model=DeliveryOrderOut)
+def report_negative_by_order(
+    payload: ReportNegativeByOrderRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return service.report_negative_hold_by_order(
+            db,
+            order_number=payload.order_number,
+            items=payload.items,
+            sales_employee_id=payload.sales_employee_id,
             note=payload.note,
             performed_by=current_user.username,
         )

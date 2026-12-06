@@ -32,6 +32,7 @@ import Drawer from "@/components/ui/Drawer";
 import OrderActionModal from "@/components/ui/OrderActionModal";
 import CreateOrderForm from "@/components/sales/CreateOrderForm";
 import OrderDetailReplacementPanel from "@/components/sales/OrderDetailReplacementPanel";
+import ReportNegativeByOrderModal from "@/components/delivery-orders/ReportNegativeByOrderModal";
 import OrderSyncProgressPanel, {
   type SyncProgressLogEntry,
   type SyncProgressState,
@@ -568,6 +569,7 @@ export default function SalesOrdersPage() {
   const [remoteOrders, setRemoteOrders] = useState<RemoteOrder[]>([]);
   const [workflowOrders, setWorkflowOrders] = useState<RemoteOrder[]>([]);
   const [detailOrderNumber, setDetailOrderNumber] = useState<string | null>(null);
+  const [negativeReportOrder, setNegativeReportOrder] = useState<{ orderNumber: string; customerName?: string } | null>(null);
   const [detailOrderLines, setDetailOrderLines] = useState<RemoteOrder[]>([]);
   const [detailError, setDetailError] = useState("");
   const [detailLoading, setDetailLoading] = useState(false);
@@ -4010,6 +4012,16 @@ return Array.from(map.values());
         </div>
       </nav>
 
+      <ReportNegativeByOrderModal
+        orderNumber={negativeReportOrder?.orderNumber ?? null}
+        customerName={negativeReportOrder?.customerName}
+        onClose={() => setNegativeReportOrder(null)}
+        onReported={(msg) => {
+          setNegativeReportOrder(null);
+          window.alert(msg);
+        }}
+      />
+
       <OrderActionModal
         open={detailOrderNumber !== null}
         onClose={() => { detailRequestVersion.current++; setDetailOrderNumber(null); }}
@@ -4021,6 +4033,24 @@ return Array.from(map.values());
               Kiểm tra thông tin đơn hàng trước khi thực hiện tác vụ.
             </p>
             <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+              {detailOrderNumber && !detailLoading && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const firstLine = detailOrderLines[0] || {};
+                    const currName = String(
+                      firstLine.customerName ?? firstLine.shopName ?? firstLine["Tên KH"] ?? ""
+                    );
+                    setNegativeReportOrder({
+                      orderNumber: detailOrderNumber,
+                      customerName: currName || undefined,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                >
+                  Báo Âm kho
+                </button>
+              )}
               {detailOrderNumber && !detailLoading && detailOrderLines.length > 0 && (
                 <button
                   type="button"

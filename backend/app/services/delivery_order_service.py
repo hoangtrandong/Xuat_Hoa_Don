@@ -2281,3 +2281,144 @@ def get_stock_variance_summary(
         "total_positive_advance_amount": total_pos_amt,
         "employees": employees_out,
     }
+
+
+def list_do_items_by_order_number(
+    db: Session,
+    order_number: str,
+) -> list[dict[str, Any]]:
+    """Lấy danh sách các dòng hàng thuộc 1 đơn gốc (SO) đang nằm trong các DO (kể cả DO Tổng) để NVBH báo Âm kho."""
+    ord_num = (order_number or "").strip()
+    if not ord_num:
+        return []
+
+    rows = db.scalars(
+        select(DeliveryOrderItem)
+        .join(DeliveryOrder, DeliveryOrderItem.delivery_order_id == DeliveryOrder.id)
+        .options(selectinload(DeliveryOrderItem.delivery_order))
+        .where(
+            DeliveryOrderItem.source_order_number == ord_num,
+            DeliveryOrder.status != "CANCELLED",
+            DeliveryOrder.variance_type == "NORMAL",
+        )
+        .order_by(DeliveryOrderItem.id.asc())
+    ).all()
+
+    return [
+        {
+            "item_id": it.id,
+            "delivery_order_id": it.delivery_order_id,
+            "delivery_order_code": it.delivery_order.code if it.delivery_order else "",
+            "delivery_order_status": it.delivery_order.status if it.delivery_order else "",
+            "is_master": bool(it.delivery_order.is_master) if it.delivery_order else False,
+            "product_id": it.product_id,
+            "sku": it.sku,
+            "product_name": it.product_name,
+            "quantity": int(it.quantity or 0),
+            "unit_price": float(it.unit_price or 0),
+            "amount": float(it.amount or 0),
+        }
+        for it in rows
+    ]
+
+
+def report_negative_hold_by_order(
+    db: Session,
+    order_number: str,
+    items: list[dict[str, Any]],
+    sales_employee_id: int | None = None,
+    note: str | None = None,
+    performed_by: str | None = None,
+) -> DeliveryOrder:
+    """NVBH báo Âm kho trực tiếp từ Đơn hàng gốc (SO).
+    Hệ thống tự tìm đúng các dòng thuộc SO đó (dù đang nằm trong DO lẻ hay DO Tổng) và tách ra DO Âm kho riêng,
+    giữ nguyên toàn bộ hàng của các NVBH / hãng khác trên DO Tổng.
+    """
+    ord_num = (order_number or "").strip()
+    if not ord_num:
+        raise ValueError("Thiếu mã đơn hàng gốc.")
+
+    req_map: dict[int, int] = {}
+    for req in items:
+        it_id = int(req["item_id"] if isinstance(req, dict) else req.item_id)
+        nq = int(req["negative_qty"] if isinstance(req, dict) else req.negative_qty)
+        if nq <= 0:
+            raise ValueError("Số lượng báo Âm kho phải lớn hơn 0.")
+        req_map[it_id] = req_map.get(it_id, 0) + nq
+
+    do_items = db.scalars(
+        select(DeliveryOrderItem)
+        .where(
+            DeliveryOrderItem.id.in_(list(req_map.keys())),
+            DeliveryOrderItem.source_order_number == ord_num,
+        )
+        .with_for_update()
+    ).all()
+
+    if len(do_items) != len(req_map):
+        raise ValueError(f"Một số dòng sản phẩm không thuộc đơn hàng {ord_num} hoặc đã bị thay đổi.")
+
+    do_ids = {it.delivery_order_id for it in do_items}
+    if len(do_ids) != 1:
+        raise ValueError("Các dòng sản phẩm chọn tách phải nằm trên cùng 1 Lệnh Giao Hàng.")
+
+    orig_do_id = next(iter(do_ids))
+    orig = db.scalar(_eager_do_query().where(DeliveryOrder.id == orig_do_id).with_for_update())
+    if not orig:
+        raise ValueError("Không tìm thấy Lệnh Giao Hàng chứa đơn này.")
+    if orig.status != "DRAFT":
+        raise ValueError(
+            f"Đơn {ord_num} (nằm trong {orig.code}) đã xếp xe hoặc xuất kho ({orig.status}). Vui lòng liên hệ Điều phối."
+        )
+
+    # Xác định NVBH chịu trách nhiệm Âm kho
+    sales_emp_id = sales_employee_id or orig.sales_employee_id
+    sales_emp_code = orig.sales_employee_code
+    sales_emp_name = orig.sales_employee_name
+    if sales_employee_id:
+        emp = db.get(Employee, sales_employee_id)
+        if emp:
+            sales_emp_id = emp.id
+            sales_emp_code = emp.code
+            sales_emp_name = getattr(emp, "full_name", None) or getattr(emp, "name", None) or emp.code
+
+    # Kiểm tra tổng SL tách: nếu tách 100% DO lẻ thì chuyển thẳng DO đó thành NEGATIVE_HOLD;
+    # nếu tách 1 phần (hoặc tách từ DO Tổng) thì tách riêng thành DO con NEGATIVE_HOLD.
+    total_move_qty = sum(req_map.values())
+    for it in do_items:
+        mq = req_map[it.id]
+        if mq > int(it.quantity or 0):
+            raise ValueError(f"SL Âm kho của {it.sku} ({mq}) vượt quá SL hiện có ({it.quantity}).")
+
+    now = datetime.utcnow()
+    if total_move_qty >= int(orig.total_qty or 0):
+        # Toàn bộ DO chính là phần Âm kho -> đổi trực tiếp DO này sang NEGATIVE_HOLD
+        orig.variance_type = "NEGATIVE_HOLD"
+        orig.sales_employee_id = sales_emp_id
+        orig.sales_employee_code = sales_emp_code
+        orig.sales_employee_name = sales_emp_name
+        extra = note or f"Báo Âm kho toàn bộ đơn {ord_num} bởi {performed_by or 'nvbh'}"
+        orig.note = f"{orig.note} | {extra}" if orig.note else extra
+        orig.updated_at = now
+        db.commit()
+        return _get_do(db, orig.id)
+
+    # Tách riêng phần Âm kho của SO ra thành 1 DO con NEGATIVE_HOLD
+    split_payload = [{"item_id": it_id, "move_qty": mq} for it_id, mq in req_map.items()]
+    _, neg_do = split_delivery_order(
+        db,
+        do_id=orig.id,
+        split_items=split_payload,
+        variance_type="NEGATIVE_HOLD",
+        note=note or f"Báo Âm kho từ đơn {ord_num} ({orig.code})",
+        performed_by=performed_by,
+    )
+    if sales_emp_id is not None:
+        neg_db = db.get(DeliveryOrder, neg_do.id)
+        if neg_db:
+            neg_db.sales_employee_id = sales_emp_id
+            neg_db.sales_employee_code = sales_emp_code
+            neg_db.sales_employee_name = sales_emp_name
+            db.commit()
+            return _get_do(db, neg_db.id)
+    return neg_do

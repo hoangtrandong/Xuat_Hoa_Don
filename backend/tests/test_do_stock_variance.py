@@ -13,8 +13,10 @@ from app.services.delivery_order_service import (
     create_positive_advance_do,
     dispatch_dos_to_delivery_request,
     get_stock_variance_summary,
+    list_do_items_by_order_number,
     offset_positive_advance_do,
     release_negative_hold_do,
+    report_negative_hold_by_order,
     split_delivery_order,
 )
 
@@ -178,3 +180,68 @@ def test_positive_advance_approval_and_offset_flow(db_session):
     # 5. Sau khi bù đủ 40 thùng, Sổ Âm/Dương kho không còn treo dương kho
     summary_final = get_stock_variance_summary(session, employee_id=ctx["emp"].id)
     assert summary_final["total_positive_advance_qty"] == 0
+
+
+def test_report_negative_by_order_inside_merged_master_do(db_session):
+    session, ctx = db_session
+    # Tạo DO Tổng chứa 2 đơn của 2 hãng/NVBH khác nhau: SO-BRAND-A (100) và SO-BRAND-B (50)
+    master = DeliveryOrder(
+        code="DO-MASTER-01",
+        is_master=True,
+        store_id=ctx["store"].id,
+        customer_code=ctx["store"].code,
+        customer_name=ctx["store"].name,
+        status="DRAFT",
+        variance_type="NORMAL",
+        approval_status="APPROVED",
+        total_qty=150,
+        total_amount=15000000.0,
+    )
+    session.add(master)
+    session.flush()
+    it_a = DeliveryOrderItem(
+        delivery_order_id=master.id,
+        source_order_number="SO-BRAND-A",
+        product_id=ctx["prod"].id,
+        sku=ctx["prod"].sku,
+        product_name=ctx["prod"].name,
+        quantity=100,
+        unit_price=100000.0,
+        amount=10000000.0,
+    )
+    it_b = DeliveryOrderItem(
+        delivery_order_id=master.id,
+        source_order_number="SO-BRAND-B",
+        product_id=ctx["prod"].id,
+        sku="SP-OTHER",
+        product_name="Hang Hang B",
+        quantity=50,
+        unit_price=100000.0,
+        amount=5000000.0,
+    )
+    session.add_all([it_a, it_b])
+    session.commit()
+
+    # NVBH hãng A chỉ thấy đúng dòng của SO-BRAND-A
+    found = list_do_items_by_order_number(session, "SO-BRAND-A")
+    assert len(found) == 1
+    assert found[0]["item_id"] == it_a.id
+    assert found[0]["is_master"] is True
+
+    # NVBH hãng A báo Âm kho 40 thùng trên SO-BRAND-A
+    neg_do = report_negative_hold_by_order(
+        session,
+        order_number="SO-BRAND-A",
+        items=[{"item_id": it_a.id, "negative_qty": 40}],
+        sales_employee_id=ctx["emp"].id,
+        performed_by="nv01",
+    )
+    assert neg_do.variance_type == "NEGATIVE_HOLD"
+    assert neg_do.total_qty == 40
+    assert neg_do.sales_employee_id == ctx["emp"].id
+
+    # DO Tổng còn đúng 60 (SO-BRAND-A) + 50 (SO-BRAND-B) = 110 thùng, hàng hãng B không bị ảnh hưởng
+    session.refresh(master)
+    assert master.total_qty == 110
+    rem_b = [i for i in master.items if i.source_order_number == "SO-BRAND-B"]
+    assert len(rem_b) == 1 and rem_b[0].quantity == 50

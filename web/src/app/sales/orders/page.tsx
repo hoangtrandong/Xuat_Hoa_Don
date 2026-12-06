@@ -4820,9 +4820,9 @@ return Array.from(map.values());
         footer={(() => {
           const totalAllocQty = splitFinancials.splitTotals.reduce((s, t) => s + t.totalQty, 0);
           const totalAllocPromo = splitFinancials.splitTotals.reduce((s, t) => s + t.totalPromoQty, 0);
-          const remTotalQty = selectedSplitOrderGroup ? Number((selectedSplitOrderGroup.totalQty - totalAllocQty).toFixed(4)) : 0;
-          const remTotalPromo = selectedSplitOrderGroup ? Number((selectedSplitOrderGroup.totalPromoQty - totalAllocPromo).toFixed(4)) : 0;
-          const isExactBalanced = Boolean(selectedSplitOrderGroup) && Math.abs(remTotalQty) <= 1e-4 && Math.abs(remTotalPromo) <= 1e-4;
+          const varianceQty = selectedSplitOrderGroup ? Number((totalAllocQty - selectedSplitOrderGroup.totalQty).toFixed(4)) : 0;
+          const variancePromo = selectedSplitOrderGroup ? Number((totalAllocPromo - selectedSplitOrderGroup.totalPromoQty).toFixed(4)) : 0;
+          const isExactBalanced = Boolean(selectedSplitOrderGroup) && Math.abs(varianceQty) <= 1e-4 && Math.abs(variancePromo) <= 1e-4;
           return (
             <div className="space-y-1.5">
               {splitError && <div role="alert" className="max-h-20 overflow-y-auto text-[11px] font-medium text-red-600">{splitError}</div>}
@@ -4833,19 +4833,25 @@ return Array.from(map.values());
                       <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
                         ✓ Đã phân bổ đủ {selectedSplitOrderGroup.totalQty} SP{selectedSplitOrderGroup.totalPromoQty > 0 ? ` + ${selectedSplitOrderGroup.totalPromoQty} KM` : ""}
                       </span>
+                    ) : varianceQty > 0 ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-sky-100 px-2 py-0.5 font-semibold text-sky-800">
+                        Đơn Âm_Dương: +{varianceQty} SP (Dương kho){variancePromo !== 0 ? ` · ${variancePromo > 0 ? "+" : ""}${variancePromo} KM` : ""}
+                      </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
-                        Còn lại chưa tách: {remTotalQty} SP{remTotalPromo !== 0 ? ` · ${remTotalPromo} KM` : ""}
+                        Đơn Âm_Dương: {varianceQty} SP (Âm số){variancePromo !== 0 ? ` · ${variancePromo > 0 ? "+" : ""}${variancePromo} KM` : ""}
                       </span>
                     )
                   ) : null}
-                  <span className="text-[10px] text-slate-500">Đơn tách sẽ chuyển Kế toán duyệt.</span>
+                  <span className="text-[10px] text-slate-500">
+                    Đơn con tự động Đã duyệt kho · Phần lệch tạo Đơn Âm_Dương (không tạo DO).
+                  </span>
                 </div>
                 <div className="flex gap-2">
                   <button type="button" onClick={() => setIsSplitDrawerOpen(false)} disabled={isSubmittingSplit} className="rounded bg-red-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50">Hủy</button>
                   <button type="button" onClick={() => void submitSplitOrder()} disabled={isSubmittingSplit || !selectedSplitOrderGroup} className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300">
                     {isSubmittingSplit ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
-                    {isSubmittingSplit ? "Đang gửi..." : "Gửi Kế toán duyệt"}
+                    {isSubmittingSplit ? "Đang tách đơn..." : "Xác nhận tách đơn"}
                   </button>
                 </div>
               </div>
@@ -4940,8 +4946,8 @@ return Array.from(map.values());
                         {totalAllocQty}/{selectedSplitOrderGroup.totalQty} SP ({pct}%)
                       </strong>
                       {!isDone && (
-                        <span className={`ml-1.5 rounded px-1.5 py-0.5 text-[10px] font-bold ${isOver ? "bg-rose-100 text-rose-700" : "bg-amber-100 text-amber-800"}`}>
-                          {isOver ? `Vượt ${Math.abs(remTotalQty)} SP` : `Còn ${remTotalQty} SP`}
+                        <span className={`ml-1.5 rounded px-1.5 py-0.5 text-[10px] font-bold ${isOver ? "bg-sky-100 text-sky-800" : "bg-amber-100 text-amber-800"}`}>
+                          {isOver ? `Dương kho: +${Math.abs(remTotalQty)} SP` : `Âm số: -${remTotalQty} SP`}
                         </span>
                       )}
                     </div>
@@ -4986,28 +4992,6 @@ return Array.from(map.values());
                     >
                       Đặt lại GT/CK
                     </button>
-                    <div className="flex items-center gap-1 border-l border-slate-300 pl-2">
-                      <select
-                        aria-label="NVGH nhận phần thiếu"
-                        value={remainderDeliveryEmployee}
-                        onChange={(event) => setRemainderDeliveryEmployee(event.target.value)}
-                        disabled={isLoadingDeliveryEmployees || !!deliveryEmployeeError}
-                        className="max-w-[140px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-800"
-                      >
-                        <option value="">Chọn NVGH</option>
-                        {deliveryEmployees.map((employee) => (
-                          <option key={employee.code} value={employee.code}>{employee.code} - {employee.name}</option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={assignRemainderToStaffSplit}
-                        className="rounded bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
-                        title="Tự động gom phần thiếu vào đơn tách gắn cho NVGH đã chọn"
-                      >
-                        Tách thiếu → NVGH
-                      </button>
-                    </div>
                   </div>
                 </div>
 

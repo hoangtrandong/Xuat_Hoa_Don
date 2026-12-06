@@ -5430,12 +5430,31 @@ return Array.from(map.values());
                             </Fragment>
                           );
                         })}
-                        <td className="border-r border-slate-200 px-2 py-1.5 text-right text-[11px]">
-                          {remTotalQty}
-                        </td>
-                        <td className="bg-amber-50/40 px-2 py-1.5 text-right text-[11px] text-amber-800">
-                          {Number((selectedSplitOrderGroup.totalPromoQty - splitFinancials.splitTotals.reduce((s, t) => s + t.totalPromoQty, 0)).toFixed(4))}
-                        </td>
+                        {(() => {
+                          const totalVarQty = Number((splitFinancials.splitTotals.reduce((s, t) => s + t.totalQty, 0) - selectedSplitOrderGroup.totalQty).toFixed(4));
+                          const totalVarPromo = Number((splitFinancials.splitTotals.reduce((s, t) => s + t.totalPromoQty, 0) - selectedSplitOrderGroup.totalPromoQty).toFixed(4));
+                          const totalVarNet = Math.round(
+                            splitFinancials.splitTotals.reduce((s, t) => s + (t.totalValue - t.totalDiscount), 0) -
+                              (selectedSplitOrderGroup.totalValue - selectedSplitOrderGroup.totalDiscount)
+                          );
+                          return (
+                            <>
+                              <td className="border-r border-slate-200 px-2 py-1.5 text-right text-[11px]">
+                                <div className={totalVarQty > 0 ? "text-sky-700" : totalVarQty < 0 ? "text-amber-700" : "text-slate-700"}>
+                                  {totalVarQty > 0 ? `+${totalVarQty}` : totalVarQty}
+                                </div>
+                                {Math.abs(totalVarNet) >= 1 && (
+                                  <div className={`text-[10px] font-semibold ${totalVarNet > 0 ? "text-sky-700" : "text-amber-700"}`}>
+                                    {totalVarNet > 0 ? `+${formatNumber(totalVarNet)}` : formatNumber(totalVarNet)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className={`bg-amber-50/40 px-2 py-1.5 text-right text-[11px] ${totalVarPromo > 0 ? "text-sky-700" : totalVarPromo < 0 ? "text-amber-800" : "text-slate-700"}`}>
+                                {totalVarPromo > 0 ? `+${totalVarPromo}` : totalVarPromo}
+                              </td>
+                            </>
+                          );
+                        })()}
                       </tr>
                     </tfoot>
                   </table>

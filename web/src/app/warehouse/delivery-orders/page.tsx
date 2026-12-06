@@ -282,6 +282,7 @@ export default function DeliveryOrdersPage() {
 
   const session = useAuthSession();
   const [onlyMyOrders, setOnlyMyOrders] = useState(false);
+  const [varianceFilter, setVarianceFilter] = useState<"ALL" | "NEGATIVE_HOLD" | "POSITIVE_ADVANCE" | "PENDING_APPROVAL">("ALL");
   const [detailInitialSplitNegative, setDetailInitialSplitNegative] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showPositiveAdvanceModal, setShowPositiveAdvanceModal] = useState(false);
@@ -441,12 +442,18 @@ export default function DeliveryOrdersPage() {
       if (activeTab === "ISSUES" && !["PARTIAL_DELIVERED", "FAILED"].includes(o.status)) return false;
       if (activeTab === "MASTER" && !o.is_master) return false;
 
+      if (varianceFilter === "NEGATIVE_HOLD" && o.variance_type !== "NEGATIVE_HOLD") return false;
+      if (varianceFilter === "POSITIVE_ADVANCE" && o.variance_type !== "POSITIVE_ADVANCE") return false;
+      if (varianceFilter === "PENDING_APPROVAL" && o.approval_status !== "PENDING_APPROVAL") return false;
+
       if (onlyMyOrders) {
         const meUser = (session.username || "").trim().toLowerCase();
         const meName = (session.fullName || "").trim().toLowerCase();
         const matchesMe =
+          (meUser && (o.sales_employee_code || "").trim().toLowerCase() === meUser) ||
           (meUser && (o.employee_code || "").trim().toLowerCase() === meUser) ||
           (meUser && (o.created_by || "").trim().toLowerCase() === meUser) ||
+          (meName && (o.sales_employee_name || "").trim().toLowerCase().includes(meName)) ||
           (meName && (o.employee_name || "").trim().toLowerCase().includes(meName));
         if (!matchesMe) return false;
       }
@@ -678,6 +685,29 @@ export default function DeliveryOrdersPage() {
                 Bố trí NVGH &amp; Check FEFO ({selectedRecords.length})
               </button>
             )}
+            <div className="inline-flex items-center rounded border border-slate-300 bg-white p-0.5 text-[11px] font-semibold">
+              {(
+                [
+                  ["ALL", "Tất cả"],
+                  ["NEGATIVE_HOLD", "Âm kho"],
+                  ["POSITIVE_ADVANCE", "Dương kho"],
+                  ["PENDING_APPROVAL", "Chờ duyệt"],
+                ] as const
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setVarianceFilter(val)}
+                  className={`rounded px-2 py-1 transition-colors ${
+                    varianceFilter === val
+                      ? "bg-[#14263d] text-white"
+                      : "text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               onClick={() => setOnlyMyOrders((v) => !v)}

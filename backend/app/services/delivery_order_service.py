@@ -901,6 +901,9 @@ def split_delivery_order(
         employee_id=orig.employee_id,
         employee_code=orig.employee_code,
         employee_name=orig.employee_name,
+        sales_employee_id=orig.sales_employee_id,
+        sales_employee_code=orig.sales_employee_code,
+        sales_employee_name=orig.sales_employee_name,
         status="DRAFT",
         variance_type=normalized_vtype,
         approval_status="APPROVED",
@@ -2012,6 +2015,9 @@ def create_positive_advance_do(
         employee_id=emp.id,
         employee_code=emp.code,
         employee_name=emp_name,
+        sales_employee_id=emp.id,
+        sales_employee_code=emp.code,
+        sales_employee_name=emp_name,
         status="DRAFT",
         variance_type="POSITIVE_ADVANCE",
         approval_status="APPROVED" if auto_approve else "PENDING_APPROVAL",
@@ -2134,7 +2140,13 @@ def get_stock_variance_summary(
         DeliveryOrder.status != "CANCELLED",
     )
     if employee_id is not None:
-        stmt = stmt.where(DeliveryOrder.employee_id == employee_id)
+        from sqlalchemy import or_
+        stmt = stmt.where(
+            or_(
+                DeliveryOrder.sales_employee_id == employee_id,
+                DeliveryOrder.employee_id == employee_id,
+            )
+        )
 
     rows = db.scalars(stmt).all()
 
@@ -2168,12 +2180,15 @@ def get_stock_variance_summary(
             if offset_done >= int(d.total_qty or 0):
                 continue
 
-        emp_key = (d.employee_id, d.employee_name or d.employee_code or "Chưa gán NVBH")
+        eff_emp_id = d.sales_employee_id if d.sales_employee_id is not None else d.employee_id
+        eff_emp_code = d.sales_employee_code or d.employee_code
+        eff_emp_name = d.sales_employee_name or d.employee_name or eff_emp_code or "Chưa gán NVBH"
+        emp_key = (eff_emp_id, eff_emp_name)
         eb = emp_map.setdefault(
             emp_key,
             {
-                "employee_id": d.employee_id,
-                "employee_code": d.employee_code,
+                "employee_id": eff_emp_id,
+                "employee_code": eff_emp_code,
                 "employee_name": emp_key[1],
                 "negative_hold_do_count": 0,
                 "positive_advance_do_count": 0,

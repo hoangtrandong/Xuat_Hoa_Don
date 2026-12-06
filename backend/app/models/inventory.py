@@ -475,6 +475,9 @@ class DeliveryOrder(Base):
     employee_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id", ondelete="SET NULL"), nullable=True, index=True)
     employee_code: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
     employee_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    sales_employee_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id", ondelete="SET NULL"), nullable=True, index=True)
+    sales_employee_code: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
+    sales_employee_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     delivery_request_id: Mapped[int | None] = mapped_column(ForeignKey("delivery_requests.id", ondelete="SET NULL"), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(30), default="DRAFT", index=True)  # DRAFT | ASSIGNED | IN_TRANSIT | DELIVERED | PARTIAL_DELIVERED | FAILED | CANCELLED | OFFSET
     variance_type: Mapped[str] = mapped_column(String(30), default="NORMAL", server_default="NORMAL", index=True)  # NORMAL | NEGATIVE_HOLD (Âm kho - Chờ giao) | POSITIVE_ADVANCE (Xuất Dương kho) | POSITIVE_OFFSET (Đã bù Dương kho)
@@ -493,7 +496,8 @@ class DeliveryOrder(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     store: Mapped["Store | None"] = relationship()
-    employee: Mapped["Employee | None"] = relationship()
+    employee: Mapped["Employee | None"] = relationship(foreign_keys=[employee_id])
+    sales_employee: Mapped["Employee | None"] = relationship(foreign_keys=[sales_employee_id])
     delivery_request: Mapped["DeliveryRequest | None"] = relationship()
     sources: Mapped[List["DeliveryOrderSource"]] = relationship(
         back_populates="delivery_order", cascade="all, delete-orphan"

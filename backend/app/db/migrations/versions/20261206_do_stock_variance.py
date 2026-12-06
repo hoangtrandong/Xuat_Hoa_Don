@@ -48,6 +48,31 @@ def upgrade() -> None:
         )
         op.create_index("ix_delivery_orders_offset_target_do_id", "delivery_orders", ["offset_target_do_id"])
 
+    if "sales_employee_id" not in existing_cols:
+        op.add_column(
+            "delivery_orders",
+            sa.Column(
+                "sales_employee_id",
+                sa.Integer(),
+                sa.ForeignKey("employees.id", ondelete="SET NULL"),
+                nullable=True,
+            ),
+        )
+        op.create_index("ix_delivery_orders_sales_employee_id", "delivery_orders", ["sales_employee_id"])
+
+    if "sales_employee_code" not in existing_cols:
+        op.add_column(
+            "delivery_orders",
+            sa.Column("sales_employee_code", sa.String(30), nullable=True),
+        )
+        op.create_index("ix_delivery_orders_sales_employee_code", "delivery_orders", ["sales_employee_code"])
+
+    if "sales_employee_name" not in existing_cols:
+        op.add_column(
+            "delivery_orders",
+            sa.Column("sales_employee_name", sa.String(120), nullable=True),
+        )
+
 
 def downgrade() -> None:
     bind = op.get_bind()
@@ -56,6 +81,14 @@ def downgrade() -> None:
         return
 
     existing_cols = {c["name"] for c in insp.get_columns("delivery_orders")}
+    if "sales_employee_name" in existing_cols:
+        op.drop_column("delivery_orders", "sales_employee_name")
+    if "sales_employee_code" in existing_cols:
+        op.drop_index("ix_delivery_orders_sales_employee_code", table_name="delivery_orders")
+        op.drop_column("delivery_orders", "sales_employee_code")
+    if "sales_employee_id" in existing_cols:
+        op.drop_index("ix_delivery_orders_sales_employee_id", table_name="delivery_orders")
+        op.drop_column("delivery_orders", "sales_employee_id")
     if "offset_target_do_id" in existing_cols:
         op.drop_index("ix_delivery_orders_offset_target_do_id", table_name="delivery_orders")
         op.drop_column("delivery_orders", "offset_target_do_id")

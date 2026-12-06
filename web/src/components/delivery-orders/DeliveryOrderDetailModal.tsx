@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -91,6 +91,9 @@ export interface DeliveryOrderRecord {
   employee_id: number | null;
   employee_code: string | null;
   employee_name: string | null;
+  sales_employee_id?: number | null;
+  sales_employee_code?: string | null;
+  sales_employee_name?: string | null;
   delivery_request_id: number | null;
   delivery_request_code: string | null;
   delivery_request_status?: string | null;
@@ -135,9 +138,33 @@ export default function DeliveryOrderDetailModal({
   const [splitQtyMap, setSplitQtyMap] = useState<Record<number, number>>({});
   const [splitAsNegativeHold, setSplitAsNegativeHold] = useState(initialSplitNegative);
   const [splitNote, setSplitNote] = useState("");
+  const [offsetMode, setOffsetMode] = useState(false);
+  const [advanceDOs, setAdvanceDOs] = useState<DeliveryOrderRecord[]>([]);
+  const [selectedAdvanceId, setSelectedAdvanceId] = useState<string>("");
   const [failReason, setFailReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!offsetMode || !record) return;
+    let active = true;
+    (async () => {
+      try {
+        const res = await apiFetch(
+          `${API_URL}/delivery-orders?variance_type=POSITIVE_ADVANCE&limit=100`
+        );
+        if (active && res.ok) {
+          const rows: DeliveryOrderRecord[] = await res.json();
+          setAdvanceDOs(rows.filter((r) => r.status !== "CANCELLED" && r.id !== record.id));
+        }
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [offsetMode, record]);
 
   // Gộp hàng hóa theo Sản phẩm XHĐ (fallback về SP DMS nếu chưa map) kèm quy cách Thùng/Hộp chuẩn
   const aggregatedSkuRows = useMemo(() => {
@@ -357,6 +384,30 @@ export default function DeliveryOrderDetailModal({
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Lỗi duyệt Lệnh Xuất Dương kho.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleOffsetPositive() {
+    if (!record || !selectedAdvanceId) {
+      setError("Vui lòng chọn Lệnh Xuất Dương kho cần cấn trừ.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const res = await apiFetch(`${API_URL}/delivery-orders/${record.id}/offset-positive`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ advance_do_id: Number(selectedAdvanceId) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail ?? "Không thể cấn trừ Bù Dương kho.");
+      onUpdated(`Đã cấn trừ Bù Dương kho cho Lệnh ${record.code} (không xuất kho).`);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Lỗi Bù Dương kho.");
     } finally {
       setBusy(false);
     }
@@ -853,6 +904,48 @@ export default function DeliveryOrderDetailModal({
               >
                 Hủy gộp DO Tổng (Tách lại DO lẻ)
               </button>
+            )}
+            {record.status === "DRAFT" && (record.variance_type || "NORMAL") === "NORMAL" && (
+              offsetMode ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={selectedAdvanceId}
+                    onChange={(e) => setSelectedAdvanceId(e.target.value)}
+                    className="rounded border border-sky-300 bg-white px-2 py-1 text-xs text-slate-800"
+                  >
+                    <option value="">-- Chọn lệnh Dương kho cần bù --</option>
+                    {advanceDOs.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.code} ({a.sales_employee_name || a.employee_name || "NVBH"} · SL {a.total_qty})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={busy || !selectedAdvanceId}
+                    onClick={() => void handleOffsetPositive()}
+                    className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-700 disabled:bg-slate-300"
+                  >
+                    Xác nhận Bù DK
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOffsetMode(false)}
+                    className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-slate-50"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setOffsetMode(true)}
+                  className="rounded border border-sky-300 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-800 hover:bg-sky-100"
+                >
+                  Bù Dương kho
+                </button>
+              )
             )}
             {record.variance_type === "NEGATIVE_HOLD" && record.status === "DRAFT" && (
               <button

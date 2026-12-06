@@ -53,6 +53,9 @@ class DeliveryOrderOut(BaseModel):
     employee_id: Optional[int] = None
     employee_code: Optional[str] = None
     employee_name: Optional[str] = None
+    sales_employee_id: Optional[int] = None
+    sales_employee_code: Optional[str] = None
+    sales_employee_name: Optional[str] = None
     delivery_request_id: Optional[int] = None
     delivery_request_code: Optional[str] = None
     delivery_request_status: Optional[str] = None

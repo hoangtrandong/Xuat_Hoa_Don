@@ -372,7 +372,7 @@ export default function DispatchDeliveryOrdersModal({
 
             <div>
               <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                3. Mã tuyến / Khu vực
+                2. Mã tuyến / Khu vực
               </label>
               <input
                 type="text"
@@ -385,7 +385,7 @@ export default function DispatchDeliveryOrdersModal({
 
             <div>
               <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                4. Ghi chú gửi thủ kho
+                3. Ghi chú gửi thủ kho
               </label>
               <input
                 type="text"
@@ -399,9 +399,9 @@ export default function DispatchDeliveryOrdersModal({
 
           {/* Gợi ý FIFO: ưu tiên DO ngày cũ, tự động bỏ DO ngày mới bị thiếu tồn */}
           {fifoDropSuggestions.length > 0 && (
-            <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900 space-y-2">
+            <div className="space-y-2 rounded border border-amber-500/60 bg-amber-950/90 p-2.5 text-xs text-amber-100">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-bold">
+                <div className="font-bold text-amber-200">
                   Gợi ý FIFO (Ưu tiên đơn cũ trước): Đề xuất bỏ {fifoDropSuggestions.length} DO ngày mới bị thiếu hàng
                 </div>
                 <button
@@ -417,14 +417,18 @@ export default function DispatchDeliveryOrdersModal({
                   Bỏ {fifoDropSuggestions.length} DO thiếu hàng &amp; Check lại FEFO
                 </button>
               </div>
-              <div className="max-h-28 overflow-y-auto space-y-1 text-[11px]">
+              <div className="max-h-28 space-y-1 overflow-y-auto text-[11px]">
                 {fifoDropSuggestions.map(({ doRec, shortSkus }) => (
-                  <div key={doRec.id} className="flex flex-wrap items-center justify-between gap-1 rounded bg-white/70 px-2 py-1">
+                  <div
+                    key={doRec.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-white/10 bg-[#14263d] px-2.5 py-1.5 text-white"
+                  >
                     <span>
-                      <strong className="font-mono">{doRec.code}</strong> ({doRec.planned_date || "—"}) —{" "}
-                      {doRec.store_name || doRec.customer_name || ""}
+                      <strong className="font-mono text-sky-300">{doRec.code}</strong>{" "}
+                      <span className="text-slate-300">({doRec.planned_date || "—"})</span> —{" "}
+                      <span className="font-medium text-white">{doRec.store_name || doRec.customer_name || ""}</span>
                     </span>
-                    <span className="font-medium text-rose-700">{shortSkus.join(", ")}</span>
+                    <span className="font-semibold text-rose-300">{shortSkus.join(", ")}</span>
                   </div>
                 ))}
               </div>

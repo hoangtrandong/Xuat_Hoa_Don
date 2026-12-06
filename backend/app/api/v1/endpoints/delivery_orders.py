@@ -8,6 +8,7 @@ from app.core.database import get_db
 from app.models.user import User
 from app.schemas.delivery_order import (
     ApproveVarianceDORequest,
+    BulkCancelDraftDOsRequest,
     CreateDOFromOrdersRequest,
     CreatePositiveAdvanceDORequest,
     DeliveryOrderOut,
@@ -318,6 +319,24 @@ def dispatch_dos_to_request(
             note=payload.note,
             created_by=current_user.username,
             submit_to_warehouse=payload.submit_to_warehouse,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/bulk-cancel-draft")
+def bulk_cancel_draft_dos(
+    payload: BulkCancelDraftDOsRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return service.bulk_cancel_draft_dos(
+            db,
+            delivery_order_ids=payload.delivery_order_ids,
+            before_date=payload.before_date,
+            reason=payload.reason,
+            performed_by=current_user.username,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

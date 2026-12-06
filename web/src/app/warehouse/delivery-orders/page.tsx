@@ -684,15 +684,76 @@ export default function DeliveryOrdersPage() {
               </button>
             )}
             {canDispatchSelected && (
-              <button
-                type="button"
-                onClick={() => setDispatchDOs(selectedRecords)}
-                className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-              >
-                <Truck size={13} />
-                Bố trí NVGH &amp; Check FEFO ({selectedRecords.length})
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setDispatchDOs(selectedRecords)}
+                  className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                >
+                  <Truck size={13} />
+                  Bố trí NVGH &amp; Check FEFO ({selectedRecords.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!window.confirm(`Xác nhận hủy ${selectedIds.length} Lệnh Giao Hàng (DRAFT) đã chọn?`)) return;
+                    try {
+                      const res = await apiFetch(`${API_URL}/delivery-orders/bulk-cancel-draft`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          delivery_order_ids: selectedIds,
+                          reason: "Hủy hàng loạt DO nháp",
+                        }),
+                      });
+                      const data = await res.json().catch(() => ({}));
+                      if (!res.ok) throw new Error(data.detail ?? "Không thể hủy hàng loạt DO.");
+                      setSelectedIds([]);
+                      setToast(`Đã hủy thành công ${data.cancelled_count ?? 0} Lệnh Giao Hàng nháp.`);
+                      void loadData();
+                    } catch (e) {
+                      window.alert(e instanceof Error ? e.message : "Lỗi hủy hàng loạt DO.");
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+                >
+                  Hủy DO đã chọn ({selectedIds.length})
+                </button>
+              </>
             )}
+            <button
+              type="button"
+              onClick={async () => {
+                const defaultDate = toLocalISODate(new Date());
+                const cutoff = window.prompt(
+                  "Nhập ngày chốt Go-Live (YYYY-MM-DD).\nToàn bộ DO đang ở trạng thái Mới tạo (DRAFT) TRƯỚC ngày này sẽ được hủy sạch:",
+                  defaultDate
+                );
+                if (!cutoff || !/^\d{4}-\d{2}-\d{2}$/.test(cutoff.trim())) return;
+                if (!window.confirm(`Xác nhận HỦY toàn bộ DO nháp (DRAFT) trước ngày ${cutoff.trim()}?`)) return;
+                try {
+                  const res = await apiFetch(`${API_URL}/delivery-orders/bulk-cancel-draft`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      before_date: cutoff.trim(),
+                      reason: `Dọn DO test trước ngày ${cutoff.trim()}`,
+                    }),
+                  });
+                  const data = await res.json().catch(() => ({}));
+                  if (!res.ok) throw new Error(data.detail ?? "Không thể dọn DO cũ.");
+                  setSelectedIds([]);
+                  setToast(`Đã dọn sạch ${data.cancelled_count ?? 0} Lệnh Giao Hàng nháp trước ngày ${cutoff.trim()}.`);
+                  void loadData();
+                } catch (e) {
+                  window.alert(e instanceof Error ? e.message : "Lỗi dọn DO cũ.");
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+              title="Hủy toàn bộ DO nháp (DRAFT) trước ngày Go-Live"
+            >
+              Dọn DO cũ
+            </button>
             <button
               type="button"
               onClick={() => setOnlyMyOrders((v) => !v)}

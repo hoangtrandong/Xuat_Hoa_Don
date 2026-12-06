@@ -357,3 +357,9 @@ class UpdateDOStatusRequest(BaseModel):
     fail_reason: Optional[str] = Field(default=None, max_length=255)
     pod_image_url: Optional[str] = Field(default=None, max_length=500)
     note: Optional[str] = Field(default=None, max_length=255)
+
+
+class BulkCancelDraftDOsRequest(BaseModel):
+    delivery_order_ids: Optional[List[int]] = None
+    before_date: Optional[date] = None
+    reason: Optional[str] = Field(default=None, max_length=255)

@@ -2422,3 +2422,40 @@ def report_negative_hold_by_order(
             db.commit()
             return _get_do(db, neg_db.id)
     return neg_do
+
+
+def bulk_cancel_draft_dos(
+    db: Session,
+    delivery_order_ids: list[int] | None = None,
+    before_date: date | None = None,
+    reason: str | None = None,
+    performed_by: str | None = None,
+) -> dict[str, Any]:
+    """Hủy hàng loạt các DO đang ở trạng thái DRAFT (chưa xếp xe) theo danh sách ID hoặc trước ngày chỉ định."""
+    stmt = select(DeliveryOrder).where(
+        DeliveryOrder.status == "DRAFT",
+        DeliveryOrder.delivery_request_id.is_(None),
+    )
+    if delivery_order_ids:
+        stmt = stmt.where(DeliveryOrder.id.in_(delivery_order_ids))
+    elif before_date is not None:
+        from sqlalchemy import or_
+        cutoff_dt = datetime.combine(before_date, datetime.min.time())
+        stmt = stmt.where(
+            or_(
+                DeliveryOrder.planned_date < before_date,
+                DeliveryOrder.created_at < cutoff_dt,
+            )
+        )
+    else:
+        raise ValueError("Vui lòng chọn danh sách DO hoặc ngày chốt để hủy hàng loạt.")
+
+    rows = db.scalars(stmt.with_for_update()).all()
+    now = datetime.utcnow()
+    cancel_note = (reason or "").strip() or f"Dọn DO nháp trước Go-Live bởi {performed_by or 'admin'}"
+    for d in rows:
+        d.status = "CANCELLED"
+        d.note = f"{d.note} | {cancel_note}" if d.note else cancel_note
+        d.updated_at = now
+    db.commit()
+    return {"cancelled_count": len(rows)}

@@ -3468,6 +3468,7 @@ def get_vinamilk_order_variance_summary(
                 "net_variance_qty": 0.0,
                 "net_variance_amount": 0.0,
                 "_skus": {},
+                "history": [],
             },
         )
         eb["order_numbers"].add(row.order_number)
@@ -3475,6 +3476,19 @@ def get_vinamilk_order_variance_summary(
         eb["net_promo_qty"] = round(eb["net_promo_qty"] + promo_qty, 4)
         eb["net_variance_qty"] = round(eb["net_variance_qty"] + qty, 4)
         eb["net_variance_amount"] = round(eb["net_variance_amount"] + amt, 2)
+        eb["history"].append(
+            {
+                "id": row.id,
+                "order_number": row.order_number,
+                "original_order_number": row.original_order_number,
+                "order_date": row.order_created_date.isoformat() if row.order_created_date else None,
+                "synced_at": row.synced_at.isoformat() if row.synced_at else None,
+                "product_code": sku,
+                "product_name": pname,
+                "variance_qty": qty,
+                "variance_amount": amt,
+            }
+        )
 
         sb = eb["_skus"].setdefault(
             sku,

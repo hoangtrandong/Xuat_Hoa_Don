@@ -15,6 +15,18 @@ interface VarianceSkuRow {
   net_variance_amount: number;
 }
 
+interface VarianceHistoryRow {
+  id: number;
+  order_number: string;
+  original_order_number: string | null;
+  order_date: string | null;
+  synced_at: string | null;
+  product_code: string;
+  product_name: string;
+  variance_qty: number;
+  variance_amount: number;
+}
+
 interface VarianceEmployeeRow {
   employee_username: string;
   order_count: number;
@@ -22,6 +34,7 @@ interface VarianceEmployeeRow {
   net_variance_qty: number;
   net_variance_amount: number;
   skus: VarianceSkuRow[];
+  history?: VarianceHistoryRow[];
 }
 
 interface VarianceSummaryResponse {
@@ -49,6 +62,7 @@ export default function SalesStockVariancePage() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
+  const [empTabMap, setEmpTabMap] = useState<Record<string, "SUMMARY" | "HISTORY">>({});
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -327,55 +341,148 @@ export default function SalesStockVariancePage() {
 
                 {isExpanded && (
                   <>
-                    <div className="overflow-x-auto">
-                      <table className="w-full border-collapse text-left tabular-nums">
-                        <thead className="bg-slate-100 text-[10px] font-semibold text-slate-600">
-                          <tr>
-                            <th className="w-28 px-3 py-1.5">Mã SP</th>
-                            <th className="px-3 py-1.5">Tên sản phẩm</th>
-                            <th className="w-28 px-3 py-1.5 text-right">Số lượng</th>
-                            <th className="w-36 px-3 py-1.5 text-right">Thành tiền</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {emp.skus.map((sku) => (
-                            <tr
-                              key={sku.product_code}
-                              className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50"
-                            >
-                              <td className="px-3 py-1.5 font-mono font-semibold text-slate-700">
-                                {sku.product_code}
-                              </td>
-                              <td className="px-3 py-1.5 text-slate-800">{sku.product_name}</td>
-                              <td
-                                className={`px-3 py-1.5 text-right font-bold ${
-                                  sku.net_variance_qty < 0
-                                    ? "text-amber-700"
-                                    : sku.net_variance_qty > 0
-                                      ? "text-sky-700"
-                                      : "text-emerald-700"
-                                }`}
-                              >
-                                {sku.net_variance_qty > 0 ? "+" : ""}
-                                {formatNumber(sku.net_variance_qty)}
-                              </td>
-                              <td
-                                className={`px-3 py-1.5 text-right font-bold ${
-                                  sku.net_variance_amount < 0
-                                    ? "text-amber-700"
-                                    : sku.net_variance_amount > 0
-                                      ? "text-sky-700"
-                                      : "text-emerald-700"
-                                }`}
-                              >
-                                {sku.net_variance_amount > 0 ? "+" : ""}
-                                {formatNumber(sku.net_variance_amount)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                    <div className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-semibold">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEmpTabMap((prev) => ({ ...prev, [emp.employee_username]: "SUMMARY" }))
+                        }
+                        className={`rounded px-2.5 py-1 transition-colors ${
+                          (empTabMap[emp.employee_username] ?? "SUMMARY") === "SUMMARY"
+                            ? "bg-sky-600 text-white"
+                            : "text-slate-600 hover:bg-slate-200"
+                        }`}
+                      >
+                        Tích lũy theo sản phẩm ({emp.skus.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEmpTabMap((prev) => ({ ...prev, [emp.employee_username]: "HISTORY" }))
+                        }
+                        className={`rounded px-2.5 py-1 transition-colors ${
+                          empTabMap[emp.employee_username] === "HISTORY"
+                            ? "bg-sky-600 text-white"
+                            : "text-slate-600 hover:bg-slate-200"
+                        }`}
+                      >
+                        Lịch sử phát sinh ({emp.history?.length ?? 0})
+                      </button>
                     </div>
+
+                    {(empTabMap[emp.employee_username] ?? "SUMMARY") === "SUMMARY" ? (
+                      <div className="overflow-x-auto">
+                        <table className="w-full border-collapse text-left tabular-nums">
+                          <thead className="bg-slate-100 text-[10px] font-semibold text-slate-600">
+                            <tr>
+                              <th className="w-28 px-3 py-1.5">Mã SP</th>
+                              <th className="px-3 py-1.5">Tên sản phẩm</th>
+                              <th className="w-28 px-3 py-1.5 text-right">Số lượng</th>
+                              <th className="w-36 px-3 py-1.5 text-right">Thành tiền</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {emp.skus.map((sku) => (
+                              <tr
+                                key={sku.product_code}
+                                className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50"
+                              >
+                                <td className="px-3 py-1.5 font-mono font-semibold text-slate-700">
+                                  {sku.product_code}
+                                </td>
+                                <td className="px-3 py-1.5 text-slate-800">{sku.product_name}</td>
+                                <td
+                                  className={`px-3 py-1.5 text-right font-bold ${
+                                    sku.net_variance_qty < 0
+                                      ? "text-amber-700"
+                                      : sku.net_variance_qty > 0
+                                        ? "text-sky-700"
+                                        : "text-emerald-700"
+                                  }`}
+                                >
+                                  {sku.net_variance_qty > 0 ? "+" : ""}
+                                  {formatNumber(sku.net_variance_qty)}
+                                </td>
+                                <td
+                                  className={`px-3 py-1.5 text-right font-bold ${
+                                    sku.net_variance_amount < 0
+                                      ? "text-amber-700"
+                                      : sku.net_variance_amount > 0
+                                        ? "text-sky-700"
+                                        : "text-emerald-700"
+                                  }`}
+                                >
+                                  {sku.net_variance_amount > 0 ? "+" : ""}
+                                  {formatNumber(sku.net_variance_amount)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full border-collapse text-left tabular-nums">
+                          <thead className="bg-slate-100 text-[10px] font-semibold text-slate-600">
+                            <tr>
+                              <th className="w-24 px-3 py-1.5">Ngày</th>
+                              <th className="w-36 px-3 py-1.5">Đơn Âm_Dương</th>
+                              <th className="w-28 px-3 py-1.5">Từ đơn gốc</th>
+                              <th className="w-24 px-3 py-1.5">Mã SP</th>
+                              <th className="px-3 py-1.5">Tên sản phẩm</th>
+                              <th className="w-24 px-3 py-1.5 text-right">Số lượng</th>
+                              <th className="w-32 px-3 py-1.5 text-right">Thành tiền</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(emp.history ?? []).map((h) => (
+                              <tr
+                                key={h.id}
+                                className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50"
+                              >
+                                <td className="px-3 py-1.5 font-mono text-[10px] text-slate-600">
+                                  {h.order_date || "—"}
+                                </td>
+                                <td className="px-3 py-1.5 font-mono font-semibold text-sky-800">
+                                  {h.order_number}
+                                </td>
+                                <td className="px-3 py-1.5 font-mono text-[10px] text-slate-500">
+                                  {h.original_order_number || "—"}
+                                </td>
+                                <td className="px-3 py-1.5 font-mono font-semibold text-slate-700">
+                                  {h.product_code}
+                                </td>
+                                <td className="px-3 py-1.5 text-slate-800">{h.product_name}</td>
+                                <td
+                                  className={`px-3 py-1.5 text-right font-bold ${
+                                    h.variance_qty < 0
+                                      ? "text-amber-700"
+                                      : h.variance_qty > 0
+                                        ? "text-sky-700"
+                                        : "text-emerald-700"
+                                  }`}
+                                >
+                                  {h.variance_qty > 0 ? "+" : ""}
+                                  {formatNumber(h.variance_qty)}
+                                </td>
+                                <td
+                                  className={`px-3 py-1.5 text-right font-bold ${
+                                    h.variance_amount < 0
+                                      ? "text-amber-700"
+                                      : h.variance_amount > 0
+                                        ? "text-sky-700"
+                                        : "text-emerald-700"
+                                  }`}
+                                >
+                                  {h.variance_amount > 0 ? "+" : ""}
+                                  {formatNumber(h.variance_amount)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
 
                     {emp.order_numbers.length > 0 && (
                       <div className="border-t border-slate-200 bg-slate-50 px-3 py-1.5 text-[10px] text-slate-500">

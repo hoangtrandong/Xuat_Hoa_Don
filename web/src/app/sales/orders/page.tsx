@@ -5237,37 +5237,64 @@ return Array.from(map.values());
                       {(() => {
                         const saleLines = selectedSplitOrderGroup.lines.filter((l) => numericValue(l["Số lượng"]) > 0);
                         const promoOnlyLines = selectedSplitOrderGroup.lines.filter((l) => numericValue(l["Số lượng"]) <= 0);
-                        const orderedLines = [...saleLines, ...promoOnlyLines];
+                        const promoByCode = new Map<string, typeof promoOnlyLines>();
+                        for (const pl of promoOnlyLines) {
+                          const code = displayRemoteValue(pl["Mã sản phẩm"]).trim().toUpperCase();
+                          const arr = promoByCode.get(code) ?? [];
+                          arr.push(pl);
+                          promoByCode.set(code, arr);
+                        }
+                        const consumedPromoIds = new Set<number>();
+                        const displayRows: Array<{ line: typeof saleLines[number]; promoLine: typeof saleLines[number] | null; isPromoOnly: boolean }> = [];
+                        for (const sl of saleLines) {
+                          const code = displayRemoteValue(sl["Mã sản phẩm"]).trim().toUpperCase();
+                          const matchedArr = promoByCode.get(code);
+                          let pairedPromo: typeof saleLines[number] | null = null;
+                          if (matchedArr && matchedArr.length > 0) {
+                            pairedPromo = matchedArr.shift() ?? null;
+                            if (pairedPromo) consumedPromoIds.add(Number(pairedPromo["_local_id"]));
+                          }
+                          displayRows.push({ line: sl, promoLine: pairedPromo, isPromoOnly: false });
+                        }
+                        const standalonePromos = promoOnlyLines.filter((pl) => !consumedPromoIds.has(Number(pl["_local_id"])));
+                        for (const pl of standalonePromos) {
+                          displayRows.push({ line: pl, promoLine: null, isPromoOnly: true });
+                        }
                         const totalCols = 8 + splitCount * 3;
-                        return orderedLines.map((line, lineIndex) => {
-                          const isFirstPromoRow = saleLines.length > 0 && promoOnlyLines.length > 0 && lineIndex === saleLines.length;
+                        const firstStandalonePromoIdx = displayRows.findIndex((r) => r.isPromoOnly);
+                        return displayRows.map(({ line, promoLine }, lineIndex) => {
+                          const isFirstPromoRow = firstStandalonePromoIdx > 0 && lineIndex === firstStandalonePromoIdx;
                           const localId = Number(line["_local_id"]);
-                        const prodCode = displayRemoteValue(line["Mã sản phẩm"]);
-                        const prodName = displayRemoteValue(line["Sản phẩm"]);
-                        const promoCode = displayRemoteValue(line["Mã CTKM"]);
-                        const unit = displayRemoteValue(line["ĐVT"]);
-                        const rawBoxesPerCarton = line["_boxes_per_carton"];
-                        const boxesPerCarton = typeof rawBoxesPerCarton === "number" && Number.isInteger(rawBoxesPerCarton) && rawBoxesPerCarton > 0
-                          ? rawBoxesPerCarton : null;
-                        const origQty = numericValue(line["Số lượng"]);
-                        const origPromo = numericValue(line["Số lượng KM"]);
-                        const origVal = numericValue(line["Giá trị"]);
-                        const origDisc = numericValue(line["Số tiền CK"]);
-                        const allocs = splitAllocs[localId] ?? [];
-                        const finRow = splitFinancials.lineBreakdown[localId] ?? [];
-                        const sumQty = allocs.reduce((s, a) => s + a.quantity, 0);
-                        const sumPromo = allocs.reduce((s, a) => s + a.promoQuantity, 0);
-                        const sumLineNet = finRow.reduce((s, f) => s + ((f?.value || 0) - (f?.discount || 0)), 0);
-                        const lineNetDiff = Math.round(sumLineNet - (origVal - origDisc));
-                        const remQty = Number((origQty - sumQty).toFixed(4));
-                        const remPromo = Number((origPromo - sumPromo).toFixed(4));
+                          const promoLocalId = promoLine ? Number(promoLine["_local_id"]) : localId;
+                          const prodCode = displayRemoteValue(line["Mã sản phẩm"]);
+                          const prodName = displayRemoteValue(line["Sản phẩm"]);
+                          const promoCode = displayRemoteValue(line["Mã CTKM"]) || (promoLine ? displayRemoteValue(promoLine["Mã CTKM"]) : "");
+                          const unit = displayRemoteValue(line["ĐVT"]);
+                          const rawBoxesPerCarton = line["_boxes_per_carton"];
+                          const boxesPerCarton = typeof rawBoxesPerCarton === "number" && Number.isInteger(rawBoxesPerCarton) && rawBoxesPerCarton > 0
+                            ? rawBoxesPerCarton : null;
+                          const origQty = numericValue(line["Số lượng"]);
+                          const origPromo = promoLine
+                            ? numericValue(line["Số lượng KM"]) + numericValue(promoLine["Số lượng KM"])
+                            : numericValue(line["Số lượng KM"]);
+                          const origVal = numericValue(line["Giá trị"]);
+                          const origDisc = numericValue(line["Số tiền CK"]);
+                          const allocs = splitAllocs[localId] ?? [];
+                          const promoAllocs = promoLine ? (splitAllocs[promoLocalId] ?? []) : allocs;
+                          const finRow = splitFinancials.lineBreakdown[localId] ?? [];
+                          const sumQty = allocs.reduce((s, a) => s + a.quantity, 0);
+                          const sumPromo = promoAllocs.reduce((s, a) => s + a.promoQuantity, 0);
+                          const sumLineNet = finRow.reduce((s, f) => s + ((f?.value || 0) - (f?.discount || 0)), 0);
+                          const lineNetDiff = Math.round(sumLineNet - (origVal - origDisc));
+                          const remQty = Number((origQty - sumQty).toFixed(4));
+                          const remPromo = Number((origPromo - sumPromo).toFixed(4));
 
                         return (
                           <Fragment key={localId}>
                             {isFirstPromoRow && (
                               <tr className="bg-amber-50/80">
                                 <td colSpan={totalCols} className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-amber-800">
-                                  Hàng khuyến mãi ({promoOnlyLines.length} dòng)
+                                  Hàng khuyến mãi ({standalonePromos.length} dòng)
                                 </td>
                               </tr>
                             )}
@@ -5298,6 +5325,7 @@ return Array.from(map.values());
                             </td>
                             {Array.from({ length: splitCount }, (_, splitIdx) => {
                               const cell = allocs[splitIdx] ?? { quantity: 0, promoQuantity: 0 };
+                              const promoCell = promoAllocs[splitIdx] ?? { quantity: 0, promoQuantity: 0 };
                               const cellFin = finRow[splitIdx] ?? { value: 0, discount: 0, autoDiscount: 0 };
                               const isStaffDebt = Boolean(splitCustomers[splitIdx]?.is_staff_debt);
                               return (
@@ -5320,10 +5348,10 @@ return Array.from(map.values());
                                   <td className={`border-r border-slate-200 px-2 py-1.5 align-top ${isStaffDebt ? "bg-amber-50/40" : "bg-amber-50/20"}`}>
                                     <div className="flex flex-col items-end">
                                       <SplitQuantityInput
-                                        quantity={cell.promoQuantity}
+                                        quantity={promoCell.promoQuantity}
                                         boxesPerCarton={boxesPerCarton}
                                         label={`số lượng khuyến mại ${prodCode}, đơn tách ${splitIdx + 1}`}
-                                        onChange={(value) => updateSplitCell(localId, splitIdx, "promoQuantity", value)}
+                                        onChange={(value) => updateSplitCell(promoLocalId, splitIdx, "promoQuantity", value)}
                                       />
                                     </div>
                                   </td>

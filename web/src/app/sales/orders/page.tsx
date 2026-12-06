@@ -5232,8 +5232,14 @@ return Array.from(map.values());
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 bg-white">
-                      {selectedSplitOrderGroup.lines.map((line) => {
-                        const localId = Number(line["_local_id"]);
+                      {(() => {
+                        const saleLines = selectedSplitOrderGroup.lines.filter((l) => numericValue(l["Số lượng"]) > 0);
+                        const promoOnlyLines = selectedSplitOrderGroup.lines.filter((l) => numericValue(l["Số lượng"]) <= 0);
+                        const orderedLines = [...saleLines, ...promoOnlyLines];
+                        const totalCols = 6 + splitCount * 3;
+                        return orderedLines.map((line, lineIndex) => {
+                          const isFirstPromoRow = saleLines.length > 0 && promoOnlyLines.length > 0 && lineIndex === saleLines.length;
+                          const localId = Number(line["_local_id"]);
                         const prodCode = displayRemoteValue(line["Mã sản phẩm"]);
                         const prodName = displayRemoteValue(line["Sản phẩm"]);
                         const promoCode = displayRemoteValue(line["Mã CTKM"]);
@@ -5253,7 +5259,15 @@ return Array.from(map.values());
                         const remPromo = Number((origPromo - sumPromo).toFixed(4));
 
                         return (
-                          <tr key={localId} className="even:bg-slate-50/60 hover:bg-sky-50/40">
+                          <Fragment key={localId}>
+                            {isFirstPromoRow && (
+                              <tr className="bg-amber-50/80">
+                                <td colSpan={totalCols} className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-amber-800">
+                                  Hàng khuyến mãi ({promoOnlyLines.length} dòng)
+                                </td>
+                              </tr>
+                            )}
+                            <tr className="even:bg-slate-50/60 hover:bg-sky-50/40">
                             <td className="sticky left-0 z-10 min-w-[260px] border-r border-slate-200 bg-white px-2.5 py-1.5 align-top">
                               <div className="break-words text-[11px] font-semibold text-slate-900">{prodCode} — {prodName}</div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-slate-500">
@@ -5364,9 +5378,11 @@ return Array.from(map.values());
                                 {Math.abs(remPromo) <= 1e-4 ? "✓ 0" : remPromo > 0 ? `-${remPromo}` : `+${Math.abs(remPromo)}`}
                               </span>
                             </td>
-                          </tr>
+                            </tr>
+                          </Fragment>
                         );
-                      })}
+                        });
+                      })()}
                     </tbody>
                     <tfoot className="sticky bottom-0 z-20 border-t-2 border-slate-300 bg-slate-100 font-semibold text-slate-900">
                       <tr>

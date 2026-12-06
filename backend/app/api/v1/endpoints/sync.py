@@ -3438,7 +3438,9 @@ def get_vinamilk_order_variance_summary(
     for row in rows:
         raw = row.raw_payload if isinstance(row.raw_payload, dict) else {}
         actor = (row.performed_by or raw.get("performedBy") or raw.get("Người thực hiện") or "Chưa xác định").strip()
-        qty = float(raw.get("_variance_qty") if raw.get("_variance_qty") is not None else _float_from_payload(raw, ("Lượng Âm_Dương", "Số lượng", "quantity", "qty")))
+        sale_qty = float(raw.get("_variance_qty") if raw.get("_variance_qty") is not None else _float_from_payload(raw, ("Lượng Âm_Dương", "Số lượng", "quantity", "qty")))
+        promo_qty = float(raw.get("_variance_promo_qty") if raw.get("_variance_promo_qty") is not None else _float_from_payload(raw, ("Số lượng KM", "promotionQuantity")))
+        qty = round(sale_qty + promo_qty, 4)
         amt = float(raw.get("_variance_amount") if raw.get("_variance_amount") is not None else _float_from_payload(raw, ("Giá trị", "totalValue", "total", "amount")))
         sku = (row.product_code or "").strip() or "UNKNOWN"
         pname = (row.product_name or "").strip() or sku
@@ -3452,12 +3454,16 @@ def get_vinamilk_order_variance_summary(
             {
                 "employee_username": actor,
                 "order_numbers": set(),
+                "net_sale_qty": 0.0,
+                "net_promo_qty": 0.0,
                 "net_variance_qty": 0.0,
                 "net_variance_amount": 0.0,
                 "_skus": {},
             },
         )
         eb["order_numbers"].add(row.order_number)
+        eb["net_sale_qty"] = round(eb["net_sale_qty"] + sale_qty, 4)
+        eb["net_promo_qty"] = round(eb["net_promo_qty"] + promo_qty, 4)
         eb["net_variance_qty"] = round(eb["net_variance_qty"] + qty, 4)
         eb["net_variance_amount"] = round(eb["net_variance_amount"] + amt, 2)
 
@@ -3466,10 +3472,14 @@ def get_vinamilk_order_variance_summary(
             {
                 "product_code": sku,
                 "product_name": pname,
+                "net_sale_qty": 0.0,
+                "net_promo_qty": 0.0,
                 "net_variance_qty": 0.0,
                 "net_variance_amount": 0.0,
             },
         )
+        sb["net_sale_qty"] = round(sb["net_sale_qty"] + sale_qty, 4)
+        sb["net_promo_qty"] = round(sb["net_promo_qty"] + promo_qty, 4)
         sb["net_variance_qty"] = round(sb["net_variance_qty"] + qty, 4)
         sb["net_variance_amount"] = round(sb["net_variance_amount"] + amt, 2)
 

@@ -5260,10 +5260,7 @@ return Array.from(map.values());
                         for (const pl of standalonePromos) {
                           displayRows.push({ line: pl, promoLine: null, isPromoOnly: true });
                         }
-                        const totalCols = 8 + splitCount * 3;
-                        const firstStandalonePromoIdx = displayRows.findIndex((r) => r.isPromoOnly);
-                        return displayRows.map(({ line, promoLine }, lineIndex) => {
-                          const isFirstPromoRow = firstStandalonePromoIdx > 0 && lineIndex === firstStandalonePromoIdx;
+                        return displayRows.map(({ line, promoLine }) => {
                           const localId = Number(line["_local_id"]);
                           const promoLocalId = promoLine ? Number(promoLine["_local_id"]) : localId;
                           const prodCode = displayRemoteValue(line["Mã sản phẩm"]);
@@ -5291,13 +5288,6 @@ return Array.from(map.values());
 
                         return (
                           <Fragment key={localId}>
-                            {isFirstPromoRow && (
-                              <tr className="bg-amber-50/80">
-                                <td colSpan={totalCols} className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-amber-800">
-                                  Hàng khuyến mãi ({standalonePromos.length} dòng)
-                                </td>
-                              </tr>
-                            )}
                             <tr className="even:bg-slate-50/60 hover:bg-sky-50/40">
                             <td className="sticky left-0 z-10 min-w-[260px] border-r border-slate-200 bg-white px-2.5 py-1.5 align-top">
                               <div className="break-words text-[11px] font-semibold text-slate-900">{prodCode} — {prodName}</div>

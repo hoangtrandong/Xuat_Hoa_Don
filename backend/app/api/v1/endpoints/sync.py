@@ -3421,6 +3421,8 @@ def split_vinamilk_order(
 @router.get("/vinamilk-orders/variance-summary")
 def get_vinamilk_order_variance_summary(
     performed_by: str | None = Query(default=None),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
     db: Session = Depends(get_db),
 ):
     """Tổng hợp tích lũy Đơn Âm_Dương theo Nhân viên bán hàng (người thực hiện tách đơn) & Sản phẩm."""
@@ -3431,6 +3433,10 @@ def get_vinamilk_order_variance_summary(
     )
     if performed_by and performed_by.strip():
         stmt = stmt.where(func.lower(func.trim(VinamilkOrderSnapshot.performed_by)) == performed_by.strip().lower())
+    if isinstance(date_from, date):
+        stmt = stmt.where(VinamilkOrderSnapshot.order_created_date >= date_from)
+    if isinstance(date_to, date):
+        stmt = stmt.where(VinamilkOrderSnapshot.order_created_date <= date_to)
 
     rows = db.scalars(stmt).all()
     emp_map: dict[str, dict[str, Any]] = {}

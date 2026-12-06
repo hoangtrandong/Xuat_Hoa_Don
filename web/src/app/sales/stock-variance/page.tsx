@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { RefreshCw, Scale, Search, Users } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, RefreshCw, Scale, Search, Users } from "lucide-react";
+import * as XLSX from "xlsx";
 import PageHeader from "@/components/ui/PageHeader";
 import StatCard from "@/components/ui/StatCard";
 import { API_URL, apiFetch } from "@/lib/api";
@@ -10,8 +11,6 @@ import { formatNumber } from "@/lib/format";
 interface VarianceSkuRow {
   product_code: string;
   product_name: string;
-  net_sale_qty?: number;
-  net_promo_qty?: number;
   net_variance_qty: number;
   net_variance_amount: number;
 }
@@ -20,8 +19,6 @@ interface VarianceEmployeeRow {
   employee_username: string;
   order_count: number;
   order_numbers: string[];
-  net_sale_qty?: number;
-  net_promo_qty?: number;
   net_variance_qty: number;
   net_variance_amount: number;
   skus: VarianceSkuRow[];
@@ -37,23 +34,39 @@ interface VarianceSummaryResponse {
 const inputCls =
   "w-full min-w-0 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500";
 
+function toLocalISODate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 export default function SalesStockVariancePage() {
   const [data, setData] = useState<VarianceSummaryResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedEmp, setSelectedEmp] = useState<string>("ALL");
   const [search, setSearch] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch(`${API_URL}/sync/vinamilk-orders/variance-summary`);
+      const params = new URLSearchParams();
+      if (dateFrom) params.set("date_from", dateFrom);
+      if (dateTo) params.set("date_to", dateTo);
+      const qs = params.toString();
+      const res = await apiFetch(
+        `${API_URL}/sync/vinamilk-orders/variance-summary${qs ? `?${qs}` : ""}`
+      );
       if (res.ok) {
         setData(await res.json());
       }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [dateFrom, dateTo]);
 
   useEffect(() => {
     void loadData();
@@ -79,20 +92,92 @@ export default function SalesStockVariancePage() {
       .filter((e) => e.skus.length > 0 || !q);
   }, [data, selectedEmp, search]);
 
+  function applyDatePreset(preset: "TODAY" | "THIS_MONTH" | "ALL") {
+    const today = new Date();
+    if (preset === "ALL") {
+      setDateFrom("");
+      setDateTo("");
+      return;
+    }
+    if (preset === "TODAY") {
+      const s = toLocalISODate(today);
+      setDateFrom(s);
+      setDateTo(s);
+      return;
+    }
+    const start = new Date(today.getFullYear(), today.getMonth(), 1);
+    setDateFrom(toLocalISODate(start));
+    setDateTo(toLocalISODate(today));
+  }
+
+  function toggleAllExpanded(expand: boolean) {
+    const next: Record<string, boolean> = {};
+    for (const emp of filteredEmployees) {
+      next[emp.employee_username] = expand;
+    }
+    setExpandedMap(next);
+  }
+
+  function handleExportExcel() {
+    if (filteredEmployees.length === 0) return;
+    const rows: Array<Record<string, string | number>> = [];
+    for (const emp of filteredEmployees) {
+      for (const sku of emp.skus) {
+        rows.push({
+          "Nhân viên bán hàng": emp.employee_username,
+          "Mã SP": sku.product_code,
+          "Tên sản phẩm": sku.product_name,
+          "Số lượng Âm_Dương": sku.net_variance_qty,
+          "Thành tiền Âm_Dương": sku.net_variance_amount,
+          "Số Đơn Âm_Dương": emp.order_count,
+          "Danh sách mã đơn": emp.order_numbers.join(", "),
+        });
+      }
+    }
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Hang_Am_Duong_NVBH");
+    const stamp = toLocalISODate(new Date());
+    XLSX.writeFile(wb, `So_Hang_Am_Duong_NVBH_${stamp}.xlsx`);
+  }
+
+  const allExpanded =
+    filteredEmployees.length > 0 &&
+    filteredEmployees.every((e) => Boolean(expandedMap[e.employee_username]));
+
   return (
     <div className="space-y-4">
       <PageHeader
         title="Quản lý Hàng Âm_Dương theo NVBH"
         subtitle="Theo dõi tích lũy Lượng Âm_Dương (SL bán + SL KM) và Giá trị Thực thu chênh lệch của toàn bộ nhân viên bán hàng"
         actions={
-          <button
-            type="button"
-            onClick={() => void loadData()}
-            className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
-            Làm mới
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => toggleAllExpanded(!allExpanded)}
+              disabled={filteredEmployees.length === 0}
+              className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {allExpanded ? "Thu gọn tất cả" : "Mở tất cả"}
+            </button>
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              disabled={filteredEmployees.length === 0}
+              className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:bg-slate-300"
+            >
+              <Download size={13} />
+              Xuất Excel
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadData()}
+              className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+              Làm mới
+            </button>
+          </div>
         }
       />
 
@@ -120,9 +205,9 @@ export default function SalesStockVariancePage() {
         />
       </div>
 
-      {/* Bộ lọc */}
+      {/* Bộ lọc ngày + tìm kiếm + NVBH */}
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-3">
-        <div className="relative min-w-[220px] flex-1">
+        <div className="relative min-w-[200px] flex-1">
           <Search size={14} className="pointer-events-none absolute left-2.5 top-2 text-slate-400" />
           <input
             type="text"
@@ -132,7 +217,7 @@ export default function SalesStockVariancePage() {
             className={`${inputCls} pl-8`}
           />
         </div>
-        <div className="w-56">
+        <div className="w-48">
           <select
             value={selectedEmp}
             onChange={(e) => setSelectedEmp(e.target.value)}
@@ -146,6 +231,46 @@ export default function SalesStockVariancePage() {
             ))}
           </select>
         </div>
+        <div className="flex items-center gap-1.5">
+          <input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => setDateFrom(e.target.value)}
+            className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800"
+            title="Từ ngày"
+          />
+          <span className="text-xs text-slate-400">→</span>
+          <input
+            type="date"
+            value={dateTo}
+            onChange={(e) => setDateTo(e.target.value)}
+            className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800"
+            title="Đến ngày"
+          />
+        </div>
+        <div className="inline-flex items-center gap-1 text-[11px] font-semibold">
+          <button
+            type="button"
+            onClick={() => applyDatePreset("TODAY")}
+            className="rounded border border-slate-300 bg-slate-50 px-2 py-1 text-slate-700 hover:bg-slate-100"
+          >
+            Hôm nay
+          </button>
+          <button
+            type="button"
+            onClick={() => applyDatePreset("THIS_MONTH")}
+            className="rounded border border-slate-300 bg-slate-50 px-2 py-1 text-slate-700 hover:bg-slate-100"
+          >
+            Tháng này
+          </button>
+          <button
+            type="button"
+            onClick={() => applyDatePreset("ALL")}
+            className="rounded border border-slate-300 bg-slate-50 px-2 py-1 text-slate-700 hover:bg-slate-100"
+          >
+            Tất cả
+          </button>
+        </div>
       </div>
 
       {/* Danh sách tích lũy theo từng NVBH */}
@@ -158,93 +283,111 @@ export default function SalesStockVariancePage() {
           Chưa có phát sinh Đơn Âm_Dương nào khớp bộ lọc.
         </div>
       ) : (
-        <div className="space-y-4">
-          {filteredEmployees.map((emp) => (
-            <div key={emp.employee_username} className="overflow-hidden rounded-lg border border-slate-300 bg-white shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#14263d] px-3 py-2 text-white">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold uppercase tracking-wide">
-                    NVBH: {emp.employee_username}
-                  </span>
-                  <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold">
-                    {emp.order_count} Đơn Âm_Dương
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-4 font-mono text-xs tabular-nums">
-                  <span>
-                    Tổng SL:{" "}
-                    <strong className={emp.net_variance_qty < 0 ? "text-amber-300" : emp.net_variance_qty > 0 ? "text-sky-300" : "text-emerald-300"}>
-                      {emp.net_variance_qty > 0 ? "+" : ""}
-                      {formatNumber(emp.net_variance_qty)}
-                    </strong>
-                  </span>
-                  <span>
-                    Thực thu:{" "}
-                    <strong className={emp.net_variance_amount < 0 ? "text-amber-300" : emp.net_variance_amount > 0 ? "text-sky-300" : "text-emerald-300"}>
-                      {emp.net_variance_amount > 0 ? "+" : ""}
-                      {formatNumber(emp.net_variance_amount)}
-                    </strong>
-                  </span>
-                </div>
-              </div>
+        <div className="space-y-3">
+          {filteredEmployees.map((emp) => {
+            const isExpanded = Boolean(expandedMap[emp.employee_username]);
+            return (
+              <div key={emp.employee_username} className="overflow-hidden rounded-lg border border-slate-300 bg-white shadow-sm">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedMap((prev) => ({
+                      ...prev,
+                      [emp.employee_username]: !prev[emp.employee_username],
+                    }))
+                  }
+                  className="flex w-full flex-wrap items-center justify-between gap-2 bg-[#14263d] px-3 py-2 text-left text-white hover:bg-[#1a314e]"
+                >
+                  <div className="flex items-center gap-2">
+                    {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                    <span className="text-xs font-bold uppercase tracking-wide">
+                      NVBH: {emp.employee_username}
+                    </span>
+                    <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold">
+                      {emp.order_count} Đơn Âm_Dương · {emp.skus.length} SP
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 font-mono text-xs tabular-nums">
+                    <span>
+                      Tổng SL:{" "}
+                      <strong className={emp.net_variance_qty < 0 ? "text-amber-300" : emp.net_variance_qty > 0 ? "text-sky-300" : "text-emerald-300"}>
+                        {emp.net_variance_qty > 0 ? "+" : ""}
+                        {formatNumber(emp.net_variance_qty)}
+                      </strong>
+                    </span>
+                    <span>
+                      Thực thu:{" "}
+                      <strong className={emp.net_variance_amount < 0 ? "text-amber-300" : emp.net_variance_amount > 0 ? "text-sky-300" : "text-emerald-300"}>
+                        {emp.net_variance_amount > 0 ? "+" : ""}
+                        {formatNumber(emp.net_variance_amount)}
+                      </strong>
+                    </span>
+                  </div>
+                </button>
 
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left tabular-nums">
-                  <thead className="bg-slate-100 text-[10px] font-semibold text-slate-600">
-                    <tr>
-                      <th className="w-28 px-3 py-1.5">Mã SP</th>
-                      <th className="px-3 py-1.5">Tên sản phẩm</th>
-                      <th className="w-28 px-3 py-1.5 text-right">Số lượng</th>
-                      <th className="w-36 px-3 py-1.5 text-right">Thành tiền</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {emp.skus.map((sku) => (
-                      <tr
-                        key={sku.product_code}
-                        className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50"
-                      >
-                        <td className="px-3 py-1.5 font-mono font-semibold text-slate-700">
-                          {sku.product_code}
-                        </td>
-                        <td className="px-3 py-1.5 text-slate-800">{sku.product_name}</td>
-                        <td
-                          className={`px-3 py-1.5 text-right font-bold ${
-                            sku.net_variance_qty < 0
-                              ? "text-amber-700"
-                              : sku.net_variance_qty > 0
-                                ? "text-sky-700"
-                                : "text-emerald-700"
-                          }`}
-                        >
-                          {sku.net_variance_qty > 0 ? "+" : ""}
-                          {formatNumber(sku.net_variance_qty)}
-                        </td>
-                        <td
-                          className={`px-3 py-1.5 text-right font-bold ${
-                            sku.net_variance_amount < 0
-                              ? "text-amber-700"
-                              : sku.net_variance_amount > 0
-                                ? "text-sky-700"
-                                : "text-emerald-700"
-                          }`}
-                        >
-                          {sku.net_variance_amount > 0 ? "+" : ""}
-                          {formatNumber(sku.net_variance_amount)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                {isExpanded && (
+                  <>
+                    <div className="overflow-x-auto">
+                      <table className="w-full border-collapse text-left tabular-nums">
+                        <thead className="bg-slate-100 text-[10px] font-semibold text-slate-600">
+                          <tr>
+                            <th className="w-28 px-3 py-1.5">Mã SP</th>
+                            <th className="px-3 py-1.5">Tên sản phẩm</th>
+                            <th className="w-28 px-3 py-1.5 text-right">Số lượng</th>
+                            <th className="w-36 px-3 py-1.5 text-right">Thành tiền</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {emp.skus.map((sku) => (
+                            <tr
+                              key={sku.product_code}
+                              className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50"
+                            >
+                              <td className="px-3 py-1.5 font-mono font-semibold text-slate-700">
+                                {sku.product_code}
+                              </td>
+                              <td className="px-3 py-1.5 text-slate-800">{sku.product_name}</td>
+                              <td
+                                className={`px-3 py-1.5 text-right font-bold ${
+                                  sku.net_variance_qty < 0
+                                    ? "text-amber-700"
+                                    : sku.net_variance_qty > 0
+                                      ? "text-sky-700"
+                                      : "text-emerald-700"
+                                }`}
+                              >
+                                {sku.net_variance_qty > 0 ? "+" : ""}
+                                {formatNumber(sku.net_variance_qty)}
+                              </td>
+                              <td
+                                className={`px-3 py-1.5 text-right font-bold ${
+                                  sku.net_variance_amount < 0
+                                    ? "text-amber-700"
+                                    : sku.net_variance_amount > 0
+                                      ? "text-sky-700"
+                                      : "text-emerald-700"
+                                }`}
+                              >
+                                {sku.net_variance_amount > 0 ? "+" : ""}
+                                {formatNumber(sku.net_variance_amount)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
 
-              {emp.order_numbers.length > 0 && (
-                <div className="border-t border-slate-200 bg-slate-50 px-3 py-1.5 text-[10px] text-slate-500">
-                  Các mã Đơn Âm_Dương: <span className="font-mono text-slate-700">{emp.order_numbers.join(", ")}</span>
-                </div>
-              )}
-            </div>
-          ))}
+                    {emp.order_numbers.length > 0 && (
+                      <div className="border-t border-slate-200 bg-slate-50 px-3 py-1.5 text-[10px] text-slate-500">
+                        Các mã Đơn Âm_Dương:{" "}
+                        <span className="font-mono text-slate-700">{emp.order_numbers.join(", ")}</span>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

@@ -201,6 +201,8 @@ def _store_group_key(store_id: int | None, customer_code: str | None) -> str:
 def list_delivery_orders(
     db: Session,
     status: str | None = None,
+    variance_type: str | None = None,
+    approval_status: str | None = None,
     search: str | None = None,
     employee_id: int | None = None,
     store_id: int | None = None,
@@ -216,6 +218,10 @@ def list_delivery_orders(
     stmt = _eager_do_query().order_by(DeliveryOrder.created_at.desc(), DeliveryOrder.id.desc())
     if status:
         stmt = stmt.where(DeliveryOrder.status == status.strip().upper())
+    if variance_type:
+        stmt = stmt.where(DeliveryOrder.variance_type == variance_type.strip().upper())
+    if approval_status:
+        stmt = stmt.where(DeliveryOrder.approval_status == approval_status.strip().upper())
     if employee_id:
         stmt = stmt.where(DeliveryOrder.employee_id == employee_id)
     if store_id:
@@ -847,10 +853,15 @@ def split_delivery_order(
     db: Session,
     do_id: int,
     split_items: list[dict[str, Any]],
+    variance_type: str = "NORMAL",
     note: str | None = None,
     performed_by: str | None = None,
 ) -> list[DeliveryOrder]:
-    """Tách 1 DO (chưa xếp xe) thành 2 DO nhỏ theo số lượng từng dòng hàng, giữ nguyên đơn SO gốc."""
+    """Tách 1 DO (chưa xếp xe) thành 2 DO nhỏ theo số lượng từng dòng hàng, hỗ trợ tách phần Âm kho (NEGATIVE_HOLD)."""
+    normalized_vtype = (variance_type or "NORMAL").strip().upper()
+    if normalized_vtype not in ("NORMAL", "NEGATIVE_HOLD"):
+        raise ValueError("Loại tách DO không hợp lệ (chỉ hỗ trợ NORMAL hoặc NEGATIVE_HOLD).")
+
     orig = db.scalar(_eager_do_query().where(DeliveryOrder.id == do_id).with_for_update())
     if not orig:
         raise ValueError("Không tìm thấy Lệnh Giao Hàng.")
@@ -875,6 +886,11 @@ def split_delivery_order(
         raise ValueError("Phải giữ lại ít nhất 1 sản phẩm trên DO gốc và tách ít nhất 1 sản phẩm sang DO mới.")
 
     now = datetime.utcnow()
+    default_note = (
+        f"Tách Âm kho từ {orig.code}"
+        if normalized_vtype == "NEGATIVE_HOLD"
+        else f"Tách từ {orig.code}"
+    )
     new_do = DeliveryOrder(
         code=_do_code("DO"),
         is_master=False,
@@ -882,9 +898,14 @@ def split_delivery_order(
         customer_code=orig.customer_code,
         customer_name=orig.customer_name,
         customer_address=orig.customer_address,
+        employee_id=orig.employee_id,
+        employee_code=orig.employee_code,
+        employee_name=orig.employee_name,
         status="DRAFT",
+        variance_type=normalized_vtype,
+        approval_status="APPROVED",
         planned_date=orig.planned_date,
-        note=note or f"Tách từ {orig.code}",
+        note=note or default_note,
         created_by=performed_by,
         created_at=now,
         updated_at=now,
@@ -1234,6 +1255,14 @@ def dispatch_dos_to_delivery_request(
     for d in dos:
         if d.status != "DRAFT" or d.delivery_request_id is not None:
             raise ValueError(f"Lệnh {d.code} đã được xếp xe hoặc không ở trạng thái Mới tạo.")
+        if (d.variance_type or "NORMAL") == "NEGATIVE_HOLD":
+            raise ValueError(
+                f"Lệnh {d.code} đang ở trạng thái Âm kho (Chờ giao). Vui lòng mở giao trước khi đẩy xuống kho."
+            )
+        if (d.approval_status or "APPROVED") != "APPROVED":
+            raise ValueError(
+                f"Lệnh {d.code} chưa được Admin duyệt xuất Dương kho."
+            )
 
     emp = db.get(Employee, employee_id)
     if not emp:
@@ -1895,3 +1924,345 @@ def merge_all_suggestions(
         except ValueError:
             continue
     return merged
+
+
+# ==============================================================================
+# QUẢN LÝ ÂM KHO / DƯƠNG KHO TRÊN LỆNH GIAO HÀNG (DO)
+# ==============================================================================
+
+def release_negative_hold_do(
+    db: Session,
+    do_id: int,
+    store_id: int | None = None,
+    customer_code: str | None = None,
+    customer_name: str | None = None,
+    customer_address: str | None = None,
+    planned_date: date | None = None,
+    note: str | None = None,
+    performed_by: str | None = None,
+) -> DeliveryOrder:
+    """Mở giao một DO Âm kho (NEGATIVE_HOLD -> NORMAL) để đẩy xuống kho xuất hàng thực tế."""
+    do_obj = db.scalar(_eager_do_query().where(DeliveryOrder.id == do_id).with_for_update())
+    if not do_obj:
+        raise ValueError("Không tìm thấy Lệnh Giao Hàng.")
+    if (do_obj.variance_type or "NORMAL") != "NEGATIVE_HOLD":
+        raise ValueError("Lệnh này không ở trạng thái Âm kho (Chờ giao).")
+    if do_obj.status != "DRAFT":
+        raise ValueError("Chỉ có thể mở giao Lệnh Âm kho đang ở trạng thái Mới tạo.")
+
+    if store_id is not None:
+        store = db.get(Store, store_id)
+        if store:
+            do_obj.store_id = store.id
+            do_obj.customer_code = customer_code or store.code or do_obj.customer_code
+            do_obj.customer_name = customer_name or store.name or do_obj.customer_name
+            do_obj.customer_address = customer_address or store.address or do_obj.customer_address
+    else:
+        if customer_code is not None:
+            do_obj.customer_code = customer_code
+        if customer_name is not None:
+            do_obj.customer_name = customer_name
+        if customer_address is not None:
+            do_obj.customer_address = customer_address
+
+    if planned_date is not None:
+        do_obj.planned_date = planned_date
+
+    do_obj.variance_type = "NORMAL"
+    do_obj.approval_status = "APPROVED"
+    extra_note = note or f"Mở giao Âm kho bởi {performed_by or 'system'}"
+    do_obj.note = f"{do_obj.note} | {extra_note}" if do_obj.note else extra_note
+    do_obj.updated_at = datetime.utcnow()
+    db.commit()
+    return _get_do(db, do_obj.id)
+
+
+def create_positive_advance_do(
+    db: Session,
+    employee_id: int,
+    items: list[dict[str, Any]],
+    store_id: int | None = None,
+    customer_code: str | None = None,
+    customer_name: str | None = None,
+    customer_address: str | None = None,
+    planned_date: date | None = None,
+    note: str | None = None,
+    auto_approve: bool = False,
+    created_by: str | None = None,
+) -> DeliveryOrder:
+    """Tạo Lệnh Xuất Dương kho (POSITIVE_ADVANCE) khi NVBH bán vượt đơn hệ thống cần xuất hàng trước."""
+    emp = db.get(Employee, employee_id)
+    if not emp:
+        raise ValueError("Không tìm thấy nhân viên bán hàng.")
+
+    emp_name = getattr(emp, "full_name", None) or getattr(emp, "name", None) or emp.code
+    store = db.get(Store, store_id) if store_id else None
+    resolved_cust_code = customer_code or (store.code if store else None)
+    resolved_cust_name = customer_name or (store.name if store else None) or f"Xuất Dương kho - {emp_name}"
+    resolved_cust_addr = customer_address or (store.address if store else None)
+
+    now = datetime.utcnow()
+    new_do = DeliveryOrder(
+        code=_do_code("DO-DK"),
+        is_master=False,
+        store_id=store.id if store else None,
+        customer_code=resolved_cust_code,
+        customer_name=resolved_cust_name,
+        customer_address=resolved_cust_addr,
+        employee_id=emp.id,
+        employee_code=emp.code,
+        employee_name=emp_name,
+        status="DRAFT",
+        variance_type="POSITIVE_ADVANCE",
+        approval_status="APPROVED" if auto_approve else "PENDING_APPROVAL",
+        planned_date=planned_date or date.today(),
+        note=note or f"Lệnh Xuất Dương kho ({emp_name})",
+        created_by=created_by,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(new_do)
+    db.flush()
+
+    total_qty = 0
+    total_amt = 0.0
+    for req in items:
+        pid = int(req["product_id"] if isinstance(req, dict) else req.product_id)
+        qty = int(req["quantity"] if isinstance(req, dict) else req.quantity)
+        req_price = req.get("unit_price") if isinstance(req, dict) else req.unit_price
+        if qty <= 0:
+            raise ValueError("Số lượng xuất Dương kho phải lớn hơn 0.")
+        prod = db.get(Product, pid)
+        if not prod:
+            raise ValueError(f"Không tìm thấy sản phẩm #{pid}.")
+        unit_p = float(req_price) if req_price is not None else float(getattr(prod, "base_price", 0) or getattr(prod, "price", 0) or 0)
+        amt = round(unit_p * qty, 2)
+        db.add(
+            DeliveryOrderItem(
+                delivery_order_id=new_do.id,
+                source_order_number=None,
+                product_id=prod.id,
+                sku=prod.sku,
+                product_name=prod.name,
+                boxes_per_carton=int(getattr(prod, "boxes_per_carton", 1) or 1),
+                sale_qty=qty,
+                promo_qty=0,
+                quantity=qty,
+                unit_price=round(unit_p, 2),
+                amount=amt,
+            )
+        )
+        total_qty += qty
+        total_amt = round(total_amt + amt, 2)
+
+    new_do.total_qty = total_qty
+    new_do.total_amount = total_amt
+    new_do.order_count = 0
+    db.commit()
+    return _get_do(db, new_do.id)
+
+
+def approve_variance_do(
+    db: Session,
+    do_id: int,
+    approve: bool = True,
+    note: str | None = None,
+    performed_by: str | None = None,
+) -> DeliveryOrder:
+    """Admin duyệt hoặc từ chối Lệnh Xuất Dương kho (hoặc DO biến động đang chờ duyệt)."""
+    do_obj = db.scalar(_eager_do_query().where(DeliveryOrder.id == do_id).with_for_update())
+    if not do_obj:
+        raise ValueError("Không tìm thấy Lệnh Giao Hàng.")
+    if (do_obj.approval_status or "APPROVED") != "PENDING_APPROVAL":
+        raise ValueError("Lệnh này không ở trạng thái Chờ duyệt.")
+
+    if approve:
+        do_obj.approval_status = "APPROVED"
+        action_note = note or f"Đã duyệt bởi {performed_by or 'admin'}"
+    else:
+        do_obj.approval_status = "REJECTED"
+        do_obj.status = "CANCELLED"
+        action_note = note or f"Từ chối bởi {performed_by or 'admin'}"
+
+    do_obj.note = f"{do_obj.note} | {action_note}" if do_obj.note else action_note
+    do_obj.updated_at = datetime.utcnow()
+    db.commit()
+    return _get_do(db, do_obj.id)
+
+
+def offset_positive_advance_do(
+    db: Session,
+    do_id: int,
+    advance_do_id: int,
+    note: str | None = None,
+    performed_by: str | None = None,
+) -> DeliveryOrder:
+    """Bù Dương kho: đánh dấu 1 DO đơn bù mới sync (DRAFT) là Đã bù Dương kho (không xuất kho nữa)."""
+    if do_id == advance_do_id:
+        raise ValueError("Không thể tự cấn trừ chính Lệnh Giao Hàng đó.")
+
+    comp_do = db.scalar(_eager_do_query().where(DeliveryOrder.id == do_id).with_for_update())
+    if not comp_do:
+        raise ValueError("Không tìm thấy Lệnh Giao Hàng cần cấn trừ.")
+    if comp_do.status != "DRAFT" or comp_do.delivery_request_id is not None:
+        raise ValueError("Chỉ có thể cấn trừ Lệnh Giao Hàng đang ở trạng thái Mới tạo (chưa xếp xe).")
+
+    adv_do = db.scalar(_eager_do_query().where(DeliveryOrder.id == advance_do_id).with_for_update())
+    if not adv_do:
+        raise ValueError("Không tìm thấy Lệnh Xuất Dương kho đích.")
+    if (adv_do.variance_type or "NORMAL") != "POSITIVE_ADVANCE":
+        raise ValueError("Lệnh đích không phải là Lệnh Xuất Dương kho.")
+
+    comp_do.variance_type = "POSITIVE_OFFSET"
+    comp_do.status = "OFFSET"
+    comp_do.offset_target_do_id = adv_do.id
+    offset_note = note or f"Bù Dương kho cho {adv_do.code} bởi {performed_by or 'admin'}"
+    comp_do.note = f"{comp_do.note} | {offset_note}" if comp_do.note else offset_note
+    comp_do.updated_at = datetime.utcnow()
+
+    db.commit()
+    return _get_do(db, comp_do.id)
+
+
+def get_stock_variance_summary(
+    db: Session,
+    employee_id: int | None = None,
+) -> dict[str, Any]:
+    """Tổng hợp Sổ Âm/Dương kho theo Nhân viên bán hàng & Sản phẩm (SKU)."""
+    stmt = _eager_do_query().where(
+        DeliveryOrder.variance_type.in_(("NEGATIVE_HOLD", "POSITIVE_ADVANCE", "POSITIVE_OFFSET")),
+        DeliveryOrder.status != "CANCELLED",
+    )
+    if employee_id is not None:
+        stmt = stmt.where(DeliveryOrder.employee_id == employee_id)
+
+    rows = db.scalars(stmt).all()
+
+    # Tập các DO Xuất Dương kho đã có DO Bù Dương kho gắn vào
+    offset_qty_by_adv: dict[int, int] = {}
+    for d in rows:
+        if d.variance_type == "POSITIVE_OFFSET" and d.offset_target_do_id:
+            offset_qty_by_adv[d.offset_target_do_id] = offset_qty_by_adv.get(d.offset_target_do_id, 0) + int(d.total_qty or 0)
+
+    emp_map: dict[tuple[int | None, str], dict[str, Any]] = {}
+    total_neg_dos = 0
+    total_pos_dos = 0
+    total_pending = 0
+    total_neg_qty = 0
+    total_pos_qty = 0
+    total_neg_amt = 0.0
+    total_pos_amt = 0.0
+
+    for d in rows:
+        vtype = d.variance_type or "NORMAL"
+        if vtype == "POSITIVE_OFFSET":
+            continue
+
+        # Bỏ qua NEGATIVE_HOLD đã giao/xuất xong (nếu có)
+        if vtype == "NEGATIVE_HOLD" and d.status != "DRAFT":
+            continue
+
+        # Nếu POSITIVE_ADVANCE đã được bù hết số lượng thì không còn treo dương kho
+        if vtype == "POSITIVE_ADVANCE":
+            offset_done = offset_qty_by_adv.get(d.id, 0)
+            if offset_done >= int(d.total_qty or 0):
+                continue
+
+        emp_key = (d.employee_id, d.employee_name or d.employee_code or "Chưa gán NVBH")
+        eb = emp_map.setdefault(
+            emp_key,
+            {
+                "employee_id": d.employee_id,
+                "employee_code": d.employee_code,
+                "employee_name": emp_key[1],
+                "negative_hold_do_count": 0,
+                "positive_advance_do_count": 0,
+                "pending_approval_count": 0,
+                "negative_hold_qty": 0,
+                "positive_advance_qty": 0,
+                "net_variance_qty": 0,
+                "negative_hold_amount": 0.0,
+                "positive_advance_amount": 0.0,
+                "_skus": {},
+            },
+        )
+
+        if (d.approval_status or "APPROVED") == "PENDING_APPROVAL":
+            eb["pending_approval_count"] += 1
+            total_pending += 1
+
+        if vtype == "NEGATIVE_HOLD":
+            eb["negative_hold_do_count"] += 1
+            total_neg_dos += 1
+            for it in d.items or []:
+                q = int(it.quantity or 0)
+                a = float(it.amount or 0)
+                eb["negative_hold_qty"] += q
+                eb["negative_hold_amount"] = round(eb["negative_hold_amount"] + a, 2)
+                total_neg_qty += q
+                total_neg_amt = round(total_neg_amt + a, 2)
+                sb = eb["_skus"].setdefault(
+                    it.product_id,
+                    {
+                        "product_id": it.product_id,
+                        "sku": it.sku,
+                        "product_name": it.product_name,
+                        "negative_hold_qty": 0,
+                        "positive_advance_qty": 0,
+                        "net_variance_qty": 0,
+                        "negative_hold_amount": 0.0,
+                        "positive_advance_amount": 0.0,
+                    },
+                )
+                sb["negative_hold_qty"] += q
+                sb["negative_hold_amount"] = round(sb["negative_hold_amount"] + a, 2)
+
+        elif vtype == "POSITIVE_ADVANCE":
+            eb["positive_advance_do_count"] += 1
+            total_pos_dos += 1
+            for it in d.items or []:
+                q = int(it.quantity or 0)
+                a = float(it.amount or 0)
+                eb["positive_advance_qty"] += q
+                eb["positive_advance_amount"] = round(eb["positive_advance_amount"] + a, 2)
+                total_pos_qty += q
+                total_pos_amt = round(total_pos_amt + a, 2)
+                sb = eb["_skus"].setdefault(
+                    it.product_id,
+                    {
+                        "product_id": it.product_id,
+                        "sku": it.sku,
+                        "product_name": it.product_name,
+                        "negative_hold_qty": 0,
+                        "positive_advance_qty": 0,
+                        "net_variance_qty": 0,
+                        "negative_hold_amount": 0.0,
+                        "positive_advance_amount": 0.0,
+                    },
+                )
+                sb["positive_advance_qty"] += q
+                sb["positive_advance_amount"] = round(sb["positive_advance_amount"] + a, 2)
+
+    employees_out: list[dict[str, Any]] = []
+    for eb in emp_map.values():
+        skus_list = []
+        for sb in eb.pop("_skus").values():
+            sb["net_variance_qty"] = sb["positive_advance_qty"] - sb["negative_hold_qty"]
+            skus_list.append(sb)
+        skus_list.sort(key=lambda x: abs(x["net_variance_qty"]), reverse=True)
+        eb["net_variance_qty"] = eb["positive_advance_qty"] - eb["negative_hold_qty"]
+        eb["skus"] = skus_list
+        employees_out.append(eb)
+
+    employees_out.sort(key=lambda x: abs(x["net_variance_qty"]), reverse=True)
+
+    return {
+        "total_negative_hold_dos": total_neg_dos,
+        "total_positive_advance_dos": total_pos_dos,
+        "total_pending_approval_dos": total_pending,
+        "total_negative_hold_qty": total_neg_qty,
+        "total_positive_advance_qty": total_pos_qty,
+        "total_negative_hold_amount": total_neg_amt,
+        "total_positive_advance_amount": total_pos_amt,
+        "employees": employees_out,
+    }

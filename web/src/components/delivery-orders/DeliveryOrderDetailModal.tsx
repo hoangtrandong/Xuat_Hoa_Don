@@ -23,6 +23,7 @@ const DO_STATUS_LABELS: Record<string, string> = {
   PARTIAL: "Giao 1 phần",
   FAILED: "Giao thất bại",
   CANCELLED: "Đã hủy",
+  OFFSET: "Đã bù Dương kho",
 };
 
 function cleanAddress(addr: string | null | undefined): string {
@@ -94,6 +95,9 @@ export interface DeliveryOrderRecord {
   delivery_request_code: string | null;
   delivery_request_status?: string | null;
   status: string;
+  variance_type?: string;
+  approval_status?: string;
+  offset_target_do_id?: number | null;
   total_amount: number;
   total_qty: number;
   order_count: number;
@@ -127,6 +131,7 @@ export default function DeliveryOrderDetailModal({
   const { effectiveDistributor } = useDistributorContext();
   const [splitMode, setSplitMode] = useState(false);
   const [splitQtyMap, setSplitQtyMap] = useState<Record<number, number>>({});
+  const [splitAsNegativeHold, setSplitAsNegativeHold] = useState(false);
   const [splitNote, setSplitNote] = useState("");
   const [failReason, setFailReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -287,15 +292,69 @@ export default function DeliveryOrderDetailModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           items: itemsPayload,
+          variance_type: splitAsNegativeHold ? "NEGATIVE_HOLD" : "NORMAL",
           note: splitNote.trim() || undefined,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail ?? "Không thể tách Lệnh Giao Hàng.");
-      onUpdated(`Đã tách Lệnh Giao Hàng ${record.code} thành 2 DO nhỏ (giữ nguyên đơn SO gốc).`);
+      onUpdated(
+        splitAsNegativeHold
+          ? `Đã tách phần Âm kho (Chờ giao) từ Lệnh ${record.code}.`
+          : `Đã tách Lệnh Giao Hàng ${record.code} thành 2 DO nhỏ (giữ nguyên đơn SO gốc).`
+      );
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Lỗi tách DO.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleReleaseNegativeHold() {
+    if (!record) return;
+    if (!window.confirm(`Xác nhận mở giao Lệnh Âm kho ${record.code} để đẩy xuống kho xuất hàng?`)) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await apiFetch(`${API_URL}/delivery-orders/${record.id}/release-negative-hold`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail ?? "Không thể mở giao Lệnh Âm kho.");
+      onUpdated(`Đã mở giao Lệnh Âm kho ${record.code} sang Sẵn sàng giao.`);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Lỗi mở giao Âm kho.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleApproveVariance(approve: boolean) {
+    if (!record) return;
+    const label = approve ? "DUYỆT" : "TỪ CHỐI";
+    if (!window.confirm(`Xác nhận ${label} Lệnh Xuất Dương kho ${record.code}?`)) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await apiFetch(`${API_URL}/delivery-orders/${record.id}/approve-variance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approve }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail ?? "Không thể xử lý duyệt Lệnh Xuất Dương kho.");
+      onUpdated(
+        approve
+          ? `Đã duyệt Lệnh Xuất Dương kho ${record.code}.`
+          : `Đã từ chối và hủy Lệnh Xuất Dương kho ${record.code}.`
+      );
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Lỗi duyệt Lệnh Xuất Dương kho.");
     } finally {
       setBusy(false);
     }
@@ -555,6 +614,17 @@ export default function DeliveryOrderDetailModal({
                     ))}
                   </tbody>
                 </table>
+                <div className="rounded border border-amber-200 bg-amber-50/70 px-2.5 py-1.5">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-amber-900">
+                    <input
+                      type="checkbox"
+                      checked={splitAsNegativeHold}
+                      onChange={(e) => setSplitAsNegativeHold(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                    />
+                    <span>Tách phần này thành Âm kho (Không xuất kho — treo chờ giao sau)</span>
+                  </label>
+                </div>
                 <div className="flex items-end gap-2">
                   <div className="flex-1">
                     <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
@@ -771,7 +841,7 @@ export default function DeliveryOrderDetailModal({
 
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 border-t border-slate-300 bg-slate-100 px-3 py-2">
-          <div>
+          <div className="flex flex-wrap items-center gap-2">
             {record.is_master && ["DRAFT", "ASSIGNED", "IN_TRANSIT"].includes(record.status) && (
               <button
                 type="button"
@@ -781,6 +851,38 @@ export default function DeliveryOrderDetailModal({
               >
                 Hủy gộp DO Tổng (Tách lại DO lẻ)
               </button>
+            )}
+            {record.variance_type === "NEGATIVE_HOLD" && record.status === "DRAFT" && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleReleaseNegativeHold()}
+                className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:bg-slate-300"
+              >
+                <CheckCircle2 size={13} />
+                Mở giao Âm kho (Sẵn sàng xuất)
+              </button>
+            )}
+            {record.approval_status === "PENDING_APPROVAL" && record.status === "DRAFT" && (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleApproveVariance(true)}
+                  className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-700 disabled:bg-slate-300"
+                >
+                  <CheckCircle2 size={13} />
+                  Duyệt Xuất Dương kho
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleApproveVariance(false)}
+                  className="rounded border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:bg-slate-200"
+                >
+                  Từ chối
+                </button>
+              </>
             )}
           </div>
           <button

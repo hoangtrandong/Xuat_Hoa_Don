@@ -57,6 +57,9 @@ class DeliveryOrderOut(BaseModel):
     delivery_request_code: Optional[str] = None
     delivery_request_status: Optional[str] = None
     status: str
+    variance_type: str = "NORMAL"
+    approval_status: str = "APPROVED"
+    offset_target_do_id: Optional[int] = None
     total_amount: float = 0.0
     total_qty: int = 0
     order_count: int = 1
@@ -159,7 +162,85 @@ class SplitDOItemInput(BaseModel):
 
 class SplitDeliveryOrderRequest(BaseModel):
     items: List[SplitDOItemInput] = Field(min_length=1)
+    variance_type: str = Field(
+        default="NORMAL",
+        description="NORMAL (Tách giao thường) | NEGATIVE_HOLD (Tách Âm kho - Chờ giao)",
+    )
     note: Optional[str] = Field(default=None, max_length=255)
+
+
+class PositiveAdvanceItemInput(BaseModel):
+    product_id: int = Field(gt=0)
+    quantity: int = Field(gt=0)
+    unit_price: Optional[float] = Field(default=None, ge=0)
+
+
+class CreatePositiveAdvanceDORequest(BaseModel):
+    employee_id: int = Field(gt=0)
+    store_id: Optional[int] = None
+    customer_code: Optional[str] = Field(default=None, max_length=120)
+    customer_name: Optional[str] = Field(default=None, max_length=255)
+    customer_address: Optional[str] = Field(default=None, max_length=500)
+    planned_date: Optional[date] = None
+    note: Optional[str] = Field(default=None, max_length=255)
+    auto_approve: bool = False
+    items: List[PositiveAdvanceItemInput] = Field(min_length=1)
+
+
+class ApproveVarianceDORequest(BaseModel):
+    approve: bool = True
+    note: Optional[str] = Field(default=None, max_length=255)
+
+
+class ReleaseNegativeHoldRequest(BaseModel):
+    store_id: Optional[int] = None
+    customer_code: Optional[str] = Field(default=None, max_length=120)
+    customer_name: Optional[str] = Field(default=None, max_length=255)
+    customer_address: Optional[str] = Field(default=None, max_length=500)
+    planned_date: Optional[date] = None
+    note: Optional[str] = Field(default=None, max_length=255)
+
+
+class OffsetPositiveDORequest(BaseModel):
+    advance_do_id: int = Field(gt=0)
+    note: Optional[str] = Field(default=None, max_length=255)
+
+
+class StockVarianceSkuSummaryOut(BaseModel):
+    product_id: int
+    sku: str
+    product_name: str
+    negative_hold_qty: int = 0
+    positive_advance_qty: int = 0
+    net_variance_qty: int = 0  # dương (+) = Dương kho, âm (-) = Âm kho
+    negative_hold_amount: float = 0.0
+    positive_advance_amount: float = 0.0
+
+
+class StockVarianceEmployeeSummaryOut(BaseModel):
+    employee_id: Optional[int] = None
+    employee_code: Optional[str] = None
+    employee_name: str
+    negative_hold_do_count: int = 0
+    positive_advance_do_count: int = 0
+    pending_approval_count: int = 0
+    negative_hold_qty: int = 0
+    positive_advance_qty: int = 0
+    net_variance_qty: int = 0
+    negative_hold_amount: float = 0.0
+    positive_advance_amount: float = 0.0
+    skus: List[StockVarianceSkuSummaryOut] = Field(default_factory=list)
+
+
+class StockVarianceSummaryOut(BaseModel):
+    total_negative_hold_dos: int = 0
+    total_positive_advance_dos: int = 0
+    total_pending_approval_dos: int = 0
+    total_negative_hold_qty: int = 0
+    total_positive_advance_qty: int = 0
+    total_negative_hold_amount: float = 0.0
+    total_positive_advance_amount: float = 0.0
+    employees: List[StockVarianceEmployeeSummaryOut] = Field(default_factory=list)
 
 
 class DispatchDOsToRequestPayload(BaseModel):

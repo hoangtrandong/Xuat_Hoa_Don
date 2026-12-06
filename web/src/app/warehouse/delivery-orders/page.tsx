@@ -24,7 +24,9 @@ import PageHeader from "@/components/ui/PageHeader";
 import StatCard from "@/components/ui/StatCard";
 import Badge from "@/components/ui/Badge";
 import CreateDeliveryOrdersModal from "@/components/delivery-orders/CreateDeliveryOrdersModal";
+import CreatePositiveAdvanceDOModal from "@/components/delivery-orders/CreatePositiveAdvanceDOModal";
 import DispatchDeliveryOrdersModal from "@/components/delivery-orders/DispatchDeliveryOrdersModal";
+import StockVarianceLedgerModal from "@/components/delivery-orders/StockVarianceLedgerModal";
 import DeliveryOrderDetailModal, {
   type DeliveryOrderRecord,
 } from "@/components/delivery-orders/DeliveryOrderDetailModal";
@@ -278,6 +280,8 @@ export default function DeliveryOrdersPage() {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
 
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showPositiveAdvanceModal, setShowPositiveAdvanceModal] = useState(false);
+  const [showVarianceLedgerModal, setShowVarianceLedgerModal] = useState(false);
   const [showSuggestionsModal, setShowSuggestionsModal] = useState(false);
   const [suggestionSearch, setSuggestionSearch] = useState("");
   const [expandedSuggestionKey, setExpandedSuggestionKey] = useState<string | null>(null);
@@ -660,6 +664,21 @@ export default function DeliveryOrdersPage() {
                 Bố trí NVGH &amp; Check FEFO ({selectedRecords.length})
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setShowVarianceLedgerModal(true)}
+              className="inline-flex items-center gap-1.5 rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+            >
+              Sổ Âm/Dương kho
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPositiveAdvanceModal(true)}
+              className="inline-flex items-center gap-1.5 rounded border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100"
+            >
+              <Plus size={13} />
+              Xuất Dương kho
+            </button>
             <button
               type="button"
               onClick={() => setShowCreateModal(true)}
@@ -1270,6 +1289,22 @@ export default function DeliveryOrdersPage() {
           setToast(msg);
           void loadData();
         }}
+      />
+
+      {/* Modal Tạo Lệnh Xuất Dương kho */}
+      <CreatePositiveAdvanceDOModal
+        open={showPositiveAdvanceModal}
+        onClose={() => setShowPositiveAdvanceModal(false)}
+        onCreated={(msg) => {
+          setToast(msg);
+          void loadData();
+        }}
+      />
+
+      {/* Modal Sổ Âm/Dương kho theo NVBH */}
+      <StockVarianceLedgerModal
+        open={showVarianceLedgerModal}
+        onClose={() => setShowVarianceLedgerModal(false)}
       />
 
       {/* Modal Danh sách Gợi ý gộp DO Tổng */}

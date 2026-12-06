@@ -476,7 +476,10 @@ class DeliveryOrder(Base):
     employee_code: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
     employee_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     delivery_request_id: Mapped[int | None] = mapped_column(ForeignKey("delivery_requests.id", ondelete="SET NULL"), nullable=True, index=True)
-    status: Mapped[str] = mapped_column(String(30), default="DRAFT", index=True)  # DRAFT | ASSIGNED | IN_TRANSIT | DELIVERED | PARTIAL_DELIVERED | FAILED | CANCELLED
+    status: Mapped[str] = mapped_column(String(30), default="DRAFT", index=True)  # DRAFT | ASSIGNED | IN_TRANSIT | DELIVERED | PARTIAL_DELIVERED | FAILED | CANCELLED | OFFSET
+    variance_type: Mapped[str] = mapped_column(String(30), default="NORMAL", server_default="NORMAL", index=True)  # NORMAL | NEGATIVE_HOLD (Âm kho - Chờ giao) | POSITIVE_ADVANCE (Xuất Dương kho) | POSITIVE_OFFSET (Đã bù Dương kho)
+    approval_status: Mapped[str] = mapped_column(String(30), default="APPROVED", server_default="APPROVED", index=True)  # APPROVED | PENDING_APPROVAL | REJECTED
+    offset_target_do_id: Mapped[int | None] = mapped_column(ForeignKey("delivery_orders.id", ondelete="SET NULL"), nullable=True, index=True)
     total_amount: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
     total_qty: Mapped[int] = mapped_column(Integer, default=0)
     order_count: Mapped[int] = mapped_column(Integer, default=1)

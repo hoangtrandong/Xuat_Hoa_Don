@@ -7,7 +7,9 @@ from app.core.auth import get_current_user
 from app.core.database import get_db
 from app.models.user import User
 from app.schemas.delivery_order import (
+    ApproveVarianceDORequest,
     CreateDOFromOrdersRequest,
+    CreatePositiveAdvanceDORequest,
     DeliveryOrderOut,
     DispatchDOsResultOut,
     DispatchDOsToRequestPayload,
@@ -15,8 +17,11 @@ from app.schemas.delivery_order import (
     DispatchPreviewRequest,
     MergeDeliveryOrdersRequest,
     MergeSuggestionGroupOut,
+    OffsetPositiveDORequest,
     PendingOrderForDOOut,
+    ReleaseNegativeHoldRequest,
     SplitDeliveryOrderRequest,
+    StockVarianceSummaryOut,
     UpdateDOStatusRequest,
 )
 from app.services import delivery_order_service as service
@@ -27,6 +32,8 @@ router = APIRouter(prefix="/delivery-orders", tags=["delivery-orders"])
 @router.get("", response_model=List[DeliveryOrderOut])
 def get_delivery_orders(
     status: Optional[str] = None,
+    variance_type: Optional[str] = None,
+    approval_status: Optional[str] = None,
     search: Optional[str] = None,
     employee_id: Optional[int] = None,
     store_id: Optional[int] = None,
@@ -43,6 +50,8 @@ def get_delivery_orders(
     return service.list_delivery_orders(
         db,
         status=status,
+        variance_type=variance_type,
+        approval_status=approval_status,
         search=search,
         employee_id=employee_id,
         store_id=store_id,
@@ -144,6 +153,101 @@ def split_delivery_order(
             db,
             do_id=do_id,
             split_items=payload.items,
+            variance_type=payload.variance_type,
+            note=payload.note,
+            performed_by=current_user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/stock-variance-summary", response_model=StockVarianceSummaryOut)
+def get_stock_variance_summary(
+    employee_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+):
+    return service.get_stock_variance_summary(db, employee_id=employee_id)
+
+
+@router.post("/positive-advance", response_model=DeliveryOrderOut)
+def create_positive_advance_do(
+    payload: CreatePositiveAdvanceDORequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        is_admin = (getattr(current_user, "role", "") or "").lower() in ("admin", "superadmin", "manager")
+        return service.create_positive_advance_do(
+            db,
+            employee_id=payload.employee_id,
+            items=payload.items,
+            store_id=payload.store_id,
+            customer_code=payload.customer_code,
+            customer_name=payload.customer_name,
+            customer_address=payload.customer_address,
+            planned_date=payload.planned_date,
+            note=payload.note,
+            auto_approve=bool(payload.auto_approve and is_admin),
+            created_by=current_user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/{do_id}/release-negative-hold", response_model=DeliveryOrderOut)
+def release_negative_hold_do(
+    do_id: int,
+    payload: ReleaseNegativeHoldRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return service.release_negative_hold_do(
+            db,
+            do_id=do_id,
+            store_id=payload.store_id,
+            customer_code=payload.customer_code,
+            customer_name=payload.customer_name,
+            customer_address=payload.customer_address,
+            planned_date=payload.planned_date,
+            note=payload.note,
+            performed_by=current_user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/{do_id}/approve-variance", response_model=DeliveryOrderOut)
+def approve_variance_do(
+    do_id: int,
+    payload: ApproveVarianceDORequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return service.approve_variance_do(
+            db,
+            do_id=do_id,
+            approve=payload.approve,
+            note=payload.note,
+            performed_by=current_user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/{do_id}/offset-positive", response_model=DeliveryOrderOut)
+def offset_positive_advance_do(
+    do_id: int,
+    payload: OffsetPositiveDORequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return service.offset_positive_advance_do(
+            db,
+            do_id=do_id,
+            advance_do_id=payload.advance_do_id,
             note=payload.note,
             performed_by=current_user.username,
         )

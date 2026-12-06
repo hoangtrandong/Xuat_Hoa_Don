@@ -5439,11 +5439,14 @@ return Array.from(map.values());
                     <tfoot className="sticky bottom-0 z-20 border-t-2 border-slate-300 bg-slate-100 font-semibold tabular-nums text-slate-900">
                       <tr>
                         <td className="sticky left-0 z-30 border-r border-slate-300 bg-slate-100 px-2.5 py-1.5 text-right text-[11px]">
-                          Tổng từng cột
+                          Thành tiền
                         </td>
                         <td className="border-r border-slate-300" />
                         <td className="border-r border-slate-200 px-2 py-1.5 text-right text-[11px]">
-                          {selectedSplitOrderGroup.totalQty}
+                          <div>{selectedSplitOrderGroup.totalQty}</div>
+                          <div className="text-[10px] font-semibold text-emerald-700">
+                            {formatNumber(selectedSplitOrderGroup.totalValue)}
+                          </div>
                         </td>
                         <td className="border-r border-slate-200 bg-amber-50/40 px-2 py-1.5 text-right text-[11px] text-amber-800">
                           {selectedSplitOrderGroup.totalPromoQty}
@@ -5461,7 +5464,10 @@ return Array.from(map.values());
                           return (
                             <Fragment key={`foot-${splitIdx}`}>
                               <td className="border-r border-slate-200 px-2 py-1.5 text-right text-[11px]">
-                                {totals.totalQty}
+                                <div>{totals.totalQty}</div>
+                                <div className="text-[10px] font-semibold text-emerald-700">
+                                  {formatNumber(totals.totalValue)}
+                                </div>
                               </td>
                               <td className="border-r border-slate-200 bg-amber-50/30 px-2 py-1.5 text-right text-[11px] text-amber-800">
                                 {totals.totalPromoQty}
@@ -5504,7 +5510,7 @@ return Array.from(map.values());
                       </tr>
                       <tr className="border-t border-slate-300 bg-sky-50/70 text-[11px] font-bold">
                         <td colSpan={2} className="sticky left-0 z-30 border-r border-slate-300 bg-sky-50 px-2.5 py-1.5 text-right text-sky-900">
-                          Tổng đơn (SL + KM / Thực thu)
+                          Tổng
                         </td>
                         <td colSpan={3} className="border-r border-slate-300 px-2 py-1.5 text-right text-slate-900">
                           <span>{selectedSplitOrderGroup.totalQty + selectedSplitOrderGroup.totalPromoQty} SP</span>

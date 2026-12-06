@@ -5276,8 +5276,6 @@ return Array.from(map.values());
                               <div className="break-words text-[11px] font-semibold text-slate-900">{prodCode} — {prodName}</div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-slate-500">
                                 {boxesPerCarton && <span>1T={boxesPerCarton}H</span>}
-                                <span className="font-medium text-emerald-700">{formatNumber(origVal)}</span>
-                                {origDisc > 0 && <span className="text-rose-700">CK: {formatNumber(origDisc)}</span>}
                                 {promoCode && <span>CTKM: {promoCode}</span>}
                               </div>
                             </td>
@@ -5286,6 +5284,11 @@ return Array.from(map.values());
                             </td>
                             <td className="border-r border-slate-200 px-2 py-1.5 text-right align-top font-semibold text-slate-900">
                               <SplitOriginalQuantity quantity={origQty} boxesPerCarton={boxesPerCarton} />
+                              {origVal > 0 && (
+                                <div className="mt-0.5 text-[10px] font-semibold text-emerald-700">
+                                  {formatNumber(origVal)}
+                                </div>
+                              )}
                             </td>
                             <td className="border-r border-slate-200 bg-amber-50/30 px-2 py-1.5 text-right align-top font-semibold text-amber-800">
                               <SplitOriginalQuantity quantity={origPromo} boxesPerCarton={boxesPerCarton} />

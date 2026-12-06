@@ -3418,10 +3418,17 @@ def split_vinamilk_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    actor_label = getattr(current_user, "username", None)
+    emp_id = getattr(current_user, "employee_id", None)
+    if emp_id:
+        emp_obj = db.get(Employee, emp_id)
+        if emp_obj:
+            emp_name = getattr(emp_obj, "name", None) or getattr(emp_obj, "full_name", None) or ""
+            actor_label = f"{emp_obj.code} - {emp_name}".strip(" -") or actor_label
     return _split_vinamilk_order(
         db,
         payload,
-        performed_by=getattr(current_user, "username", None),
+        performed_by=actor_label,
         is_admin=_is_admin_user(current_user),
     )
 
@@ -3447,6 +3454,19 @@ def get_vinamilk_order_variance_summary(
         stmt = stmt.where(VinamilkOrderSnapshot.order_created_date <= date_to)
 
     rows = db.scalars(stmt).all()
+    # Map username -> "Mã NV - Tên NV" nếu tài khoản đã được gắn với Employee
+    username_to_emp_label: dict[str, str] = {}
+    try:
+        user_emp_rows = db.execute(
+            select(User.username, Employee.code, Employee.name)
+            .join(Employee, User.employee_id == Employee.id)
+        ).all()
+        for uname, ecode, ename in user_emp_rows:
+            if uname:
+                username_to_emp_label[uname.strip().lower()] = f"{ecode} - {ename}".strip(" -")
+    except Exception:
+        pass
+
     emp_map: dict[str, dict[str, Any]] = {}
     order_set: set[str] = set()
     total_qty = 0.0
@@ -3454,7 +3474,8 @@ def get_vinamilk_order_variance_summary(
 
     for row in rows:
         raw = row.raw_payload if isinstance(row.raw_payload, dict) else {}
-        actor = (row.performed_by or raw.get("performedBy") or raw.get("Người thực hiện") or "Chưa xác định").strip()
+        raw_actor = (row.performed_by or raw.get("performedBy") or raw.get("Người thực hiện") or "Chưa xác định").strip()
+        actor = username_to_emp_label.get(raw_actor.lower(), raw_actor)
         sale_qty = float(raw.get("_variance_qty") if raw.get("_variance_qty") is not None else _float_from_payload(raw, ("Lượng Âm_Dương", "Số lượng", "quantity", "qty")))
         promo_qty = float(raw.get("_variance_promo_qty") if raw.get("_variance_promo_qty") is not None else _float_from_payload(raw, ("Số lượng KM", "promotionQuantity")))
         qty = round(sale_qty + promo_qty, 4)

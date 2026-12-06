@@ -2,6 +2,9 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -189,7 +192,7 @@ function MultiSelectDropdown({
       </button>
 
       {open && (
-        <div className="absolute right-0 z-30 mt-1 w-72 rounded border border-slate-300 bg-white shadow-lg">
+        <div className="absolute left-0 z-30 mt-1 w-72 rounded border border-slate-300 bg-white shadow-lg">
           <div className="border-b border-slate-200 p-2">
             <div className="relative">
               <Search
@@ -274,6 +277,7 @@ export default function DeliveryOrdersPage() {
   const [includeBacklog, setIncludeBacklog] = useState<boolean>(true);
   const [selectedEmployees, setSelectedEmployees] = useState<string[]>([]);
   const [selectedRoutes, setSelectedRoutes] = useState<string[]>([]);
+  const [routeSort, setRouteSort] = useState<"none" | "asc" | "desc">("none");
   const [selectedStores, setSelectedStores] = useState<string[]>([]);
   const [selectedSuppliers, setSelectedSuppliers] = useState<string[]>([]);
   const [search, setSearch] = useState("");
@@ -430,7 +434,7 @@ export default function DeliveryOrdersPage() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return activeOrders.filter((o) => {
+    const result = activeOrders.filter((o) => {
       if (activeTab === "DRAFT" && o.status !== "DRAFT") return false;
       if (activeTab === "ASSIGNED" && o.status !== "ASSIGNED") return false;
       if (activeTab === "IN_TRANSIT" && o.status !== "IN_TRANSIT") return false;
@@ -489,7 +493,19 @@ export default function DeliveryOrdersPage() {
         o.sources.some((s) => (s.order_number || "").toLowerCase().includes(q))
       );
     });
-  }, [activeOrders, activeTab, selectedEmployees, selectedRoutes, selectedStores, selectedSuppliers, search]);
+
+    if (routeSort === "none") return result;
+
+    return [...result].sort((a, b) => {
+      const ra = (a.store_route || "").trim();
+      const rb = (b.store_route || "").trim();
+      if (!ra && !rb) return 0;
+      if (!ra) return routeSort === "asc" ? 1 : -1;
+      if (!rb) return routeSort === "asc" ? -1 : 1;
+      const cmp = ra.localeCompare(rb, "vi", { numeric: true, sensitivity: "base" });
+      return routeSort === "asc" ? cmp : -cmp;
+    });
+  }, [activeOrders, activeTab, selectedEmployees, selectedRoutes, selectedStores, selectedSuppliers, search, routeSort]);
 
   const hasActiveFilters =
     activeTab !== "ALL" ||
@@ -1147,6 +1163,29 @@ export default function DeliveryOrdersPage() {
                 </th>
                 <th className="px-3 py-2">Mã Lệnh (DO)</th>
                 <th className="px-3 py-2">Cửa hàng / Khách hàng</th>
+                <th className="px-3 py-2 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRouteSort((prev) =>
+                        prev === "none" ? "asc" : prev === "asc" ? "desc" : "none"
+                      )
+                    }
+                    className={`inline-flex items-center gap-1 uppercase transition-colors hover:text-sky-700 ${
+                      routeSort !== "none" ? "text-sky-700" : ""
+                    }`}
+                    title="Sắp xếp theo Tuyến"
+                  >
+                    Tuyến
+                    {routeSort === "asc" ? (
+                      <ArrowUp size={11} />
+                    ) : routeSort === "desc" ? (
+                      <ArrowDown size={11} />
+                    ) : (
+                      <ArrowUpDown size={11} className="text-slate-400" />
+                    )}
+                  </button>
+                </th>
                 <th className="px-3 py-2">Đơn hàng con (SO)</th>
                 <th className="px-3 py-2">NVGH / Phiếu xuất kho</th>
                 <th className="px-3 py-2 text-center">Tổng SL</th>
@@ -1158,14 +1197,14 @@ export default function DeliveryOrdersPage() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="py-10 text-center text-xs text-slate-500">
+                  <td colSpan={10} className="py-10 text-center text-xs text-slate-500">
                     <Loader2 size={16} className="mr-1.5 inline animate-spin text-sky-600" />
                     Đang tải danh sách Lệnh Giao Hàng...
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={10} className="py-10 text-center text-xs text-slate-400">
                     Chưa có Lệnh Giao Hàng nào. Bấm <strong>&quot;+ Tạo DO từ Đơn hàng&quot;</strong> để bắt đầu.
                   </td>
                 </tr>
@@ -1204,20 +1243,45 @@ export default function DeliveryOrdersPage() {
                         </div>
                       </td>
                       <td className="px-3 py-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-semibold text-slate-800">
-                            {d.store_name || d.customer_name || "—"}
-                          </span>
-                          {d.store_route && (
-                            <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.2 text-[9px] font-bold text-sky-700">
-                              {d.store_route}
-                            </span>
-                          )}
+                        <div className="font-semibold text-slate-800">
+                          {d.store_name || d.customer_name || "—"}
                         </div>
                         <div className="max-w-[220px] truncate text-[10px] text-slate-500">
                           {d.customer_code ? `[${d.customer_code}] ` : ""}
                           {d.customer_address || ""}
                         </div>
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        {d.store_route ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const rt = (d.store_route || "").trim();
+                              setSelectedRoutes((prev) =>
+                                prev.length === 1 && prev[0] === rt ? [] : [rt]
+                              );
+                              setSelectedIds([]);
+                            }}
+                            title="Bấm để lọc nhanh theo tuyến này"
+                            className="inline-block max-w-[130px] truncate rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-700 transition-colors hover:bg-sky-100"
+                          >
+                            {d.store_route}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedRoutes((prev) =>
+                                prev.length === 1 && prev[0] === "__NONE__" ? [] : ["__NONE__"]
+                              );
+                              setSelectedIds([]);
+                            }}
+                            title="Bấm để lọc các DO chưa phân tuyến"
+                            className="inline-block rounded border border-dashed border-amber-300 bg-amber-50/70 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 transition-colors hover:bg-amber-100"
+                          >
+                            Chưa phân tuyến
+                          </button>
+                        )}
                       </td>
                       <td className="px-3 py-2">
                         <div className="max-w-[200px] truncate font-mono text-[10px] text-slate-700">

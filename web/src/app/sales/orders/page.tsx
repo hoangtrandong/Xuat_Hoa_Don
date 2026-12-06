@@ -5184,13 +5184,13 @@ return Array.from(map.values());
                   <table className="min-w-max w-full border-collapse text-xs">
                     <thead className="sticky top-0 z-20 bg-slate-100 shadow-sm">
                       <tr>
-                        <th rowSpan={2} className="sticky left-0 z-30 w-44 min-w-44 max-w-48 border-b border-r border-slate-300 bg-slate-100 px-2.5 py-1.5 text-left text-[11px] font-bold text-slate-700">
+                        <th rowSpan={2} className="sticky left-0 z-30 min-w-[260px] border-b border-r border-slate-300 bg-slate-100 px-2.5 py-1.5 text-left text-[11px] font-bold text-slate-700">
                           Sản phẩm
                         </th>
-                        <th rowSpan={2} className="border-b border-r border-slate-300 px-2 py-1.5 text-center text-[11px] font-bold text-slate-700">
+                        <th rowSpan={2} className="w-12 whitespace-nowrap border-b border-r border-slate-300 px-1.5 py-1.5 text-center text-[11px] font-bold text-slate-700">
                           ĐVT
                         </th>
-                        <th colSpan={2} className="border-b border-r border-slate-300 bg-slate-100 px-2 py-1 text-center text-[11px] font-bold text-slate-700">
+                        <th colSpan={3} className="border-b border-r border-slate-300 bg-slate-100 px-2 py-1 text-center text-[11px] font-bold text-slate-700">
                           Đơn gốc
                         </th>
                         {Array.from({ length: splitCount }, (_, idx) => {
@@ -5213,13 +5213,14 @@ return Array.from(map.values());
                             </th>
                           );
                         })}
-                        <th colSpan={2} className="w-28 border-b border-slate-300 bg-slate-100 px-2 py-1 text-center text-[11px] font-bold text-slate-700">
+                        <th colSpan={3} className="border-b border-slate-300 bg-slate-100 px-2 py-1 text-center text-[11px] font-bold text-slate-700">
                           Âm_Dương
                         </th>
                       </tr>
                       <tr className="bg-slate-100 text-[10px]">
-                        <th className="w-16 whitespace-nowrap border-b border-r border-slate-300 px-2 py-1 text-right font-semibold text-slate-600">SL (T/H)</th>
-                        <th className="w-12 whitespace-nowrap border-b border-r border-slate-300 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">KM</th>
+                        <th className="w-16 whitespace-nowrap border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">Hàng bán</th>
+                        <th className="w-12 whitespace-nowrap border-b border-r border-slate-200 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">Hàng KM</th>
+                        <th className="w-16 whitespace-nowrap border-b border-r border-slate-300 bg-rose-50/50 px-2 py-1 text-right font-semibold text-rose-700">Chiết khấu</th>
                         {Array.from({ length: splitCount }, (_, idx) => (
                           <Fragment key={`sub-${idx}`}>
                             <th className="w-32 whitespace-nowrap border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">Hàng bán</th>
@@ -5227,8 +5228,9 @@ return Array.from(map.values());
                             <th className="w-24 whitespace-nowrap border-b border-r border-slate-300 bg-rose-50/50 px-2 py-1 text-right font-semibold text-rose-700">Chiết khấu</th>
                           </Fragment>
                         ))}
-                        <th className="w-14 whitespace-nowrap border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">SL</th>
-                        <th className="w-14 whitespace-nowrap border-b border-slate-300 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">KM</th>
+                        <th className="w-16 whitespace-nowrap border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">SL</th>
+                        <th className="w-14 whitespace-nowrap border-b border-r border-slate-200 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">KM</th>
+                        <th className="w-16 whitespace-nowrap border-b border-slate-300 bg-rose-50/50 px-2 py-1 text-right font-semibold text-rose-700">CK</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 bg-white">
@@ -5236,7 +5238,7 @@ return Array.from(map.values());
                         const saleLines = selectedSplitOrderGroup.lines.filter((l) => numericValue(l["Số lượng"]) > 0);
                         const promoOnlyLines = selectedSplitOrderGroup.lines.filter((l) => numericValue(l["Số lượng"]) <= 0);
                         const orderedLines = [...saleLines, ...promoOnlyLines];
-                        const totalCols = 6 + splitCount * 3;
+                        const totalCols = 8 + splitCount * 3;
                         return orderedLines.map((line, lineIndex) => {
                           const isFirstPromoRow = saleLines.length > 0 && promoOnlyLines.length > 0 && lineIndex === saleLines.length;
                           const localId = Number(line["_local_id"]);
@@ -5285,8 +5287,11 @@ return Array.from(map.values());
                             <td className="border-r border-slate-200 px-2 py-1.5 text-right align-top font-semibold text-slate-900">
                               <SplitOriginalQuantity quantity={origQty} boxesPerCarton={boxesPerCarton} />
                             </td>
-                            <td className="border-r border-slate-300 bg-amber-50/30 px-2 py-1.5 text-right align-top font-semibold text-amber-800">
+                            <td className="border-r border-slate-200 bg-amber-50/30 px-2 py-1.5 text-right align-top font-semibold text-amber-800">
                               <SplitOriginalQuantity quantity={origPromo} boxesPerCarton={boxesPerCarton} />
+                            </td>
+                            <td className="border-r border-slate-300 bg-rose-50/20 px-2 py-1.5 text-right align-top text-[11px] font-semibold text-rose-700">
+                              {origDisc > 0 ? formatNumber(origDisc) : "0"}
                             </td>
                             {Array.from({ length: splitCount }, (_, splitIdx) => {
                               const cell = allocs[splitIdx] ?? { quantity: 0, promoQuantity: 0 };
@@ -5372,7 +5377,7 @@ return Array.from(map.values());
                                 </button>
                               )}
                             </td>
-                            <td className="bg-amber-50/30 px-2 py-1.5 text-right align-top">
+                            <td className="border-r border-slate-200 bg-amber-50/30 px-2 py-1.5 text-right align-top">
                               <span
                                 className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-bold ${
                                   Math.abs(remPromo) <= 1e-4
@@ -5384,6 +5389,25 @@ return Array.from(map.values());
                               >
                                 {Math.abs(remPromo) <= 1e-4 ? "✓ 0" : remPromo > 0 ? `-${remPromo}` : `+${Math.abs(remPromo)}`}
                               </span>
+                            </td>
+                            <td className="bg-rose-50/20 px-2 py-1.5 text-right align-top">
+                              {(() => {
+                                const sumLineDisc = finRow.reduce((s, f) => s + (f?.discount || 0), 0);
+                                const discDiff = Math.round(sumLineDisc - origDisc);
+                                return (
+                                  <span
+                                    className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-bold ${
+                                      Math.abs(discDiff) < 1
+                                        ? "bg-emerald-100 text-emerald-800"
+                                        : discDiff > 0
+                                          ? "bg-rose-100 text-rose-700"
+                                          : "bg-sky-100 text-sky-800"
+                                    }`}
+                                  >
+                                    {Math.abs(discDiff) < 1 ? "✓ 0" : discDiff > 0 ? `+${formatNumber(discDiff)}` : formatNumber(discDiff)}
+                                  </span>
+                                );
+                              })()}
                             </td>
                             </tr>
                           </Fragment>
@@ -5403,8 +5427,11 @@ return Array.from(map.values());
                         <td className="border-r border-slate-200 px-2 py-1.5 text-right text-[11px]">
                           {selectedSplitOrderGroup.totalQty}
                         </td>
-                        <td className="border-r border-slate-300 bg-amber-50/40 px-2 py-1.5 text-right text-[11px] text-amber-800">
+                        <td className="border-r border-slate-200 bg-amber-50/40 px-2 py-1.5 text-right text-[11px] text-amber-800">
                           {selectedSplitOrderGroup.totalPromoQty}
+                        </td>
+                        <td className="border-r border-slate-300 bg-rose-50/30 px-2 py-1.5 text-right text-[11px] text-rose-700">
+                          {selectedSplitOrderGroup.totalDiscount > 0 ? formatNumber(selectedSplitOrderGroup.totalDiscount) : "0"}
                         </td>
                         {Array.from({ length: splitCount }, (_, splitIdx) => {
                           const totals = splitFinancials.splitTotals[splitIdx] ?? {
@@ -5449,8 +5476,17 @@ return Array.from(map.values());
                                   </div>
                                 )}
                               </td>
-                              <td className={`bg-amber-50/40 px-2 py-1.5 text-right text-[11px] ${totalVarPromo > 0 ? "text-sky-700" : totalVarPromo < 0 ? "text-amber-800" : "text-slate-700"}`}>
+                              <td className={`border-r border-slate-200 bg-amber-50/40 px-2 py-1.5 text-right text-[11px] ${totalVarPromo > 0 ? "text-sky-700" : totalVarPromo < 0 ? "text-amber-800" : "text-slate-700"}`}>
                                 {totalVarPromo > 0 ? `+${totalVarPromo}` : totalVarPromo}
+                              </td>
+                              <td className="bg-rose-50/30 px-2 py-1.5 text-right text-[11px] text-rose-700">
+                                {(() => {
+                                  const totalVarDisc = Math.round(
+                                    splitFinancials.splitTotals.reduce((s, t) => s + t.totalDiscount, 0) -
+                                      selectedSplitOrderGroup.totalDiscount
+                                  );
+                                  return totalVarDisc > 0 ? `+${formatNumber(totalVarDisc)}` : formatNumber(totalVarDisc);
+                                })()}
                               </td>
                             </>
                           );

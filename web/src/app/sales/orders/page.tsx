@@ -4834,14 +4834,14 @@ return Array.from(map.values());
                   {selectedSplitOrderGroup ? (
                     isExactBalanced ? (
                       <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
-                        ✓ Đã phân bổ đủ {selectedSplitOrderGroup.totalQty} SP · Khớp Thực thu {formatVNDFull(origNet)}
+                        ✓ Đã phân bổ đủ {selectedSplitOrderGroup.totalQty} SP · Khớp Thực thu {formatNumber(origNet)}
                       </span>
                     ) : (
                       <>
                         <span className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold ${varianceQty > 0 || netDiff > 0 ? "bg-sky-100 text-sky-800" : "bg-amber-100 text-amber-800"}`}>
                           Đơn Âm_Dương: {varianceQty > 0 ? `+${varianceQty}` : varianceQty} SP
                           {variancePromo !== 0 ? ` · ${variancePromo > 0 ? "+" : ""}${variancePromo} KM` : ""}
-                          {Math.abs(netDiff) >= 1 ? ` · Thực thu: ${netDiff > 0 ? "+" : ""}${formatVNDFull(netDiff)}` : ""}
+                          {Math.abs(netDiff) >= 1 ? ` · Thực thu: ${netDiff > 0 ? "+" : ""}${formatNumber(netDiff)}` : ""}
                         </span>
                       </>
                     )
@@ -4961,9 +4961,9 @@ return Array.from(map.values());
                       />
                     </div>
                     <span className="text-[11px] text-slate-600">
-                      Giá trị gốc: <strong className="text-emerald-700">{formatVNDFull(selectedSplitOrderGroup.totalValue)}</strong>
+                      Giá trị gốc: <strong className="text-emerald-700">{formatNumber(selectedSplitOrderGroup.totalValue)}</strong>
                       {selectedSplitOrderGroup.totalDiscount > 0 && (
-                        <> · CK: <strong className="text-rose-700">{formatVNDFull(selectedSplitOrderGroup.totalDiscount)}</strong></>
+                        <> · CK: <strong className="text-rose-700">{formatNumber(selectedSplitOrderGroup.totalDiscount)}</strong></>
                       )}
                     </span>
                   </div>
@@ -5272,8 +5272,8 @@ return Array.from(map.values());
                               <div className="break-words text-[11px] font-semibold text-slate-900">{prodCode} — {prodName}</div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-slate-500">
                                 {boxesPerCarton && <span>1T={boxesPerCarton}H</span>}
-                                <span className="font-medium text-emerald-700">{formatVNDFull(origVal)}</span>
-                                {origDisc > 0 && <span className="text-rose-700">CK: {formatVNDFull(origDisc)}</span>}
+                                <span className="font-medium text-emerald-700">{formatNumber(origVal)}</span>
+                                {origDisc > 0 && <span className="text-rose-700">CK: {formatNumber(origDisc)}</span>}
                                 {promoCode && <span>CTKM: {promoCode}</span>}
                               </div>
                             </td>
@@ -5302,7 +5302,7 @@ return Array.from(map.values());
                                       />
                                       {cell.quantity > 0 && origVal > 0 && (
                                         <div className="text-right text-[10px] font-semibold text-emerald-700" title="Thành tiền cố định theo đơn giá gốc">
-                                          {formatVNDFull(cellFin.value)}
+                                          {formatNumber(cellFin.value)}
                                         </div>
                                       )}
                                     </div>
@@ -5389,7 +5389,7 @@ return Array.from(map.values());
                         <td className="sticky left-0 z-30 border-r border-slate-300 bg-slate-100 px-2.5 py-1.5 text-right text-[11px]">
                           <div>Tổng cộng</div>
                           <div className="text-[10px] font-normal text-indigo-800">
-                            Thực thu: {formatVNDFull(selectedSplitOrderGroup.totalValue - selectedSplitOrderGroup.totalDiscount)}
+                            Thực thu: {formatNumber(selectedSplitOrderGroup.totalValue - selectedSplitOrderGroup.totalDiscount)}
                           </div>
                         </td>
                         <td className="border-r border-slate-300" />
@@ -5411,14 +5411,14 @@ return Array.from(map.values());
                               <td className="border-r border-slate-200 px-2 py-1.5 text-right text-[11px]">
                                 <div>{totals.totalQty} SP</div>
                                 <div className="text-[10px] text-indigo-800">
-                                  {formatVNDFull(totals.totalValue - totals.totalDiscount)}
+                                  {formatNumber(totals.totalValue - totals.totalDiscount)}
                                 </div>
                               </td>
                               <td className="border-r border-slate-200 bg-amber-50/30 px-2 py-1.5 text-right text-[11px] text-amber-800">
                                 {totals.totalPromoQty}
                               </td>
                               <td className="border-r border-slate-300 bg-rose-50/30 px-2 py-1.5 text-right text-[11px] text-rose-700">
-                                {totals.totalDiscount > 0 ? formatVNDFull(totals.totalDiscount) : "0 ₫"}
+                                {totals.totalDiscount > 0 ? formatNumber(totals.totalDiscount) : "0"}
                               </td>
                             </Fragment>
                           );

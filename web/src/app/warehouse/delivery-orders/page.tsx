@@ -24,7 +24,6 @@ import PageHeader from "@/components/ui/PageHeader";
 import StatCard from "@/components/ui/StatCard";
 import Badge from "@/components/ui/Badge";
 import CreateDeliveryOrdersModal from "@/components/delivery-orders/CreateDeliveryOrdersModal";
-import CreatePositiveAdvanceDOModal from "@/components/delivery-orders/CreatePositiveAdvanceDOModal";
 import DispatchDeliveryOrdersModal from "@/components/delivery-orders/DispatchDeliveryOrdersModal";
 import StockVarianceLedgerModal from "@/components/delivery-orders/StockVarianceLedgerModal";
 import DeliveryOrderDetailModal, {
@@ -282,10 +281,7 @@ export default function DeliveryOrdersPage() {
 
   const session = useAuthSession();
   const [onlyMyOrders, setOnlyMyOrders] = useState(false);
-  const [varianceFilter, setVarianceFilter] = useState<"ALL" | "NEGATIVE_HOLD" | "POSITIVE_ADVANCE" | "PENDING_APPROVAL">("ALL");
-  const [detailInitialSplitNegative, setDetailInitialSplitNegative] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [showPositiveAdvanceModal, setShowPositiveAdvanceModal] = useState(false);
   const [showVarianceLedgerModal, setShowVarianceLedgerModal] = useState(false);
   const [showSuggestionsModal, setShowSuggestionsModal] = useState(false);
   const [suggestionSearch, setSuggestionSearch] = useState("");
@@ -441,10 +437,6 @@ export default function DeliveryOrdersPage() {
       if (activeTab === "DELIVERED" && o.status !== "DELIVERED") return false;
       if (activeTab === "ISSUES" && !["PARTIAL_DELIVERED", "FAILED"].includes(o.status)) return false;
       if (activeTab === "MASTER" && !o.is_master) return false;
-
-      if (varianceFilter === "NEGATIVE_HOLD" && o.variance_type !== "NEGATIVE_HOLD") return false;
-      if (varianceFilter === "POSITIVE_ADVANCE" && o.variance_type !== "POSITIVE_ADVANCE") return false;
-      if (varianceFilter === "PENDING_APPROVAL" && o.approval_status !== "PENDING_APPROVAL") return false;
 
       if (onlyMyOrders) {
         const meUser = (session.username || "").trim().toLowerCase();
@@ -685,29 +677,6 @@ export default function DeliveryOrdersPage() {
                 Bố trí NVGH &amp; Check FEFO ({selectedRecords.length})
               </button>
             )}
-            <div className="inline-flex items-center rounded border border-slate-300 bg-white p-0.5 text-[11px] font-semibold">
-              {(
-                [
-                  ["ALL", "Tất cả"],
-                  ["NEGATIVE_HOLD", "Âm kho"],
-                  ["POSITIVE_ADVANCE", "Dương kho"],
-                  ["PENDING_APPROVAL", "Chờ duyệt"],
-                ] as const
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => setVarianceFilter(val)}
-                  className={`rounded px-2 py-1 transition-colors ${
-                    varianceFilter === val
-                      ? "bg-[#14263d] text-white"
-                      : "text-slate-600 hover:bg-slate-100"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
             <button
               type="button"
               onClick={() => setOnlyMyOrders((v) => !v)}
@@ -726,14 +695,6 @@ export default function DeliveryOrdersPage() {
               className="inline-flex items-center gap-1.5 rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
             >
               Sổ Âm/Dương kho
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowPositiveAdvanceModal(true)}
-              className="inline-flex items-center gap-1.5 rounded border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100"
-            >
-              <Plus size={13} />
-              Xuất Dương kho
             </button>
             <button
               type="button"
@@ -1293,58 +1254,16 @@ export default function DeliveryOrdersPage() {
                       <td className="px-3 py-2 text-right font-bold text-slate-800">
                         {formatVNDFull(d.total_amount)}
                       </td>
-                      <td className="px-3 py-2">
-                        <div className="flex flex-wrap items-center gap-1">
-                          {renderStatusBadge(d.status)}
-                          {d.variance_type === "NEGATIVE_HOLD" && (
-                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                              Âm kho
-                            </span>
-                          )}
-                          {d.variance_type === "POSITIVE_ADVANCE" && (
-                            <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
-                              Dương kho
-                            </span>
-                          )}
-                          {d.variance_type === "POSITIVE_OFFSET" && (
-                            <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                              Đã bù DK
-                            </span>
-                          )}
-                          {d.approval_status === "PENDING_APPROVAL" && (
-                            <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                              Chờ duyệt
-                            </span>
-                          )}
-                        </div>
-                      </td>
+                      <td className="px-3 py-2">{renderStatusBadge(d.status)}</td>
                       <td className="px-3 py-2 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          {d.status === "DRAFT" && (d.variance_type || "NORMAL") === "NORMAL" && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDetailInitialSplitNegative(true);
-                                setDetailDO(d);
-                              }}
-                              className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
-                              title="Tách nhanh phần không giao thành Âm kho"
-                            >
-                              Báo Âm kho
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDetailInitialSplitNegative(false);
-                              setDetailDO(d);
-                            }}
-                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                          >
-                            <Eye size={12} />
-                            Chi tiết / In
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setDetailDO(d)}
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Eye size={12} />
+                          Chi tiết / In
+                        </button>
                       </td>
                     </tr>
                   );
@@ -1381,24 +1300,9 @@ export default function DeliveryOrdersPage() {
 
       {/* Modal Chi tiết DO / Tách / Hủy gộp / In / Cập nhật giao */}
       <DeliveryOrderDetailModal
-        key={detailDO ? `${detailDO.id}-${detailInitialSplitNegative ? "neg" : "view"}` : "closed"}
         record={detailDO}
-        initialSplitNegative={detailInitialSplitNegative}
-        onClose={() => {
-          setDetailDO(null);
-          setDetailInitialSplitNegative(false);
-        }}
+        onClose={() => setDetailDO(null)}
         onUpdated={(msg) => {
-          setToast(msg);
-          void loadData();
-        }}
-      />
-
-      {/* Modal Tạo Lệnh Xuất Dương kho */}
-      <CreatePositiveAdvanceDOModal
-        open={showPositiveAdvanceModal}
-        onClose={() => setShowPositiveAdvanceModal(false)}
-        onCreated={(msg) => {
           setToast(msg);
           void loadData();
         }}

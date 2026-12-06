@@ -1375,9 +1375,10 @@ def dispatch_dos_to_delivery_request(
         if not d_locked:
             continue
         d_locked.delivery_request_id = dr.id
-        d_locked.employee_id = emp.id
-        d_locked.employee_code = emp.code
-        d_locked.employee_name = emp.name
+        if d_locked.employee_id is None:
+            d_locked.employee_id = emp.id
+            d_locked.employee_code = emp.code
+            d_locked.employee_name = emp.name
         d_locked.status = "ASSIGNED"
         d_locked.updated_at = now
         for src in d_locked.sources:
@@ -2459,3 +2460,47 @@ def bulk_cancel_draft_dos(
         d.updated_at = now
     db.commit()
     return {"cancelled_count": len(rows)}
+
+
+def bulk_assign_employee_to_dos(
+    db: Session,
+    delivery_order_ids: list[int],
+    employee_id: int | None = None,
+    performed_by: str | None = None,
+) -> dict[str, Any]:
+    """Gán (hoặc gỡ) Nhân viên giao hàng hàng loạt cho các DO đang ở trạng thái DRAFT (chưa xuất kho)."""
+    unique_ids = list(dict.fromkeys(delivery_order_ids))
+    if not unique_ids:
+        raise ValueError("Vui lòng chọn ít nhất 1 Lệnh Giao Hàng.")
+
+    emp = db.get(Employee, employee_id) if employee_id is not None else None
+    if employee_id is not None and not emp:
+        raise ValueError("Không tìm thấy nhân viên giao hàng.")
+
+    rows = db.scalars(
+        select(DeliveryOrder)
+        .where(
+            DeliveryOrder.id.in_(unique_ids),
+            DeliveryOrder.status == "DRAFT",
+            DeliveryOrder.delivery_request_id.is_(None),
+        )
+        .with_for_update()
+    ).all()
+    if not rows:
+        raise ValueError("Không có Lệnh Giao Hàng nào ở trạng thái Mới tạo (DRAFT) để gán NVGH.")
+
+    now = datetime.utcnow()
+    emp_name = (getattr(emp, "full_name", None) or getattr(emp, "name", None) or emp.code) if emp else None
+    for d in rows:
+        d.employee_id = emp.id if emp else None
+        d.employee_code = emp.code if emp else None
+        d.employee_name = emp_name
+        d.updated_at = now
+
+    db.commit()
+    return {
+        "updated_count": len(rows),
+        "employee_id": emp.id if emp else None,
+        "employee_code": emp.code if emp else None,
+        "employee_name": emp_name,
+    }

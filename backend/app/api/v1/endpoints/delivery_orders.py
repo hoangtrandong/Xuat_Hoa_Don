@@ -8,6 +8,7 @@ from app.core.database import get_db
 from app.models.user import User
 from app.schemas.delivery_order import (
     ApproveVarianceDORequest,
+    BulkAssignEmployeeRequest,
     BulkCancelDraftDOsRequest,
     CreateDOFromOrdersRequest,
     CreatePositiveAdvanceDORequest,
@@ -319,6 +320,23 @@ def dispatch_dos_to_request(
             note=payload.note,
             created_by=current_user.username,
             submit_to_warehouse=payload.submit_to_warehouse,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/bulk-assign-employee")
+def bulk_assign_employee_to_dos(
+    payload: BulkAssignEmployeeRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return service.bulk_assign_employee_to_dos(
+            db,
+            delivery_order_ids=payload.delivery_order_ids,
+            employee_id=payload.employee_id,
+            performed_by=current_user.username,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

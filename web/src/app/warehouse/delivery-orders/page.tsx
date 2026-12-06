@@ -27,6 +27,7 @@ import PageHeader from "@/components/ui/PageHeader";
 import StatCard from "@/components/ui/StatCard";
 import Badge from "@/components/ui/Badge";
 import CreateDeliveryOrdersModal from "@/components/delivery-orders/CreateDeliveryOrdersModal";
+import BulkAssignDriverModal from "@/components/delivery-orders/BulkAssignDriverModal";
 import DispatchDeliveryOrdersModal from "@/components/delivery-orders/DispatchDeliveryOrdersModal";
 import StockVarianceLedgerModal from "@/components/delivery-orders/StockVarianceLedgerModal";
 import DeliveryOrderDetailModal, {
@@ -286,6 +287,7 @@ export default function DeliveryOrdersPage() {
   const session = useAuthSession();
   const [onlyMyOrders, setOnlyMyOrders] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showBulkAssignModal, setShowBulkAssignModal] = useState(false);
   const [showVarianceLedgerModal, setShowVarianceLedgerModal] = useState(false);
   const [showSuggestionsModal, setShowSuggestionsModal] = useState(false);
   const [suggestionSearch, setSuggestionSearch] = useState("");
@@ -687,11 +689,123 @@ export default function DeliveryOrdersPage() {
               <>
                 <button
                   type="button"
+                  onClick={() => setShowBulkAssignModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                >
+                  Gán NVGH ({selectedRecords.length})
+                </button>
+                <button
+                  type="button"
                   onClick={() => setDispatchDOs(selectedRecords)}
                   className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
                   <Truck size={13} />
-                  Bố trí NVGH &amp; Check FEFO ({selectedRecords.length})
+                  Check FEFO &amp; Xuất Tổng ({selectedRecords.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const win = window.open("", "_blank", "width=1024,height=760");
+                    if (!win) return;
+                    // Phần 1: Gom tổng theo Mã SP
+                    const skuMap = new Map<string, { sku: string; name: string; unit: string; bpc: number; qty: number; amount: number }>();
+                    for (const d of selectedRecords) {
+                      for (const it of d.items || []) {
+                        const key = (it.invoice_product_code || it.sku || "").trim().toUpperCase();
+                        const prev = skuMap.get(key) || {
+                          sku: it.invoice_product_code || it.sku,
+                          name: it.invoice_product_name || it.product_name,
+                          unit: it.unit_name || "ĐV",
+                          bpc: it.effective_boxes_per_carton || it.boxes_per_carton || 1,
+                          qty: 0,
+                          amount: 0,
+                        };
+                        prev.qty += Number(it.quantity || 0);
+                        prev.amount += Number(it.amount || 0);
+                        skuMap.set(key, prev);
+                      }
+                    }
+                    const totalRowsHtml = Array.from(skuMap.values())
+                      .map((r, idx) => {
+                        const cartons = r.bpc > 1 ? Math.floor(r.qty / r.bpc) : 0;
+                        const loose = r.bpc > 1 ? r.qty % r.bpc : r.qty;
+                        return `<tr>
+                          <td style="text-align:center">${idx + 1}</td>
+                          <td style="font-family:monospace;font-weight:700">${r.sku}</td>
+                          <td>${r.name}</td>
+                          <td style="text-align:center">${r.unit}</td>
+                          <td style="text-align:center;font-weight:700">${r.bpc > 1 ? `${cartons}T / ${loose}L` : r.qty}</td>
+                          <td style="text-align:right;font-weight:700">${r.qty.toLocaleString("vi-VN")}</td>
+                        </tr>`;
+                      })
+                      .join("");
+
+                    // Phần 2: Gom theo từng NVGH
+                    const byDriver = new Map<string, DeliveryOrderRecord[]>();
+                    for (const d of selectedRecords) {
+                      const dKey = d.employee_code ? `${d.employee_code} - ${d.employee_name || ""}` : "Chưa gán NVGH";
+                      const list = byDriver.get(dKey) || [];
+                      list.push(d);
+                      byDriver.set(dKey, list);
+                    }
+                    const driverSectionsHtml = Array.from(byDriver.entries())
+                      .map(([driverLabel, dos]) => {
+                        const rows = dos
+                          .map((d, idx) => {
+                            const itemsText = (d.items || [])
+                              .map((it) => `${it.sku}: ${it.quantity}`)
+                              .join(" | ");
+                            return `<tr>
+                              <td style="text-align:center">${idx + 1}</td>
+                              <td style="font-family:monospace;font-weight:700">${d.code}</td>
+                              <td><strong>${d.store_name || d.customer_name || ""}</strong><br/><span style="font-size:10px;color:#555">${d.customer_address || ""}</span></td>
+                              <td style="font-size:11px">${itemsText}</td>
+                              <td style="text-align:right;font-weight:700">${Number(d.total_qty || 0).toLocaleString("vi-VN")}</td>
+                              <td style="text-align:right;font-weight:700">${Number(d.total_amount || 0).toLocaleString("vi-VN")}</td>
+                            </tr>`;
+                          })
+                          .join("");
+                        const sumQty = dos.reduce((s, d) => s + Number(d.total_qty || 0), 0);
+                        const sumAmt = dos.reduce((s, d) => s + Number(d.total_amount || 0), 0);
+                        return `<div style="page-break-before:always;margin-top:20px">
+                          <h3 style="margin:0 0 6px;font-size:15px;text-transform:uppercase">BẢNG PHÂN CHIA HÀNG — NVGH: ${driverLabel} (${dos.length} DO)</h3>
+                          <table>
+                            <thead><tr><th>TT</th><th>Mã DO</th><th>Cửa hàng / Địa chỉ</th><th>Chi tiết hàng</th><th>Tổng SL</th><th>Thành tiền</th></tr></thead>
+                            <tbody>${rows}</tbody>
+                            <tfoot><tr><td colspan="4" style="text-align:right;font-weight:700">TỔNG CỘNG NVGH</td><td style="text-align:right;font-weight:700">${sumQty.toLocaleString("vi-VN")}</td><td style="text-align:right;font-weight:700">${sumAmt.toLocaleString("vi-VN")}</td></tr></tfoot>
+                          </table>
+                          <div style="display:flex;justify-content:space-between;margin-top:24px;font-size:12px">
+                            <div><strong>Thủ kho giao hàng</strong><br/>(Ký, ghi rõ họ tên)</div>
+                            <div><strong>NVGH nhận hàng: ${driverLabel}</strong><br/>(Ký, ghi rõ họ tên)</div>
+                          </div>
+                        </div>`;
+                      })
+                      .join("");
+
+                    win.document.write(`<html><head><title>Phiếu Xuất Kho Tổng & Phân Chia NVGH</title>
+                      <style>
+                        body{font-family:Arial,sans-serif;font-size:12px;color:#111;padding:16px}
+                        table{width:100%;border-collapse:collapse;margin-top:8px}
+                        th,td{border:1px solid #444;padding:5px 7px}
+                        th{background:#eef2f7;font-size:11px}
+                        @media print{.no-print{display:none}}
+                      </style></head><body>
+                      <div class="no-print" style="margin-bottom:12px;text-align:right">
+                        <button onclick="window.print()" style="padding:6px 14px;background:#0284c7;color:#fff;border:none;border-radius:4px;font-weight:700;cursor:pointer">In ngay (Phiếu Tổng + Chia NVGH)</button>
+                      </div>
+                      <h2 style="margin:0 0 4px;text-align:center">PHIẾU XUẤT KHO TỔNG (SOẠN HÀNG)</h2>
+                      <p style="margin:0 0 10px;text-align:center;font-size:11px">Ngày in: ${new Date().toLocaleString("vi-VN")} · Tổng số DO: ${selectedRecords.length} · Số NVGH: ${byDriver.size}</p>
+                      <table>
+                        <thead><tr><th>TT</th><th>Mã SP</th><th>Tên sản phẩm</th><th>ĐVT</th><th>Quy cách (T/L)</th><th>Tổng SL</th></tr></thead>
+                        <tbody>${totalRowsHtml}</tbody>
+                      </table>
+                      ${driverSectionsHtml}
+                    </body></html>`);
+                    win.document.close();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100"
+                >
+                  In Phiếu Tổng + Chia NVGH
                 </button>
                 <button
                   type="button"
@@ -1437,6 +1551,18 @@ export default function DeliveryOrdersPage() {
       <StockVarianceLedgerModal
         open={showVarianceLedgerModal}
         onClose={() => setShowVarianceLedgerModal(false)}
+      />
+
+      {/* Modal Gán NVGH hàng loạt */}
+      <BulkAssignDriverModal
+        open={showBulkAssignModal}
+        deliveryOrderIds={selectedIds}
+        onClose={() => setShowBulkAssignModal(false)}
+        onAssigned={(msg) => {
+          setToast(msg);
+          setSelectedIds([]);
+          void loadData();
+        }}
       />
 
       {/* Modal Danh sách Gợi ý gộp DO Tổng */}

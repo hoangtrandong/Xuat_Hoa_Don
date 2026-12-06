@@ -363,3 +363,8 @@ class BulkCancelDraftDOsRequest(BaseModel):
     delivery_order_ids: Optional[List[int]] = None
     before_date: Optional[date] = None
     reason: Optional[str] = Field(default=None, max_length=255)
+
+
+class BulkAssignEmployeeRequest(BaseModel):
+    delivery_order_ids: List[int] = Field(min_length=1)
+    employee_id: Optional[int] = None  # None = gỡ NVGH

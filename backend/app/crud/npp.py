@@ -26,7 +26,7 @@ def canonical_product_id(db: Session, product_id: int) -> int:
         .where(ProductGroupItem.product_id == product_id)
     )
     if representative_id is None:
-        raise ValueError(f"SKU {product.sku} chưa thuộc nhóm mã NPP. Hãy gán mã NPP cho SKU này trước.")
+        return product_id
     return representative_id
 
 

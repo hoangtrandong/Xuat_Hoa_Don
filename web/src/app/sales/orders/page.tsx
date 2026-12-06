@@ -5218,14 +5218,14 @@ return Array.from(map.values());
                         </th>
                       </tr>
                       <tr className="bg-slate-100 text-[10px]">
-                        <th className="w-16 whitespace-nowrap border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">Hàng bán</th>
-                        <th className="w-12 whitespace-nowrap border-b border-r border-slate-200 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">Hàng KM</th>
-                        <th className="w-16 whitespace-nowrap border-b border-r border-slate-300 bg-rose-50/50 px-2 py-1 text-right font-semibold text-rose-700">Chiết khấu</th>
+                        <th className="w-16 whitespace-nowrap border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">SL</th>
+                        <th className="w-12 whitespace-nowrap border-b border-r border-slate-200 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">KM</th>
+                        <th className="w-16 whitespace-nowrap border-b border-r border-slate-300 bg-rose-50/50 px-2 py-1 text-right font-semibold text-rose-700">CK</th>
                         {Array.from({ length: splitCount }, (_, idx) => (
                           <Fragment key={`sub-${idx}`}>
-                            <th className="w-32 whitespace-nowrap border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">Hàng bán</th>
-                            <th className="w-28 whitespace-nowrap border-b border-r border-slate-200 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">Hàng KM</th>
-                            <th className="w-24 whitespace-nowrap border-b border-r border-slate-300 bg-rose-50/50 px-2 py-1 text-right font-semibold text-rose-700">Chiết khấu</th>
+                            <th className="w-32 whitespace-nowrap border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">SL</th>
+                            <th className="w-28 whitespace-nowrap border-b border-r border-slate-200 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">KM</th>
+                            <th className="w-24 whitespace-nowrap border-b border-r border-slate-300 bg-rose-50/50 px-2 py-1 text-right font-semibold text-rose-700">CK</th>
                           </Fragment>
                         ))}
                         <th className="w-16 whitespace-nowrap border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">SL</th>

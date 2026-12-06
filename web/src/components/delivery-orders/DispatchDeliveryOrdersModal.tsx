@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -112,7 +112,59 @@ export default function DispatchDeliveryOrdersModal({
   const [submitToWarehouse, setSubmitToWarehouse] = useState(true);
 
   const [preview, setPreview] = useState<DispatchPreview | null>(null);
+  const [droppedIds, setDroppedIds] = useState<number[]>([]);
   const [checkingFefo, setCheckingFefo] = useState(false);
+
+  const activeDOs = useMemo(
+    () => selectedDOs.filter((d) => !droppedIds.includes(d.id)),
+    [selectedDOs, droppedIds]
+  );
+
+  // Thuật toán FIFO: sắp xếp DO cũ nhất trước, trừ dần tồn kho khả dụng, đề xuất bỏ các DO ngày mới bị thiếu hàng
+  const fifoDropSuggestions = useMemo(() => {
+    if (!preview || !preview.items.some((it) => it.shortage_quantity > 0)) return [];
+    const availBySku = new Map<string, number>();
+    const skuToCanonical = new Map<string, string>();
+    for (const pItem of preview.items) {
+      const canon = (pItem.sku || "").trim().toUpperCase();
+      availBySku.set(canon, Number(pItem.available_quantity || 0));
+      skuToCanonical.set(canon, canon);
+      for (const dmsSku of pItem.source_dms_skus || []) {
+        skuToCanonical.set((dmsSku || "").trim().toUpperCase(), canon);
+      }
+    }
+    const sorted = [...activeDOs].sort((a, b) => {
+      const da = a.planned_date || a.created_at || "";
+      const db = b.planned_date || b.created_at || "";
+      if (da !== db) return da.localeCompare(db);
+      return a.id - b.id;
+    });
+    const toDrop: Array<{ doRec: DeliveryOrderRecord; shortSkus: string[] }> = [];
+    for (const d of sorted) {
+      const needByCanon = new Map<string, number>();
+      for (const it of d.items || []) {
+        const rawKey = (it.invoice_product_code || it.sku || "").trim().toUpperCase();
+        const canon = skuToCanonical.get(rawKey) || rawKey;
+        needByCanon.set(canon, (needByCanon.get(canon) || 0) + Number(it.quantity || 0));
+      }
+      const shortSkus: string[] = [];
+      for (const [canon, need] of needByCanon.entries()) {
+        const avail = availBySku.get(canon);
+        if (avail !== undefined && need > avail) {
+          shortSkus.push(`${canon} (cần ${need}, còn ${avail})`);
+        }
+      }
+      if (shortSkus.length > 0) {
+        toDrop.push({ doRec: d, shortSkus });
+      } else {
+        for (const [canon, need] of needByCanon.entries()) {
+          const avail = availBySku.get(canon);
+          if (avail !== undefined) availBySku.set(canon, avail - need);
+        }
+      }
+    }
+    return toDrop;
+  }, [preview, activeDOs]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
@@ -120,6 +172,7 @@ export default function DispatchDeliveryOrdersModal({
     if (selectedDOs.length === 0) return;
     setError("");
     setPreview(null);
+    setDroppedIds([]);
     setSubmitToWarehouse(true);
     const routes = Array.from(
       new Set(
@@ -164,7 +217,7 @@ export default function DispatchDeliveryOrdersModal({
   }, [selectedDOs.length]);
 
   const runStockAndFefoCheck = useCallback(async () => {
-    if (selectedDOs.length === 0 || !warehouseId) {
+    if (activeDOs.length === 0 || !warehouseId) {
       setPreview(null);
       return;
     }
@@ -175,7 +228,7 @@ export default function DispatchDeliveryOrdersModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          delivery_order_ids: selectedDOs.map((d) => d.id),
+          delivery_order_ids: activeDOs.map((d) => d.id),
           warehouse_id: Number(warehouseId),
           employee_id: employeeId ? Number(employeeId) : undefined,
         }),
@@ -191,18 +244,18 @@ export default function DispatchDeliveryOrdersModal({
     } finally {
       setCheckingFefo(false);
     }
-  }, [selectedDOs, warehouseId, employeeId]);
+  }, [activeDOs, warehouseId, employeeId]);
 
   useEffect(() => {
-    if (selectedDOs.length === 0 || !warehouseId) return;
+    if (activeDOs.length === 0 || !warehouseId) return;
     void runStockAndFefoCheck();
-  }, [selectedDOs.length, warehouseId, employeeId, runStockAndFefoCheck]);
+  }, [activeDOs.length, warehouseId, employeeId, runStockAndFefoCheck]);
 
   if (selectedDOs.length === 0) return null;
 
-  const totalQty = selectedDOs.reduce((s, d) => s + Number(d.total_qty || 0), 0);
-  const totalAmount = selectedDOs.reduce((s, d) => s + Number(d.total_amount || 0), 0);
-  const totalOrders = selectedDOs.reduce((s, d) => s + Number(d.order_count || d.sources.length || 1), 0);
+  const totalQty = activeDOs.reduce((s, d) => s + Number(d.total_qty || 0), 0);
+  const totalAmount = activeDOs.reduce((s, d) => s + Number(d.total_amount || 0), 0);
+  const totalOrders = activeDOs.reduce((s, d) => s + Number(d.order_count || d.sources.length || 1), 0);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -221,7 +274,7 @@ export default function DispatchDeliveryOrdersModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          delivery_order_ids: selectedDOs.map((d) => d.id),
+          delivery_order_ids: activeDOs.map((d) => d.id),
           warehouse_id: Number(warehouseId),
           employee_id: Number(employeeId),
           route_code: routeCode.trim() || undefined,
@@ -343,6 +396,40 @@ export default function DispatchDeliveryOrdersModal({
               />
             </div>
           </div>
+
+          {/* Gợi ý FIFO: ưu tiên DO ngày cũ, tự động bỏ DO ngày mới bị thiếu tồn */}
+          {fifoDropSuggestions.length > 0 && (
+            <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold">
+                  Gợi ý FIFO (Ưu tiên đơn cũ trước): Đề xuất bỏ {fifoDropSuggestions.length} DO ngày mới bị thiếu hàng
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDroppedIds((prev) => [
+                      ...prev,
+                      ...fifoDropSuggestions.map((x) => x.doRec.id),
+                    ])
+                  }
+                  className="rounded bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+                >
+                  Bỏ {fifoDropSuggestions.length} DO thiếu hàng &amp; Check lại FEFO
+                </button>
+              </div>
+              <div className="max-h-28 overflow-y-auto space-y-1 text-[11px]">
+                {fifoDropSuggestions.map(({ doRec, shortSkus }) => (
+                  <div key={doRec.id} className="flex flex-wrap items-center justify-between gap-1 rounded bg-white/70 px-2 py-1">
+                    <span>
+                      <strong className="font-mono">{doRec.code}</strong> ({doRec.planned_date || "—"}) —{" "}
+                      {doRec.store_name || doRec.customer_name || ""}
+                    </span>
+                    <span className="font-medium text-rose-700">{shortSkus.join(", ")}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Kiểm tra hạn mức công nợ NVGH */}
           {preview?.employee_debt && (

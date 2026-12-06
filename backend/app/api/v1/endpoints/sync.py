@@ -169,6 +169,7 @@ class SplitOrderTarget(BaseModel):
     delivery_employee_code: str | None = Field(default=None, max_length=20)
     debt_target: str | None = Field(default=None, pattern="^DELIVERY$")
     delivery_recipient: bool = False
+    is_variance_order: bool = False
     items: list[SplitOrderItemAllocation] = Field(default_factory=list)
 
 
@@ -179,6 +180,7 @@ class SplitOrderRequest(BaseModel):
     auto_assign_remainder_to_staff: bool = False
     auto_assign_remainder_to_delivery: bool = False
     auto_assign_remainder_to_delivery_customer: bool = False
+    allow_variance_remainder: bool = False
     remainder_delivery_employee_code: str | None = Field(default=None, max_length=20)
 
 
@@ -457,6 +459,7 @@ def _prepare_split_vinamilk_order(
     payload: SplitOrderRequest,
     ignore_split_request_id: int | None = None,
     is_admin: bool = True,
+    actor_username: str | None = None,
 ) -> dict[str, Any]:
     source_order_number = (payload.source_order_number or payload.order_number or "").strip()
     if not source_order_number:
@@ -562,12 +565,21 @@ def _prepare_split_vinamilk_order(
         alloc_by_split.append(split_map)
 
     remainder_map: dict[int, tuple[float, float]] = {}
+    variance_map: dict[int, tuple[float, float]] = {}
     for s_id, s_row in source_by_id.items():
         raw = s_row.raw_payload if isinstance(s_row.raw_payload, dict) else {}
         orig_qty = _float_from_payload(raw, ("Số lượng", "quantity", "qty"))
         orig_promo = _float_from_payload(raw, ("Số lượng KM", "promotionQuantity", "freeQuantity", "giftQuantity"))
         got_qty = sum_qty.get(s_id, 0.0)
         got_promo = sum_promo.get(s_id, 0.0)
+        if payload.allow_variance_remainder:
+            # Công thức chuẩn: Lượng Âm_Dương = Tổng SL các đơn con thực giao - SL đơn gốc
+            # (> 0 là Dương kho, < 0 là Âm kho)
+            delta_q = round(got_qty - orig_qty, 4)
+            delta_p = round(got_promo - orig_promo, 4)
+            if abs(delta_q) > 1e-6 or abs(delta_p) > 1e-6:
+                variance_map[s_id] = (delta_q, delta_p)
+            continue
         if got_qty - orig_qty > 1e-6:
             raise HTTPException(
                 status_code=400,
@@ -594,6 +606,26 @@ def _prepare_split_vinamilk_order(
                     )
             else:
                 remainder_map[s_id] = (rem_q, rem_p)
+
+    if variance_map:
+        var_split_idx = len(effective_splits)
+        for s_id, (delta_q, delta_p) in variance_map.items():
+            s_row = source_by_id[s_id]
+            raw = s_row.raw_payload if isinstance(s_row.raw_payload, dict) else {}
+            orig_qty = _float_from_payload(raw, ("Số lượng", "quantity", "qty"))
+            orig_val = _float_from_payload(raw, ("Giá trị", "totalValue", "total", "amount"))
+            unit_val = (orig_val / orig_qty) if orig_qty > 0 else 0.0
+            delta_val = round(unit_val * delta_q)
+            custom_val_by_split_item[(var_split_idx, s_id)] = delta_val
+        effective_splits.append(
+            SplitOrderTarget(
+                is_variance_order=True,
+                staff_code=(actor_username or "").strip() or None,
+                staff_name=(actor_username or "").strip() or None,
+                items=[],
+            )
+        )
+        alloc_by_split.append(variance_map)
 
     if remainder_map:
         staff_split_idx = len(effective_splits)
@@ -758,12 +790,20 @@ def _prepare_split_vinamilk_order(
         split_map = alloc_by_split[split_idx]
         split_target = effective_splits[split_idx]
         is_staff_debt = bool(split_target.is_staff_debt)
+        is_variance_order = bool(split_target.is_variance_order)
         chosen_cust_code = (split_target.customer_code or "").strip()
         chosen_cust_name = (split_target.customer_name or "").strip()
         chosen_cust_addr = (split_target.customer_address or "").strip()
         delivery_employee = delivery_employees.get((split_target.delivery_employee_code or "").strip().upper())
 
-        if split_target.delivery_recipient:
+        if is_variance_order:
+            staff_code_val = (split_target.staff_code or actor_username or default_staff_code or "").strip()
+            staff_name_val = (split_target.staff_name or actor_username or default_staff_name or "").strip()
+            chosen_cust_code = f"AMDUONG-{staff_code_val}" if staff_code_val else "AMDUONG"
+            staff_label = staff_name_val or staff_code_val or "NVBH"
+            chosen_cust_name = f"NVBH: {staff_label} — Đơn Âm_Dương"
+            chosen_cust_addr = "Đơn Âm_Dương (Không tạo Lệnh Giao Hàng)"
+        elif split_target.delivery_recipient:
             if delivery_employee is None:
                 raise HTTPException(status_code=400, detail="Vui lòng chọn NVGH nhận phần thiếu.")
             chosen_cust_code = f"NVGH-{delivery_employee.code}"
@@ -802,7 +842,14 @@ def _prepare_split_vinamilk_order(
 
         final_cust_code = chosen_cust_code or orig_cust_code
         final_cust_name = chosen_cust_name or orig_cust_name
-        status_label = ("Đơn Tách (Nợ NVGH)" if split_target.debt_target == "DELIVERY" else "Đơn Tách (Nợ NVBH)") if is_staff_debt else "Đơn Tách"
+        if is_variance_order:
+            status_label = "Đơn Âm_Dương"
+        elif is_staff_debt:
+            status_label = "Đơn Tách (Nợ NVGH)" if split_target.debt_target == "DELIVERY" else "Đơn Tách (Nợ NVBH)"
+        elif payload.allow_variance_remainder:
+            status_label = "Đã duyệt kho"
+        else:
+            status_label = "Đơn Tách"
 
         resolved_targets.append({
             "new_order_number": new_order_num,
@@ -810,6 +857,7 @@ def _prepare_split_vinamilk_order(
             "customer_name": final_cust_name,
             "customer_address": chosen_cust_addr,
             "is_staff_debt": is_staff_debt,
+            "is_variance_order": is_variance_order,
             "delivery_recipient": split_target.delivery_recipient,
             "status_label": status_label,
             "delivery_employee_code": delivery_employee.code if delivery_employee else "",
@@ -902,6 +950,7 @@ def _split_vinamilk_order(
         payload,
         ignore_split_request_id=ignore_split_request_id,
         is_admin=is_admin,
+        actor_username=actor,
     )
     source_order_number: str = prepared["source_order_number"]
     source_by_id: dict[int, VinamilkOrderSnapshot] = prepared["source_by_id"]
@@ -915,6 +964,7 @@ def _split_vinamilk_order(
         new_order_num = target_info["new_order_number"]
         split_map = alloc_by_split[split_idx]
         is_staff_debt = bool(target_info["is_staff_debt"])
+        is_variance_order = bool(target_info.get("is_variance_order", False))
         final_cust_code = target_info["customer_code"]
         final_cust_name = target_info["customer_name"]
         chosen_cust_addr = target_info["customer_address"]
@@ -922,8 +972,12 @@ def _split_vinamilk_order(
 
         for s_id, s_row in source_by_id.items():
             q, p = split_map.get(s_id, (0.0, 0.0))
-            if q <= 0 and p <= 0:
-                continue
+            if is_variance_order:
+                if abs(q) <= 1e-6 and abs(p) <= 1e-6:
+                    continue
+            else:
+                if q <= 0 and p <= 0:
+                    continue
             val, disc, voucher = line_financials.get((split_idx, s_id), (0.0, 0.0, 0.0))
             base_raw = dict(s_row.raw_payload) if isinstance(s_row.raw_payload, dict) else {}
             fmt_q = _format_qty_value(q)
@@ -966,6 +1020,12 @@ def _split_vinamilk_order(
             base_raw["Mã NVGH"] = target_info["delivery_employee_code"]
             base_raw["Tên NVGH"] = target_info["delivery_employee_name"]
             base_raw["_is_staff_debt"] = is_staff_debt
+            if is_variance_order:
+                base_raw["_is_variance_order"] = True
+                base_raw["_variance_qty"] = q
+                base_raw["_variance_promo_qty"] = p
+                base_raw["_variance_amount"] = val
+                base_raw["Lượng Âm_Dương"] = q
             if target_info["delivery_recipient"]:
                 base_raw["_delivery_recipient"] = True
                 base_raw["_order_type"] = "001-Xuất hàng"
@@ -1007,10 +1067,15 @@ def _split_vinamilk_order(
     db.commit()
     try:
         from app.services.delivery_order_service import sync_dos_after_split_or_merge
+        do_eligible_order_numbers = [
+            t["new_order_number"]
+            for t in resolved_targets
+            if not t.get("is_variance_order")
+        ]
         sync_dos_after_split_or_merge(
             db,
             old_order_numbers=[source_order_number],
-            new_order_numbers=new_order_numbers,
+            new_order_numbers=do_eligible_order_numbers,
             reason=f"Đơn {source_order_number} đã tách thành {', '.join(new_order_numbers)}",
             performed_by=actor,
             commit=True,
@@ -3321,6 +3386,82 @@ def split_vinamilk_order(
         performed_by=getattr(current_user, "username", None),
         is_admin=_is_admin_user(current_user),
     )
+
+
+@router.get("/vinamilk-orders/variance-summary")
+def get_vinamilk_order_variance_summary(
+    performed_by: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """Tổng hợp tích lũy Đơn Âm_Dương theo Nhân viên bán hàng (người thực hiện tách đơn) & Sản phẩm."""
+    stmt = (
+        select(VinamilkOrderSnapshot)
+        .where(VinamilkOrderSnapshot.status == "Đơn Âm_Dương")
+        .order_by(VinamilkOrderSnapshot.synced_at.desc(), VinamilkOrderSnapshot.id.desc())
+    )
+    if performed_by and performed_by.strip():
+        stmt = stmt.where(func.lower(func.trim(VinamilkOrderSnapshot.performed_by)) == performed_by.strip().lower())
+
+    rows = db.scalars(stmt).all()
+    emp_map: dict[str, dict[str, Any]] = {}
+    order_set: set[str] = set()
+    total_qty = 0.0
+    total_amount = 0.0
+
+    for row in rows:
+        raw = row.raw_payload if isinstance(row.raw_payload, dict) else {}
+        actor = (row.performed_by or raw.get("performedBy") or raw.get("Người thực hiện") or "Chưa xác định").strip()
+        qty = float(raw.get("_variance_qty") if raw.get("_variance_qty") is not None else _float_from_payload(raw, ("Lượng Âm_Dương", "Số lượng", "quantity", "qty")))
+        amt = float(raw.get("_variance_amount") if raw.get("_variance_amount") is not None else _float_from_payload(raw, ("Giá trị", "totalValue", "total", "amount")))
+        sku = (row.product_code or "").strip() or "UNKNOWN"
+        pname = (row.product_name or "").strip() or sku
+
+        order_set.add(row.order_number)
+        total_qty = round(total_qty + qty, 4)
+        total_amount = round(total_amount + amt, 2)
+
+        eb = emp_map.setdefault(
+            actor,
+            {
+                "employee_username": actor,
+                "order_numbers": set(),
+                "net_variance_qty": 0.0,
+                "net_variance_amount": 0.0,
+                "_skus": {},
+            },
+        )
+        eb["order_numbers"].add(row.order_number)
+        eb["net_variance_qty"] = round(eb["net_variance_qty"] + qty, 4)
+        eb["net_variance_amount"] = round(eb["net_variance_amount"] + amt, 2)
+
+        sb = eb["_skus"].setdefault(
+            sku,
+            {
+                "product_code": sku,
+                "product_name": pname,
+                "net_variance_qty": 0.0,
+                "net_variance_amount": 0.0,
+            },
+        )
+        sb["net_variance_qty"] = round(sb["net_variance_qty"] + qty, 4)
+        sb["net_variance_amount"] = round(sb["net_variance_amount"] + amt, 2)
+
+    employees_out: list[dict[str, Any]] = []
+    for eb in emp_map.values():
+        skus_list = sorted(eb.pop("_skus").values(), key=lambda x: abs(x["net_variance_qty"]), reverse=True)
+        order_nums = sorted(eb.pop("order_numbers"))
+        eb["order_count"] = len(order_nums)
+        eb["order_numbers"] = order_nums
+        eb["skus"] = skus_list
+        employees_out.append(eb)
+
+    employees_out.sort(key=lambda x: abs(x["net_variance_qty"]), reverse=True)
+    return {
+        "total_variance_orders": len(order_set),
+        "total_net_variance_qty": total_qty,
+        "total_net_variance_amount": total_amount,
+        "employees": employees_out,
+    }
 
 
 @router.get("/vinamilk-orders/split-requests")

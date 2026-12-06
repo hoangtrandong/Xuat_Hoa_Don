@@ -620,6 +620,7 @@ export default function SalesOrdersPage() {
   const [splitCustomerSearches, setSplitCustomerSearches] = useState<string[]>([]);
   const [customerOptions, setCustomerOptions] = useState<CustomerOption[]>([]);
   const [isSubmittingSplit, setIsSubmittingSplit] = useState(false);
+  const [splitAsVarianceDirect, setSplitAsVarianceDirect] = useState(true);
   const [splitError, setSplitError] = useState("");
 
   // State cho Gộp đơn (Merge Orders)
@@ -1891,6 +1892,38 @@ return Array.from(map.values());
     }
     if (splitsPayload.some((split) => split.delivery_recipient && !split.delivery_employee_code)) {
       setSplitError("Vui lòng chọn NVGH cho từng đơn tách gắn phần thiếu.");
+      return;
+    }
+
+    if (splitAsVarianceDirect) {
+      setIsSubmittingSplit(true);
+      try {
+        const response = await apiFetch(`${API_URL}/sync/vinamilk-orders/split`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            order_number: selectedSplitOrderGroup.orderNumber,
+            splits: splitsPayload,
+            allow_variance_remainder: true,
+          }),
+        });
+        const result = (await response.json()) as {
+          source_order_number?: string;
+          new_order_numbers?: string[];
+          detail?: string;
+        };
+        if (!response.ok) throw new Error(result.detail ?? "Không thể tách đơn hàng.");
+        setIsSplitDrawerOpen(false);
+        setSelectedSplitOrderNumber("");
+        setToast(
+          `Đã tách trực tiếp đơn ${result.source_order_number ?? selectedSplitOrderGroup.orderNumber} (Đơn con: Đã duyệt kho · Phần lệch: Đơn Âm_Dương không tạo DO).`
+        );
+        await loadLocalOrders();
+      } catch (error) {
+        setSplitError(error instanceof Error ? error.message : "Không thể tách đơn hàng.");
+      } finally {
+        setIsSubmittingSplit(false);
+      }
       return;
     }
 

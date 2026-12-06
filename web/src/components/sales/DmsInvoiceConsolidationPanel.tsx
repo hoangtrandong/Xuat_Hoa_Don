@@ -50,6 +50,8 @@ interface ConsolidatedItem {
   is_converted?: boolean;
   tax_balance_qty?: number | null;
   is_tax_stock_negative?: boolean;
+  promotion_code?: string | null;
+  promotion_name?: string | null;
 }
 
 interface ConsolidatedGroup {
@@ -890,6 +892,8 @@ export default function DmsInvoiceConsolidationPanel({
                                     <th className="px-2 py-1.5 w-10 text-center">STT</th>
                                     <th className="px-2 py-1.5">Mã SP xuất HĐ</th>
                                     <th className="px-2 py-1.5">Tên hàng hóa / dịch vụ</th>
+                                    <th className="px-2 py-1.5">Mã CTKM</th>
+                                    <th className="px-2 py-1.5">Tên CTKM</th>
                                     <th className="px-2 py-1.5 text-center">ĐVT</th>
                                     <th className="px-2 py-1.5 text-center">SL</th>
                                     <th className="px-2 py-1.5 text-right">Đơn giá</th>
@@ -935,6 +939,12 @@ export default function DmsInvoiceConsolidationPanel({
                                             Đổi quy cách ({it.conversion_ratio || "ĐVT"}): {it.source_quantity} {it.source_unit} → {it.quantity} {it.unit_name}
                                           </div>
                                         )}
+                                      </td>
+                                      <td className="whitespace-nowrap px-2 py-1 font-mono text-[10px] font-semibold text-sky-700">
+                                        {it.promotion_code || "—"}
+                                      </td>
+                                      <td className="max-w-[220px] px-2 py-1 text-[10px] text-slate-600" title={it.promotion_name || undefined}>
+                                        {it.promotion_name || "—"}
                                       </td>
                                       <td className="px-2 py-1 text-center">{it.unit_name}</td>
                                       <td className="px-2 py-1 text-center font-semibold">{it.quantity}</td>

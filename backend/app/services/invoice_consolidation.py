@@ -721,6 +721,8 @@ def consolidate_dms_orders_for_invoicing(
             0.0,
         )
         discount = _to_float(raw.get("Số tiền CK") or raw.get("discountAmount"), 0.0)
+        promo_code = str(raw.get("Mã CTKM") or raw.get("promotionCode") or "").strip()
+        promo_name = str(raw.get("Tên CTKM") or raw.get("promotionName") or "").strip()
 
         if qty > 0 or raw_val > 0:
             line_amount = raw_val if raw_val > 0 else round(qty * price, 2)
@@ -753,12 +755,18 @@ def consolidate_dms_orders_for_invoicing(
                     "amount_before_tax": 0.0,
                     "vat_rate": line_vat_rate,
                     "vat_label": "KCT" if is_vat_exempt else f"{int(line_vat_rate) if line_vat_rate.is_integer() else line_vat_rate}%",
+                    "promo_codes": set(),
+                    "promo_names": set(),
                 }
             it = grp["items_acc"][item_key]
             it["source_quantity"] += qty
             it["quantity"] += (qty * conv_num) / conv_den
             it["discount_amount"] += discount
             it["amount_before_tax"] += net_before_tax
+            if promo_code:
+                it["promo_codes"].add(promo_code)
+            if promo_name:
+                it["promo_names"].add(promo_name)
 
         if promo_qty > 0:
             promo_key = f"{cqt_sku}::{cqt_unit}::PROMO"
@@ -780,9 +788,15 @@ def consolidate_dms_orders_for_invoicing(
                     "discount_amount": 0.0,
                     "amount_before_tax": 0.0,
                     "vat_rate": 0.0,
+                    "promo_codes": set(),
+                    "promo_names": set(),
                 }
             grp["items_acc"][promo_key]["source_quantity"] += promo_qty
             grp["items_acc"][promo_key]["quantity"] += (promo_qty * conv_num) / conv_den
+            if promo_code:
+                grp["items_acc"][promo_key]["promo_codes"].add(promo_code)
+            if promo_name:
+                grp["items_acc"][promo_key]["promo_names"].add(promo_name)
 
     # 5. Hoàn thiện danh sách nhóm, tính tổng và tổng hợp lỗi kiểm tra + Đối chiếu Tồn kho Thuế theo MST
     from app.services.tax_inventory_service import compute_tax_inventory_by_mst
@@ -919,6 +933,8 @@ def consolidate_dms_orders_for_invoicing(
                     "total_amount": total_amt,
                     "tax_balance_qty": tax_balance_qty,
                     "is_tax_stock_negative": is_tax_negative,
+                    "promotion_code": ", ".join(sorted(it.get("promo_codes", set()))) or None,
+                    "promotion_name": "; ".join(sorted(it.get("promo_names", set()))) or None,
                 }
             )
             grp_before_tax += amt

@@ -1002,13 +1002,13 @@ def _split_vinamilk_order(
 
         for s_id, s_row in source_by_id.items():
             q, p = split_map.get(s_id, (0.0, 0.0))
+            val, disc, voucher = line_financials.get((split_idx, s_id), (0.0, 0.0, 0.0))
             if is_variance_order:
-                if abs(q) <= 1e-6 and abs(p) <= 1e-6:
+                if abs(q) <= 1e-6 and abs(p) <= 1e-6 and abs(val) < 1:
                     continue
             else:
                 if q <= 0 and p <= 0:
                     continue
-            val, disc, voucher = line_financials.get((split_idx, s_id), (0.0, 0.0, 0.0))
             base_raw = dict(s_row.raw_payload) if isinstance(s_row.raw_payload, dict) else {}
             fmt_q = _format_qty_value(q)
             fmt_p = _format_qty_value(p)

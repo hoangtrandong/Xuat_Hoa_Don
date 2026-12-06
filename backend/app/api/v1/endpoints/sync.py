@@ -608,14 +608,16 @@ def _prepare_split_vinamilk_order(
                 remainder_map[s_id] = (rem_q, rem_p)
 
     if payload.allow_variance_remainder:
-        # Khóa thành tiền cố định theo đơn giá gốc (orig_val / orig_qty) & chống lệch làm tròn 1-2 đồng:
-        # - Nếu có Đơn Âm_Dương: các đơn con lấy round(unit_val * q), Đơn Âm_Dương lấy phần bù chính xác (sum_normal - orig_val)
-        # - Nếu khớp 100% SL: đơn con cuối cùng lấy phần bù (orig_val - sum_prev)
+        # Khóa thành tiền cố định theo đơn giá gốc (orig_val / orig_qty) & bảo toàn Thực thu (Thành tiền - CK):
+        # - Nếu có lệch SL hoặc lệch Thực thu (do NVBH chỉnh CK linh hoạt):
+        #   Đơn Âm_Dương ghi nhận đúng phần chênh lệch Thực thu (sum_normal_net - orig_net) để NPP luôn thu đủ 100%.
         normal_split_count = len(effective_splits)
         for s_id, s_row in source_by_id.items():
             raw = s_row.raw_payload if isinstance(s_row.raw_payload, dict) else {}
             orig_qty = _float_from_payload(raw, ("Số lượng", "quantity", "qty"))
             orig_val = _float_from_payload(raw, ("Giá trị", "totalValue", "total", "amount"))
+            orig_disc = _float_from_payload(raw, ("Số tiền CK", "totalDiscount", "discountAmount"))
+            orig_net = orig_val - orig_disc
             unit_val = (orig_val / orig_qty) if orig_qty > 0 else 0.0
             active_indices = [
                 idx for idx in range(normal_split_count)
@@ -623,25 +625,23 @@ def _prepare_split_vinamilk_order(
             ]
             if not active_indices:
                 continue
-            if s_id in variance_map:
-                sum_normal_val = 0.0
-                for idx in active_indices:
+            sum_normal_val = 0.0
+            sum_normal_disc = 0.0
+            for pos, idx in enumerate(active_indices):
+                if s_id not in variance_map and pos == len(active_indices) - 1:
+                    v_i = round(orig_val - sum_normal_val)
+                else:
                     q_i = alloc_by_split[idx][s_id][0]
                     v_i = round(unit_val * q_i)
-                    custom_val_by_split_item[(idx, s_id)] = v_i
-                    sum_normal_val += v_i
-                # Giá trị Đơn Âm_Dương = Tổng tiền đơn con - Tiền đơn gốc (bảo toàn 100% không lệch đồng nào)
-                custom_val_by_split_item[(normal_split_count, s_id)] = round(sum_normal_val - orig_val)
-            else:
-                sum_prev = 0.0
-                for pos, idx in enumerate(active_indices):
-                    if pos == len(active_indices) - 1:
-                        v_i = round(orig_val - sum_prev)
-                    else:
-                        q_i = alloc_by_split[idx][s_id][0]
-                        v_i = round(unit_val * q_i)
-                        sum_prev += v_i
-                    custom_val_by_split_item[(idx, s_id)] = v_i
+                custom_val_by_split_item[(idx, s_id)] = v_i
+                sum_normal_val += v_i
+                sum_normal_disc += float(custom_disc_by_split_item.get((idx, s_id), 0.0))
+
+            net_diff = round((sum_normal_val - sum_normal_disc) - orig_net)
+            if s_id in variance_map or abs(net_diff) >= 1:
+                if s_id not in variance_map:
+                    variance_map[s_id] = (0.0, 0.0)
+                custom_val_by_split_item[(normal_split_count, s_id)] = net_diff
 
     if variance_map:
         effective_splits.append(

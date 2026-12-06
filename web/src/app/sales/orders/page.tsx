@@ -4820,9 +4820,12 @@ return Array.from(map.values());
         footer={(() => {
           const totalAllocQty = splitFinancials.splitTotals.reduce((s, t) => s + t.totalQty, 0);
           const totalAllocPromo = splitFinancials.splitTotals.reduce((s, t) => s + t.totalPromoQty, 0);
+          const totalAllocNet = splitFinancials.splitTotals.reduce((s, t) => s + (t.totalValue - t.totalDiscount), 0);
+          const origNet = selectedSplitOrderGroup ? selectedSplitOrderGroup.totalValue - selectedSplitOrderGroup.totalDiscount : 0;
+          const netDiff = Math.round(totalAllocNet - origNet);
           const varianceQty = selectedSplitOrderGroup ? Number((totalAllocQty - selectedSplitOrderGroup.totalQty).toFixed(4)) : 0;
           const variancePromo = selectedSplitOrderGroup ? Number((totalAllocPromo - selectedSplitOrderGroup.totalPromoQty).toFixed(4)) : 0;
-          const isExactBalanced = Boolean(selectedSplitOrderGroup) && Math.abs(varianceQty) <= 1e-4 && Math.abs(variancePromo) <= 1e-4;
+          const isExactBalanced = Boolean(selectedSplitOrderGroup) && Math.abs(varianceQty) <= 1e-4 && Math.abs(variancePromo) <= 1e-4 && Math.abs(netDiff) < 1;
           return (
             <div className="space-y-1.5">
               {splitError && <div role="alert" className="max-h-20 overflow-y-auto text-[11px] font-medium text-red-600">{splitError}</div>}
@@ -4831,16 +4834,16 @@ return Array.from(map.values());
                   {selectedSplitOrderGroup ? (
                     isExactBalanced ? (
                       <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
-                        ✓ Đã phân bổ đủ {selectedSplitOrderGroup.totalQty} SP{selectedSplitOrderGroup.totalPromoQty > 0 ? ` + ${selectedSplitOrderGroup.totalPromoQty} KM` : ""}
-                      </span>
-                    ) : varianceQty > 0 ? (
-                      <span className="inline-flex items-center gap-1 rounded bg-sky-100 px-2 py-0.5 font-semibold text-sky-800">
-                        Đơn Âm_Dương: +{varianceQty} SP (Dương kho){variancePromo !== 0 ? ` · ${variancePromo > 0 ? "+" : ""}${variancePromo} KM` : ""}
+                        ✓ Đã phân bổ đủ {selectedSplitOrderGroup.totalQty} SP · Khớp Thực thu {formatVNDFull(origNet)}
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
-                        Đơn Âm_Dương: {varianceQty} SP (Âm số){variancePromo !== 0 ? ` · ${variancePromo > 0 ? "+" : ""}${variancePromo} KM` : ""}
-                      </span>
+                      <>
+                        <span className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold ${varianceQty > 0 || netDiff > 0 ? "bg-sky-100 text-sky-800" : "bg-amber-100 text-amber-800"}`}>
+                          Đơn Âm_Dương: {varianceQty > 0 ? `+${varianceQty}` : varianceQty} SP
+                          {variancePromo !== 0 ? ` · ${variancePromo > 0 ? "+" : ""}${variancePromo} KM` : ""}
+                          {Math.abs(netDiff) >= 1 ? ` · Thực thu: ${netDiff > 0 ? "+" : ""}${formatVNDFull(netDiff)}` : ""}
+                        </span>
+                      </>
                     )
                   ) : null}
                   <span className="text-[10px] text-slate-500">

@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import Badge from "@/components/ui/Badge";
 import { API_URL, apiFetch } from "@/lib/api";
-import { formatVND } from "@/lib/format";
+import { formatNumber } from "@/lib/format";
 
 const inputCls =
   "w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:bg-slate-100";
@@ -613,13 +613,13 @@ export default function DmsInvoiceConsolidationPanel({
           <div className="rounded border border-slate-300 bg-white px-3 py-2.5">
             <p className="text-[10px] font-semibold uppercase text-slate-500">Tiền hàng trước thuế</p>
             <p className="text-lg font-bold text-slate-800 mt-0.5">
-              {formatVND(data.summary.total_before_tax)}
+              {formatNumber(data.summary.total_before_tax)}
             </p>
           </div>
           <div className="rounded border border-slate-300 bg-white px-3 py-2.5">
             <p className="text-[10px] font-semibold uppercase text-slate-500">Tổng thanh toán (gồm VAT)</p>
             <p className="text-lg font-bold text-emerald-700 mt-0.5">
-              {formatVND(data.summary.total_payment)}
+              {formatNumber(data.summary.total_payment)}
             </p>
           </div>
         </div>
@@ -636,7 +636,7 @@ export default function DmsInvoiceConsolidationPanel({
           </div>
           <div className="flex items-center gap-2">
             <span className="text-[11px] text-slate-600">
-              Đã chọn: <strong>{selectedGroups.length}</strong> nhóm hợp lệ ({formatVND(selectedTotalPayment)})
+              Đã chọn: <strong>{selectedGroups.length}</strong> nhóm hợp lệ ({formatNumber(selectedTotalPayment)})
             </span>
             <button
               type="button"
@@ -797,13 +797,13 @@ export default function DmsInvoiceConsolidationPanel({
                           {grp.order_count} đơn
                         </td>
                         <td className="px-2.5 py-2 text-right font-medium text-slate-700">
-                          {formatVND(grp.subtotal_before_tax)}
+                          {formatNumber(grp.subtotal_before_tax)}
                         </td>
                         <td className="px-2.5 py-2 text-right font-medium text-slate-600">
-                          {formatVND(grp.vat_amount)}
+                          {formatNumber(grp.vat_amount)}
                         </td>
                         <td className="px-2.5 py-2 text-right font-bold text-slate-900">
-                          {formatVND(grp.total_payment)}
+                          {formatNumber(grp.total_payment)}
                         </td>
                         <td className="px-2.5 py-2">
                           <div className="flex flex-wrap items-center gap-1">
@@ -938,15 +938,15 @@ export default function DmsInvoiceConsolidationPanel({
                                       </td>
                                       <td className="px-2 py-1 text-center">{it.unit_name}</td>
                                       <td className="px-2 py-1 text-center font-semibold">{it.quantity}</td>
-                                      <td className="px-2 py-1 text-right">{formatVND(it.unit_price)}</td>
+                                      <td className="px-2 py-1 text-right">{formatNumber(it.unit_price)}</td>
                                       <td className="px-2 py-1 text-right font-medium">
-                                        {formatVND(it.amount_before_tax)}
+                                        {formatNumber(it.amount_before_tax)}
                                       </td>
                                       <td className="px-2 py-1 text-center">
                                         {it.vat_label || `${it.vat_rate}%`}
                                       </td>
                                       <td className="px-2 py-1 text-right font-semibold">
-                                        {formatVND(it.total_amount)}
+                                        {formatNumber(it.total_amount)}
                                       </td>
                                     </tr>
                                   ))}
@@ -989,7 +989,7 @@ export default function DmsInvoiceConsolidationPanel({
                 <p>
                   Đang xuất <strong>{selectedGroups.length} nhóm hóa đơn hợp lệ</strong>{" "}
                   ({selectedCompaniesCount} Công ty quản lý) — Tổng thanh toán:{" "}
-                  <strong>{formatVND(selectedTotalPayment)}</strong>
+                  <strong>{formatNumber(selectedTotalPayment)}</strong>
                 </p>
                 {distributorLabel && (
                   <p className="text-[11px] text-sky-700">Phạm vi NPP: {distributorLabel}</p>

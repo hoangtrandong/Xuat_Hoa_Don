@@ -430,85 +430,84 @@ export default function EInvoiceGatewayPage() {
         </div>
       )}
 
-      {/* Thanh thông tin Nhà Phân Phối & Cấu hình hóa đơn */}
-      <section className="border border-slate-400 bg-white shadow-lg">
-        <div className="border-b border-sky-100 bg-sky-50/60 px-3 py-2 text-[11px] font-bold uppercase text-sky-800">
-          Thông tin phát hành
+      {/* Thanh thông tin Nhà Phân Phối & Cấu hình hóa đơn (Compact 1-row bar) */}
+      <section className="flex flex-wrap items-center gap-3 rounded border border-slate-300 bg-white px-3 py-2 shadow-sm">
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-slate-500">
+            <Building2 size={13} className="text-sky-600" /> NPP:
+          </span>
+          <span className="truncate rounded border border-sky-200 bg-sky-50/70 px-2 py-1 text-xs font-bold text-slate-800">
+            {(() => {
+              const activeDist = distributors.find((d) => d.id === selectedDistId);
+              return activeDist
+                ? `[${activeDist.code}] ${activeDist.name} (MST: ${activeDist.tax_code || "—"})`
+                : "Đang tải Nhà phân phối...";
+            })()}
+          </span>
         </div>
-        <div className="grid grid-cols-1 gap-x-3 gap-y-2 px-3 py-2.5 lg:grid-cols-2">
-          <label className="block text-[10px] font-semibold text-slate-600">
-            <span className="mb-0.5 flex items-center gap-1.5">
-              <Building2 size={12} className="text-sky-600" /> Nhà phân phối phát hành
-            </span>
-            <div className="w-full rounded border border-sky-200 bg-sky-50/60 px-2 py-1.5 text-xs font-bold text-slate-800">
-              {(() => {
-                const activeDist = distributors.find((d) => d.id === selectedDistId);
-                return activeDist
-                  ? `[${activeDist.code}] ${activeDist.name} (MST: ${activeDist.tax_code || "—"})`
-                  : "Đang tải Nhà phân phối...";
-              })()}
-            </div>
-          </label>
 
-          <label className="block text-[10px] font-semibold text-slate-600">
-            <span className="mb-0.5 flex items-center gap-1.5">
-              <Receipt size={12} className="text-amber-600" /> Mẫu form & cổng HĐĐT
-            </span>
-            <select
-              value={selectedConfigId ?? ""}
-              onChange={(e) => setSelectedConfigId(Number(e.target.value))}
-              className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs font-bold text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
-            >
-              {invoiceConfigs.map((c) => (
-                <option key={c.id} value={c.id}>
-                  [{c.provider}] {c.config_name} — Mẫu: {c.invoice_template_code} | Ký hiệu: {c.invoice_series}
-                </option>
-              ))}
-            </select>
-          </label>
+        <div className="hidden h-5 w-px bg-slate-200 lg:block" />
+
+        <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-slate-500">
+            <Receipt size={13} className="text-amber-600" /> Mẫu HĐĐT:
+          </span>
+          <select
+            value={selectedConfigId ?? ""}
+            onChange={(e) => setSelectedConfigId(Number(e.target.value))}
+            className="w-full min-w-0 max-w-xl rounded border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+          >
+            {invoiceConfigs.map((c) => (
+              <option key={c.id} value={c.id}>
+                [{c.provider}] {c.config_name} — Mẫu: {c.invoice_template_code} | Ký hiệu: {c.invoice_series}
+              </option>
+            ))}
+          </select>
         </div>
       </section>
 
-      {/* Stat Cards */}
-      <div className="grid grid-cols-2 overflow-hidden border border-slate-300 bg-white shadow-sm lg:grid-cols-3">
-        {[
-          {
-            label: "Đơn chờ xuất",
-            value: candidateOrders.filter((o) => !o.invoice_info).length,
-            sub: `${candidateOrders.length} đơn đã đồng bộ`,
-            icon: Layers,
-            tone: "text-sky-700",
-          },
-          {
-            label: "Đơn đang chọn",
-            value: selectedOrders.length,
-            sub: `${previewDocs.length} tờ hóa đơn`,
-            icon: Receipt,
-            tone: "text-amber-700",
-          },
-          {
-            label: "Đã phát hành",
-            value: issuedList.length,
-            sub: `Nhà mạng: ${currentConfig?.provider || "MISA"}`,
-            icon: ShieldCheck,
-            tone: "text-emerald-700",
-          },
-        ].map((stat) => {
-          const StatIcon = stat.icon;
-          return (
-            <div key={stat.label} className="flex items-center gap-2 border-b border-r border-slate-200 px-3 py-2.5 last:border-r-0">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded border border-slate-200 bg-slate-50">
-                <StatIcon size={15} className={stat.tone} />
+      {/* Stat Cards (chỉ hiển thị ở tab Chọn Đơn Hàng & Xem Trước Form) */}
+      {activeTab === "issue" && (
+        <div className="grid grid-cols-2 overflow-hidden border border-slate-300 bg-white shadow-sm lg:grid-cols-3">
+          {[
+            {
+              label: "Đơn chờ xuất",
+              value: candidateOrders.filter((o) => !o.invoice_info).length,
+              sub: `${candidateOrders.length} đơn đã đồng bộ`,
+              icon: Layers,
+              tone: "text-sky-700",
+            },
+            {
+              label: "Đơn đang chọn",
+              value: selectedOrders.length,
+              sub: `${previewDocs.length} tờ hóa đơn`,
+              icon: Receipt,
+              tone: "text-amber-700",
+            },
+            {
+              label: "Đã phát hành",
+              value: issuedList.length,
+              sub: `Nhà mạng: ${currentConfig?.provider || "MISA"}`,
+              icon: ShieldCheck,
+              tone: "text-emerald-700",
+            },
+          ].map((stat) => {
+            const StatIcon = stat.icon;
+            return (
+              <div key={stat.label} className="flex items-center gap-2 border-b border-r border-slate-200 px-3 py-2.5 last:border-r-0">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded border border-slate-200 bg-slate-50">
+                  <StatIcon size={15} className={stat.tone} />
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-[10px] font-semibold text-slate-500">{stat.label}</p>
+                  <p className={`text-sm font-bold tabular-nums ${stat.tone}`}>{stat.value}</p>
+                  <p className="truncate text-[9px] text-slate-400">{stat.sub}</p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <p className="truncate text-[10px] font-semibold text-slate-500">{stat.label}</p>
-                <p className={`text-sm font-bold tabular-nums ${stat.tone}`}>{stat.value}</p>
-                <p className="truncate text-[9px] text-slate-400">{stat.sub}</p>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex flex-wrap border-b border-slate-300">

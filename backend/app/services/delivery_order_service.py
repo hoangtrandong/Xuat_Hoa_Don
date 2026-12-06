@@ -1040,9 +1040,14 @@ def _resolve_do_items_to_invoice_products(
             raw_qty = int(it.quantity or 0)
             if raw_qty <= 0:
                 continue
+            dms_unit = ((dp.unit if dp else None) or "").strip().lower()
+            inv_unit = ((inv_prod.unit_name if inv_prod else None) or "").strip().lower()
+            is_dms_carton = any(k in dms_unit for k in ("thùng", "thung", "carton", "ctn", "lốc", "loc", "dây", "day", "bịch", "bich"))
+            same_base_unit = bool(dms_unit and inv_unit and dms_unit == inv_unit)
+            should_convert = conv_num != conv_den and not same_base_unit and (is_dms_carton or conv_den > conv_num)
             converted_qty = (
                 max(1, math.ceil(raw_qty * conv_num / conv_den))
-                if conv_num != conv_den
+                if should_convert
                 else raw_qty
             )
 

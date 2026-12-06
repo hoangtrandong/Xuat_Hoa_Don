@@ -150,7 +150,11 @@ export default function DispatchDeliveryOrdersModal({
         }
         if (empRes.ok) {
           const emps: EmployeeOpt[] = await empRes.json();
-          setEmployees(emps.filter((e) => e.status === "active"));
+          const activeEmps = emps.filter((e) => e.status === "active");
+          setEmployees(activeEmps);
+          if (!selectedDOs.some((d) => d.employee_id) && activeEmps.length > 0) {
+            setEmployeeId(String(activeEmps[0].id));
+          }
         }
       } catch {
         setError("Không thể tải danh sách Kho / Nhân viên.");
@@ -292,8 +296,8 @@ export default function DispatchDeliveryOrdersModal({
             </div>
           </div>
 
-          {/* Bước 1: Bố trí Kho & NVGH */}
-          <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2 xl:grid-cols-4">
+          {/* Bước 1: Chọn Kho xuất hàng */}
+          <div className="grid gap-x-3 gap-y-2 sm:grid-cols-3">
             <div>
               <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
                 1. Kho xuất hàng *
@@ -311,37 +315,6 @@ export default function DispatchDeliveryOrdersModal({
                   </option>
                 ))}
               </select>
-            </div>
-
-            <div>
-              <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                2. Nhân viên giao hàng (NVGH) *
-              </label>
-              {selectedDOs.length > 0 && selectedDOs.every((d) => Boolean(d.employee_id)) ? (
-                <div className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800">
-                  {Array.from(
-                    new Set(
-                      selectedDOs.map((d) =>
-                        d.employee_code ? `${d.employee_code} - ${d.employee_name || ""}` : `NV #${d.employee_id}`
-                      )
-                    )
-                  ).join(", ")}
-                </div>
-              ) : (
-                <select
-                  required
-                  value={employeeId}
-                  onChange={(e) => setEmployeeId(e.target.value)}
-                  className={inputCls}
-                >
-                  <option value="">-- Chọn NVGH tiếp nhận --</option>
-                  {employees.map((emp) => (
-                    <option key={emp.id} value={emp.id}>
-                      {emp.code} - {emp.name} {emp.position ? `(${emp.position})` : ""}
-                    </option>
-                  ))}
-                </select>
-              )}
             </div>
 
             <div>

@@ -31,6 +31,7 @@ import DeliveryOrderDetailModal, {
   type DeliveryOrderRecord,
 } from "@/components/delivery-orders/DeliveryOrderDetailModal";
 import { API_URL, apiFetch } from "@/lib/api";
+import { useAuthSession } from "@/lib/auth-session";
 import { formatDateTime, formatNumber, formatVNDFull } from "@/lib/format";
 
 interface MergeSuggestionGroup {
@@ -279,6 +280,9 @@ export default function DeliveryOrdersPage() {
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
 
+  const session = useAuthSession();
+  const [onlyMyOrders, setOnlyMyOrders] = useState(false);
+  const [detailInitialSplitNegative, setDetailInitialSplitNegative] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showPositiveAdvanceModal, setShowPositiveAdvanceModal] = useState(false);
   const [showVarianceLedgerModal, setShowVarianceLedgerModal] = useState(false);
@@ -436,6 +440,16 @@ export default function DeliveryOrdersPage() {
       if (activeTab === "DELIVERED" && o.status !== "DELIVERED") return false;
       if (activeTab === "ISSUES" && !["PARTIAL_DELIVERED", "FAILED"].includes(o.status)) return false;
       if (activeTab === "MASTER" && !o.is_master) return false;
+
+      if (onlyMyOrders) {
+        const meUser = (session.username || "").trim().toLowerCase();
+        const meName = (session.fullName || "").trim().toLowerCase();
+        const matchesMe =
+          (meUser && (o.employee_code || "").trim().toLowerCase() === meUser) ||
+          (meUser && (o.created_by || "").trim().toLowerCase() === meUser) ||
+          (meName && (o.employee_name || "").trim().toLowerCase().includes(meName));
+        if (!matchesMe) return false;
+      }
 
       if (selectedEmployees.length > 0) {
         const hasEmp = Boolean(o.employee_id || (o.employee_name || "").trim() || (o.employee_code || "").trim());
@@ -664,6 +678,18 @@ export default function DeliveryOrdersPage() {
                 Bố trí NVGH &amp; Check FEFO ({selectedRecords.length})
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setOnlyMyOrders((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                onlyMyOrders
+                  ? "border-indigo-600 bg-indigo-600 text-white"
+                  : "border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
+              }`}
+              title="Chỉ hiện các Lệnh Giao Hàng của riêng tôi"
+            >
+              Đơn của tôi
+            </button>
             <button
               type="button"
               onClick={() => setShowVarianceLedgerModal(true)}
@@ -1237,16 +1263,58 @@ export default function DeliveryOrdersPage() {
                       <td className="px-3 py-2 text-right font-bold text-slate-800">
                         {formatVNDFull(d.total_amount)}
                       </td>
-                      <td className="px-3 py-2">{renderStatusBadge(d.status)}</td>
+                      <td className="px-3 py-2">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {renderStatusBadge(d.status)}
+                          {d.variance_type === "NEGATIVE_HOLD" && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                              Âm kho
+                            </span>
+                          )}
+                          {d.variance_type === "POSITIVE_ADVANCE" && (
+                            <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                              Dương kho
+                            </span>
+                          )}
+                          {d.variance_type === "POSITIVE_OFFSET" && (
+                            <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                              Đã bù DK
+                            </span>
+                          )}
+                          {d.approval_status === "PENDING_APPROVAL" && (
+                            <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                              Chờ duyệt
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setDetailDO(d)}
-                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                        >
-                          <Eye size={12} />
-                          Chi tiết / In
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          {d.status === "DRAFT" && (d.variance_type || "NORMAL") === "NORMAL" && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDetailInitialSplitNegative(true);
+                                setDetailDO(d);
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                              title="Tách nhanh phần không giao thành Âm kho"
+                            >
+                              Báo Âm kho
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDetailInitialSplitNegative(false);
+                              setDetailDO(d);
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            <Eye size={12} />
+                            Chi tiết / In
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1283,8 +1351,13 @@ export default function DeliveryOrdersPage() {
 
       {/* Modal Chi tiết DO / Tách / Hủy gộp / In / Cập nhật giao */}
       <DeliveryOrderDetailModal
+        key={detailDO ? `${detailDO.id}-${detailInitialSplitNegative ? "neg" : "view"}` : "closed"}
         record={detailDO}
-        onClose={() => setDetailDO(null)}
+        initialSplitNegative={detailInitialSplitNegative}
+        onClose={() => {
+          setDetailDO(null);
+          setDetailInitialSplitNegative(false);
+        }}
         onUpdated={(msg) => {
           setToast(msg);
           void loadData();

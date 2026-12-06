@@ -116,6 +116,7 @@ export interface DeliveryOrderRecord {
 
 interface DeliveryOrderDetailModalProps {
   record: DeliveryOrderRecord | null;
+  initialSplitNegative?: boolean;
   onClose: () => void;
   onUpdated: (msg: string) => void;
 }
@@ -125,13 +126,14 @@ const inputCls =
 
 export default function DeliveryOrderDetailModal({
   record,
+  initialSplitNegative = false,
   onClose,
   onUpdated,
 }: DeliveryOrderDetailModalProps) {
   const { effectiveDistributor } = useDistributorContext();
-  const [splitMode, setSplitMode] = useState(false);
+  const [splitMode, setSplitMode] = useState(initialSplitNegative);
   const [splitQtyMap, setSplitQtyMap] = useState<Record<number, number>>({});
-  const [splitAsNegativeHold, setSplitAsNegativeHold] = useState(false);
+  const [splitAsNegativeHold, setSplitAsNegativeHold] = useState(initialSplitNegative);
   const [splitNote, setSplitNote] = useState("");
   const [failReason, setFailReason] = useState("");
   const [busy, setBusy] = useState(false);

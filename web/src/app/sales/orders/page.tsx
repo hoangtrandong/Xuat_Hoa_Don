@@ -5196,7 +5196,7 @@ return Array.from(map.values());
                           return (
                             <th
                               key={idx}
-                              colSpan={2}
+                              colSpan={3}
                               className={`border-b border-r border-slate-300 px-2 py-1 text-center text-[11px] font-bold ${
                                 isStaffDebt ? "bg-amber-100/70 text-amber-900" : "bg-sky-50 text-sky-900"
                               }`}
@@ -5210,21 +5210,22 @@ return Array.from(map.values());
                             </th>
                           );
                         })}
-                        <th colSpan={2} className="border-b border-slate-300 bg-slate-100 px-2 py-1 text-center text-[11px] font-bold text-slate-700">
-                          Còn lại
+                        <th colSpan={2} className="w-28 border-b border-slate-300 bg-slate-100 px-2 py-1 text-center text-[11px] font-bold text-slate-700">
+                          Âm_Dương
                         </th>
                       </tr>
                       <tr className="bg-slate-100 text-[10px]">
-                        <th className="border-b border-r border-slate-300 px-2 py-1 text-right font-semibold text-slate-600">SL (T/H)</th>
-                        <th className="border-b border-r border-slate-300 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">KM</th>
+                        <th className="w-16 whitespace-nowrap border-b border-r border-slate-300 px-2 py-1 text-right font-semibold text-slate-600">SL (T/H)</th>
+                        <th className="w-12 whitespace-nowrap border-b border-r border-slate-300 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">KM</th>
                         {Array.from({ length: splitCount }, (_, idx) => (
                           <Fragment key={`sub-${idx}`}>
-                            <th className="border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">SL (T/H)</th>
-                            <th className="border-b border-r border-slate-300 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">KM</th>
+                            <th className="w-32 whitespace-nowrap border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">Hàng bán</th>
+                            <th className="w-28 whitespace-nowrap border-b border-r border-slate-200 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">Hàng KM</th>
+                            <th className="w-24 whitespace-nowrap border-b border-r border-slate-300 bg-rose-50/50 px-2 py-1 text-right font-semibold text-rose-700">Chiết khấu</th>
                           </Fragment>
                         ))}
-                        <th className="border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">SL</th>
-                        <th className="border-b border-slate-300 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">KM</th>
+                        <th className="w-14 whitespace-nowrap border-b border-r border-slate-200 px-2 py-1 text-right font-semibold text-slate-600">SL</th>
+                        <th className="w-14 whitespace-nowrap border-b border-slate-300 bg-slate-100 px-2 py-1 text-right font-semibold text-amber-700">KM</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 bg-white">
@@ -5250,7 +5251,7 @@ return Array.from(map.values());
 
                         return (
                           <tr key={localId} className="even:bg-slate-50/60 hover:bg-sky-50/40">
-                            <td className="sticky left-0 z-10 w-44 min-w-44 max-w-48 border-r border-slate-200 bg-white px-2.5 py-1.5 align-top">
+                            <td className="sticky left-0 z-10 min-w-[260px] border-r border-slate-200 bg-white px-2.5 py-1.5 align-top">
                               <div className="break-words text-[11px] font-semibold text-slate-900">{prodCode} — {prodName}</div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-slate-500">
                                 {boxesPerCarton && <span>1T={boxesPerCarton}H</span>}
@@ -5259,7 +5260,7 @@ return Array.from(map.values());
                                 {promoCode && <span>CTKM: {promoCode}</span>}
                               </div>
                             </td>
-                            <td className="border-r border-slate-200 px-2 py-1.5 text-center align-top text-[11px] text-slate-700">
+                            <td className="w-12 whitespace-nowrap border-r border-slate-200 px-1.5 py-1.5 text-center align-top text-[11px] text-slate-700">
                               {unit || "—"}
                             </td>
                             <td className="border-r border-slate-200 px-2 py-1.5 text-right align-top font-semibold text-slate-900">
@@ -5282,37 +5283,14 @@ return Array.from(map.values());
                                         label={`số lượng ${prodCode}, đơn tách ${splitIdx + 1}`}
                                         onChange={(value) => updateSplitCell(localId, splitIdx, "quantity", value)}
                                       />
-                                      {cell.quantity > 0 && (origVal > 0 || selectedSplitOrderGroup.totalDiscount > 0) && (
-                                        <div className="flex items-center gap-1 text-[10px]">
-                                          <input
-                                            type="number"
-                                            inputMode="decimal"
-                                            aria-label={`Giá trị ${prodCode}, đơn tách ${splitIdx + 1}`}
-                                            min={0}
-                                            step={1}
-                                            value={cellFin.value}
-                                            onChange={(e) => updateSplitCellValue(localId, splitIdx, Number(e.target.value))}
-                                            title="Giá trị dòng này"
-                                            className="h-6 w-20 rounded border border-emerald-300 bg-white px-1 text-right text-[10px] font-semibold text-emerald-700 focus:border-emerald-500 focus:outline-none"
-                                          />
-                                          {selectedSplitOrderGroup.totalDiscount > 0 && (
-                                            <input
-                                              type="number"
-                                              inputMode="decimal"
-                                              aria-label={`Chiết khấu ${prodCode}, đơn tách ${splitIdx + 1}`}
-                                              min={0}
-                                              step={1}
-                                              value={cellFin.discount}
-                                              onChange={(e) => updateSplitCellDiscount(localId, splitIdx, Number(e.target.value))}
-                                              title="Chiết khấu dòng này"
-                                              className="h-6 w-16 rounded border border-rose-300 bg-white px-1 text-right text-[10px] font-semibold text-rose-700 focus:border-rose-500 focus:outline-none"
-                                            />
-                                          )}
+                                      {cell.quantity > 0 && origVal > 0 && (
+                                        <div className="text-right text-[10px] font-semibold text-emerald-700" title="Thành tiền cố định theo đơn giá gốc">
+                                          {formatVNDFull(cellFin.value)}
                                         </div>
                                       )}
                                     </div>
                                   </td>
-                                  <td className={`border-r border-slate-300 px-2 py-1.5 align-top ${isStaffDebt ? "bg-amber-50/40" : "bg-amber-50/20"}`}>
+                                  <td className={`border-r border-slate-200 px-2 py-1.5 align-top ${isStaffDebt ? "bg-amber-50/40" : "bg-amber-50/20"}`}>
                                     <div className="flex flex-col items-end">
                                       <SplitQuantityInput
                                         quantity={cell.promoQuantity}
@@ -5321,6 +5299,19 @@ return Array.from(map.values());
                                         onChange={(value) => updateSplitCell(localId, splitIdx, "promoQuantity", value)}
                                       />
                                     </div>
+                                  </td>
+                                  <td className="border-r border-slate-300 bg-rose-50/20 px-2 py-1.5 text-right align-top">
+                                    <input
+                                      type="number"
+                                      inputMode="decimal"
+                                      aria-label={`Chiết khấu ${prodCode}, đơn tách ${splitIdx + 1}`}
+                                      min={0}
+                                      step={1}
+                                      value={cellFin.discount}
+                                      onChange={(e) => updateSplitCellDiscount(localId, splitIdx, Number(e.target.value))}
+                                      title="Chiết khấu dòng này"
+                                      className="h-7 w-20 rounded border border-rose-300 bg-white px-1.5 text-right text-[11px] font-semibold text-rose-700 focus:border-rose-500 focus:outline-none"
+                                    />
                                   </td>
                                 </Fragment>
                               );
@@ -5332,10 +5323,10 @@ return Array.from(map.values());
                                     ? "bg-emerald-100 text-emerald-800"
                                     : remQty > 0
                                       ? "bg-amber-100 text-amber-800"
-                                      : "bg-rose-100 text-rose-700"
+                                      : "bg-sky-100 text-sky-800"
                                 }`}
                               >
-                                {Math.abs(remQty) <= 1e-4 ? "✓ 0" : remQty}
+                                {Math.abs(remQty) <= 1e-4 ? "✓ 0" : remQty > 0 ? `-${remQty}` : `+${Math.abs(remQty)}`}
                               </span>
                               {splitCount >= 2 && (remQty > 1e-4 || remPromo > 1e-4) && (
                                 <button
@@ -5364,10 +5355,10 @@ return Array.from(map.values());
                                     ? "bg-emerald-100 text-emerald-800"
                                     : remPromo > 0
                                       ? "bg-amber-100 text-amber-800"
-                                      : "bg-rose-100 text-rose-700"
+                                      : "bg-sky-100 text-sky-800"
                                 }`}
                               >
-                                {Math.abs(remPromo) <= 1e-4 ? "✓ 0" : remPromo}
+                                {Math.abs(remPromo) <= 1e-4 ? "✓ 0" : remPromo > 0 ? `-${remPromo}` : `+${Math.abs(remPromo)}`}
                               </span>
                             </td>
                           </tr>
@@ -5404,8 +5395,11 @@ return Array.from(map.values());
                                   {formatVNDFull(totals.totalValue - totals.totalDiscount)}
                                 </div>
                               </td>
-                              <td className="border-r border-slate-300 bg-amber-50/30 px-2 py-1.5 text-right text-[11px] text-amber-800">
+                              <td className="border-r border-slate-200 bg-amber-50/30 px-2 py-1.5 text-right text-[11px] text-amber-800">
                                 {totals.totalPromoQty}
+                              </td>
+                              <td className="border-r border-slate-300 bg-rose-50/30 px-2 py-1.5 text-right text-[11px] text-rose-700">
+                                {totals.totalDiscount > 0 ? formatVNDFull(totals.totalDiscount) : "0 ₫"}
                               </td>
                             </Fragment>
                           );

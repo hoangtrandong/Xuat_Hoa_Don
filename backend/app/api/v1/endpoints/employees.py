@@ -8,7 +8,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.datavalidation import DataValidation
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -520,6 +520,36 @@ def create_employee(
         initial_username=username,
         initial_password=password,
     )
+
+
+@router.post("/sync-usernames")
+def sync_employee_usernames_to_codes(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Đồng bộ tên đăng nhập (username) của tất cả nhân viên đã có tài khoản khớp với Mã NV (employee.code)."""
+    employees = db.scalars(select(EmployeeModel)).all()
+    updated = 0
+    skipped: list[str] = []
+    for emp in employees:
+        if not emp.user:
+            continue
+        target_username = (emp.code or "").strip()
+        if not target_username or emp.user.username == target_username:
+            continue
+        clash = db.scalar(
+            select(User).where(
+                func.lower(User.username) == target_username.lower(),
+                User.id != emp.user.id,
+            )
+        )
+        if clash:
+            skipped.append(f"{emp.user.username} → {target_username} (trùng TK có sẵn)")
+            continue
+        emp.user.username = target_username
+        updated += 1
+    db.commit()
+    return {"updated": updated, "skipped": skipped}
 
 
 @router.post("/{employee_id}/account", response_model=EmployeeCreated)

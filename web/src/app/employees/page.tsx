@@ -553,6 +553,30 @@ export default function EmployeesPage() {
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
+              onClick={async () => {
+                if (!window.confirm("Đồng bộ toàn bộ tên đăng nhập (Tài khoản) khớp với Mã NV tương ứng?")) return;
+                try {
+                  const res = await apiFetch(`${API_URL}/employees/sync-usernames`, { method: "POST" });
+                  const data = await res.json().catch(() => ({}));
+                  if (!res.ok) throw new Error(data.detail ?? "Không thể đồng bộ tên tài khoản.");
+                  const skippedNote =
+                    Array.isArray(data.skipped) && data.skipped.length > 0
+                      ? `\nBỏ qua (${data.skipped.length}): ${data.skipped.join(", ")}`
+                      : "";
+                  window.alert(`Đã đồng bộ ${data.updated ?? 0} tài khoản khớp Mã NV.${skippedNote}`);
+                  window.location.reload();
+                } catch (e) {
+                  window.alert(e instanceof Error ? e.message : "Lỗi đồng bộ tài khoản.");
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded bg-amber-600 hover:bg-amber-700 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+              title="Đổi toàn bộ tên tài khoản hiện có khớp với Mã NV"
+            >
+              Đồng bộ TK = Mã NV
+            </button>
+
+            <button
+              type="button"
               onClick={openCreateModal}
               className="inline-flex items-center gap-1 rounded bg-sky-600 hover:bg-sky-700 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
             >

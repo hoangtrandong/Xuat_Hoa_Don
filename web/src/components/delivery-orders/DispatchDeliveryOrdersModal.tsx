@@ -129,6 +129,12 @@ export default function DispatchDeliveryOrdersModal({
       )
     );
     setRouteCode(routes.length > 0 ? routes.join(", ").slice(0, 60) : "");
+    const firstAssigned = selectedDOs.find((d) => d.employee_id);
+    if (firstAssigned?.employee_id) {
+      setEmployeeId(String(firstAssigned.employee_id));
+    } else {
+      setEmployeeId("");
+    }
     async function loadOptions() {
       try {
         const [whRes, empRes] = await Promise.all([
@@ -311,19 +317,31 @@ export default function DispatchDeliveryOrdersModal({
               <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
                 2. Nhân viên giao hàng (NVGH) *
               </label>
-              <select
-                required
-                value={employeeId}
-                onChange={(e) => setEmployeeId(e.target.value)}
-                className={inputCls}
-              >
-                <option value="">-- Chọn NVGH tiếp nhận --</option>
-                {employees.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
-                    {emp.code} - {emp.name} {emp.position ? `(${emp.position})` : ""}
-                  </option>
-                ))}
-              </select>
+              {selectedDOs.length > 0 && selectedDOs.every((d) => Boolean(d.employee_id)) ? (
+                <div className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800">
+                  {Array.from(
+                    new Set(
+                      selectedDOs.map((d) =>
+                        d.employee_code ? `${d.employee_code} - ${d.employee_name || ""}` : `NV #${d.employee_id}`
+                      )
+                    )
+                  ).join(", ")}
+                </div>
+              ) : (
+                <select
+                  required
+                  value={employeeId}
+                  onChange={(e) => setEmployeeId(e.target.value)}
+                  className={inputCls}
+                >
+                  <option value="">-- Chọn NVGH tiếp nhận --</option>
+                  {employees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.code} - {emp.name} {emp.position ? `(${emp.position})` : ""}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             <div>

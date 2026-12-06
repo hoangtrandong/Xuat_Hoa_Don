@@ -1,4 +1,4 @@
-"""Seed mock inventory stock (default: 1000 cartons per XHD / InvoiceProduct code)."""
+"""Seed mock inventory stock (default: 10000 cartons per XHD / InvoiceProduct code)."""
 
 import argparse
 import sys
@@ -44,8 +44,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--cartons",
         type=int,
-        default=1000,
-        help="Number of cartons (thùng) to seed per XHD product (default: 1000)",
+        default=10000,
+        help="Number of cartons (thùng) to seed per XHD product (default: 10000)",
     )
     parser.add_argument(
         "--unit-mode",

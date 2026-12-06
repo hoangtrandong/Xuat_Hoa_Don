@@ -296,6 +296,7 @@ def main() -> None:
         default_unit = _get_or_create_default_unit(db) if to_create_products else None
 
         created_lots = 0
+        updated_lots = 0
         for item in planned:
             ip: InvoiceProduct = item["invoice_product"]
             product: Product | None = item["product"]
@@ -318,14 +319,52 @@ def main() -> None:
             for lot_i, lot_spec in enumerate(item["lots"], start=1):
                 loc = existing_locations[lot_spec["location_code"]]
                 exp = lot_spec["expiry_date"]
-                qty = lot_spec["quantity"]
+                target_qty = lot_spec["quantity"]
+                lot_number = f"MOCK-{product.sku}-{loc.code}-{exp.strftime('%y%m%d')}-{lot_i}"
+
+                existing_lot = db.scalar(
+                    select(InventoryLot).where(
+                        InventoryLot.warehouse_id == warehouse.id,
+                        InventoryLot.location_id == loc.id,
+                        InventoryLot.product_id == product.id,
+                        InventoryLot.lot_number == lot_number,
+                        InventoryLot.expiry_date == exp,
+                    )
+                )
+
+                if existing_lot is not None:
+                    delta = target_qty - int(existing_lot.quantity_on_hand or 0)
+                    if delta == 0:
+                        continue
+                    existing_lot.quantity_on_hand = target_qty
+                    db.flush()
+                    db.add(
+                        InventoryTransaction(
+                            code=f"MXHD-{uuid4().hex[:20].upper()}",
+                            type="ADJUST",
+                            warehouse_id=warehouse.id,
+                            product_id=product.id,
+                            quantity=delta,
+                            unit_cost=product.cost_price or 0.0,
+                            ref_type="ADJ",
+                            ref_code=ref_code,
+                            note=f"Cập nhật mock XHD {ip.code} @ {loc.code} HSD {exp.strftime('%d/%m/%Y')} -> {target_qty}",
+                            created_by="seed-xhd-inventory",
+                            lot_id=existing_lot.id,
+                            location_id=loc.id,
+                            expiry_date=exp,
+                        )
+                    )
+                    updated_lots += 1
+                    continue
+
                 lot = InventoryLot(
                     warehouse_id=warehouse.id,
                     product_id=product.id,
                     location_id=loc.id,
-                    lot_number=f"MOCK-{product.sku}-{loc.code}-{exp.strftime('%y%m%d')}-{lot_i}",
+                    lot_number=lot_number,
                     expiry_date=exp,
-                    quantity_on_hand=qty,
+                    quantity_on_hand=target_qty,
                     unit_cost=product.cost_price or 0.0,
                 )
                 db.add(lot)
@@ -337,7 +376,7 @@ def main() -> None:
                         type="OPENING",
                         warehouse_id=warehouse.id,
                         product_id=product.id,
-                        quantity=qty,
+                        quantity=target_qty,
                         unit_cost=product.cost_price or 0.0,
                         ref_type="OPENING",
                         ref_code=ref_code,
@@ -351,7 +390,10 @@ def main() -> None:
                 created_lots += 1
 
         db.commit()
-        print(f"\nDone! Seeded {created_lots} FEFO lots across {len(location_codes)} locations ({ref_code}) in warehouse {warehouse.code}.")
+        print(
+            f"\nDone! Created {created_lots} and updated {updated_lots} FEFO lots "
+            f"across {len(location_codes)} locations ({ref_code}) in warehouse {warehouse.code}."
+        )
 
 
 if __name__ == "__main__":

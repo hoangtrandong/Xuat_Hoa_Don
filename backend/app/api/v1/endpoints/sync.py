@@ -635,11 +635,13 @@ def _prepare_split_vinamilk_order(
                 sum_normal_val += v_i
                 sum_normal_disc += float(custom_disc_by_split_item.get((idx, s_id), 0.0))
 
-            net_diff = round((sum_normal_val - sum_normal_disc) - orig_net)
-            if s_id in variance_map or abs(net_diff) >= 1:
+            val_diff = round(sum_normal_val - orig_val)
+            disc_diff = round(sum_normal_disc - orig_disc)
+            if s_id in variance_map or abs(val_diff) >= 1 or abs(disc_diff) >= 1:
                 if s_id not in variance_map:
                     variance_map[s_id] = (0.0, 0.0)
-                custom_val_by_split_item[(normal_split_count, s_id)] = net_diff
+                custom_val_by_split_item[(normal_split_count, s_id)] = val_diff
+                custom_disc_by_split_item[(normal_split_count, s_id)] = disc_diff
 
     if variance_map:
         effective_splits.append(
@@ -791,10 +793,16 @@ def _prepare_split_vinamilk_order(
                 disc = round(custom_disc_by_split_item[(idx, s_id)])
             line_financials[(idx, s_id)] = (val, disc, voucher)
 
-        # Đảm bảo các dòng Đơn Âm_Dương (có SL âm như -48 hoặc SL = 0 nhưng lệch CK) vẫn nhận đúng Giá trị âm/dương
+        # Đảm bảo các dòng Đơn Âm_Dương (có SL âm như -48 hoặc SL = 0 nhưng lệch CK) vẫn nhận đúng Giá trị & CK âm/dương
         for idx, split_target in enumerate(effective_splits):
-            if split_target.is_variance_order and (idx, s_id) in custom_val_by_split_item:
-                line_financials[(idx, s_id)] = (round(custom_val_by_split_item[(idx, s_id)]), 0.0, 0.0)
+            if split_target.is_variance_order and (
+                (idx, s_id) in custom_val_by_split_item or (idx, s_id) in custom_disc_by_split_item
+            ):
+                line_financials[(idx, s_id)] = (
+                    round(custom_val_by_split_item.get((idx, s_id), 0.0)),
+                    round(custom_disc_by_split_item.get((idx, s_id), 0.0)),
+                    0.0,
+                )
 
     if custom_disc_by_split_item and not payload.allow_variance_remainder:
         total_split_disc = sum(fin[1] for fin in line_financials.values())
@@ -1004,7 +1012,7 @@ def _split_vinamilk_order(
             q, p = split_map.get(s_id, (0.0, 0.0))
             val, disc, voucher = line_financials.get((split_idx, s_id), (0.0, 0.0, 0.0))
             if is_variance_order:
-                if abs(q) <= 1e-6 and abs(p) <= 1e-6 and abs(val) < 1:
+                if abs(q) <= 1e-6 and abs(p) <= 1e-6 and abs(val) < 1 and abs(disc) < 1:
                     continue
             else:
                 if q <= 0 and p <= 0:
@@ -1054,7 +1062,7 @@ def _split_vinamilk_order(
                 base_raw["_is_variance_order"] = True
                 base_raw["_variance_qty"] = q
                 base_raw["_variance_promo_qty"] = p
-                base_raw["_variance_amount"] = val
+                base_raw["_variance_amount"] = round(val - disc, 2)
                 base_raw["Lượng Âm_Dương"] = q
             if target_info["delivery_recipient"]:
                 base_raw["_delivery_recipient"] = True

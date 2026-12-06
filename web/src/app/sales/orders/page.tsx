@@ -5415,13 +5415,10 @@ return Array.from(map.values());
                         });
                       })()}
                     </tbody>
-                    <tfoot className="sticky bottom-0 z-20 border-t-2 border-slate-300 bg-slate-100 font-semibold text-slate-900">
+                    <tfoot className="sticky bottom-0 z-20 border-t-2 border-slate-300 bg-slate-100 font-semibold tabular-nums text-slate-900">
                       <tr>
                         <td className="sticky left-0 z-30 border-r border-slate-300 bg-slate-100 px-2.5 py-1.5 text-right text-[11px]">
-                          <div>Tổng cộng</div>
-                          <div className="text-[10px] font-normal text-indigo-800">
-                            Thực thu: {formatNumber(selectedSplitOrderGroup.totalValue - selectedSplitOrderGroup.totalDiscount)}
-                          </div>
+                          Tổng từng cột
                         </td>
                         <td className="border-r border-slate-300" />
                         <td className="border-r border-slate-200 px-2 py-1.5 text-right text-[11px]">
@@ -5443,10 +5440,7 @@ return Array.from(map.values());
                           return (
                             <Fragment key={`foot-${splitIdx}`}>
                               <td className="border-r border-slate-200 px-2 py-1.5 text-right text-[11px]">
-                                <div>{totals.totalQty} SP</div>
-                                <div className="text-[10px] text-indigo-800">
-                                  {formatNumber(totals.totalValue - totals.totalDiscount)}
-                                </div>
+                                {totals.totalQty}
                               </td>
                               <td className="border-r border-slate-200 bg-amber-50/30 px-2 py-1.5 text-right text-[11px] text-amber-800">
                                 {totals.totalPromoQty}
@@ -5467,14 +5461,9 @@ return Array.from(map.values());
                           return (
                             <>
                               <td className="border-r border-slate-200 px-2 py-1.5 text-right text-[11px]">
-                                <div className={totalVarQty > 0 ? "text-sky-700" : totalVarQty < 0 ? "text-amber-700" : "text-slate-700"}>
+                                <span className={totalVarQty > 0 ? "text-sky-700" : totalVarQty < 0 ? "text-amber-700" : "text-slate-700"}>
                                   {totalVarQty > 0 ? `+${totalVarQty}` : totalVarQty}
-                                </div>
-                                {Math.abs(totalVarNet) >= 1 && (
-                                  <div className={`text-[10px] font-semibold ${totalVarNet > 0 ? "text-sky-700" : "text-amber-700"}`}>
-                                    {totalVarNet > 0 ? `+${formatNumber(totalVarNet)}` : formatNumber(totalVarNet)}
-                                  </div>
-                                )}
+                                </span>
                               </td>
                               <td className={`border-r border-slate-200 bg-amber-50/40 px-2 py-1.5 text-right text-[11px] ${totalVarPromo > 0 ? "text-sky-700" : totalVarPromo < 0 ? "text-amber-800" : "text-slate-700"}`}>
                                 {totalVarPromo > 0 ? `+${totalVarPromo}` : totalVarPromo}

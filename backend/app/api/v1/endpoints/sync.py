@@ -791,6 +791,11 @@ def _prepare_split_vinamilk_order(
                 disc = round(custom_disc_by_split_item[(idx, s_id)])
             line_financials[(idx, s_id)] = (val, disc, voucher)
 
+        # Đảm bảo các dòng Đơn Âm_Dương (có SL âm như -48 hoặc SL = 0 nhưng lệch CK) vẫn nhận đúng Giá trị âm/dương
+        for idx, split_target in enumerate(effective_splits):
+            if split_target.is_variance_order and (idx, s_id) in custom_val_by_split_item:
+                line_financials[(idx, s_id)] = (round(custom_val_by_split_item[(idx, s_id)]), 0.0, 0.0)
+
     if custom_disc_by_split_item and not payload.allow_variance_remainder:
         total_split_disc = sum(fin[1] for fin in line_financials.values())
         if abs(total_split_disc - round(total_orig_disc)) > max(1.0, float(len(source_by_id))):

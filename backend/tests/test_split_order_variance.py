@@ -109,6 +109,7 @@ def test_split_order_am_duong_accumulates_and_skips_do(db_session):
     var_order_1 = next(s for s in child_snaps_1 if s.status == "Đơn Âm_Dương")
     assert var_order_1.performed_by == "nvbh01"
     assert var_order_1.raw_payload["_variance_qty"] == -40.0
+    assert float(var_order_1.raw_payload["Giá trị"]) == -4000000.0
 
     # Đơn Âm_Dương KHÔNG được tạo Lệnh Giao Hàng (DO)
     var_do_sources = session.scalars(

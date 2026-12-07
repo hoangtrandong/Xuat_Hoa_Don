@@ -231,10 +231,15 @@ def list_delivery_orders(
     if date_from or date_to:
         date_conditions = []
         if date_field == "created_at":
+            vn_offset = timedelta(hours=7)
             if date_from:
-                date_conditions.append(DeliveryOrder.created_at >= datetime.combine(date_from, datetime.min.time()))
+                date_conditions.append(
+                    DeliveryOrder.created_at >= datetime.combine(date_from, datetime.min.time()) - vn_offset
+                )
             if date_to:
-                date_conditions.append(DeliveryOrder.created_at < datetime.combine(date_to + timedelta(days=1), datetime.min.time()))
+                date_conditions.append(
+                    DeliveryOrder.created_at < datetime.combine(date_to + timedelta(days=1), datetime.min.time()) - vn_offset
+                )
         else:
             if date_from:
                 date_conditions.append(DeliveryOrder.planned_date >= date_from)

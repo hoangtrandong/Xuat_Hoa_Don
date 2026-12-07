@@ -29,7 +29,6 @@ import Badge from "@/components/ui/Badge";
 import CreateDeliveryOrdersModal from "@/components/delivery-orders/CreateDeliveryOrdersModal";
 import BulkAssignDriverModal from "@/components/delivery-orders/BulkAssignDriverModal";
 import DispatchDeliveryOrdersModal from "@/components/delivery-orders/DispatchDeliveryOrdersModal";
-import StockVarianceLedgerModal from "@/components/delivery-orders/StockVarianceLedgerModal";
 import DeliveryOrderDetailModal, {
   type DeliveryOrderRecord,
 } from "@/components/delivery-orders/DeliveryOrderDetailModal";
@@ -272,10 +271,10 @@ export default function DeliveryOrdersPage() {
 
   const [activeTab, setActiveTab] = useState<StatusTab>("ALL");
   const [datePreset, setDatePreset] = useState<DatePreset>("7D");
-  const [dateField, setDateField] = useState<DateFieldType>("planned_date");
+  const [dateField, setDateField] = useState<DateFieldType>("created_at");
   const [dateFrom, setDateFrom] = useState<string>(() => getDatePresetRange("7D").from);
   const [dateTo, setDateTo] = useState<string>(() => getDatePresetRange("7D").to);
-  const [includeBacklog, setIncludeBacklog] = useState<boolean>(true);
+  const [includeBacklog, setIncludeBacklog] = useState<boolean>(false);
   const [selectedEmployees, setSelectedEmployees] = useState<string[]>([]);
   const [selectedRoutes, setSelectedRoutes] = useState<string[]>([]);
   const [routeSort, setRouteSort] = useState<"none" | "asc" | "desc">("none");
@@ -288,7 +287,6 @@ export default function DeliveryOrdersPage() {
   const [onlyMyOrders, setOnlyMyOrders] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showBulkAssignModal, setShowBulkAssignModal] = useState(false);
-  const [showVarianceLedgerModal, setShowVarianceLedgerModal] = useState(false);
   const [showSuggestionsModal, setShowSuggestionsModal] = useState(false);
   const [suggestionSearch, setSuggestionSearch] = useState("");
   const [expandedSuggestionKey, setExpandedSuggestionKey] = useState<string | null>(null);
@@ -517,8 +515,8 @@ export default function DeliveryOrdersPage() {
     selectedSuppliers.length > 0 ||
     search.trim() !== "" ||
     datePreset !== "7D" ||
-    dateField !== "planned_date" ||
-    !includeBacklog;
+    dateField !== "created_at" ||
+    includeBacklog;
 
   function handleApplyPreset(preset: Exclude<DatePreset, "CUSTOM">) {
     const range = getDatePresetRange(preset);
@@ -532,10 +530,10 @@ export default function DeliveryOrdersPage() {
     const def = getDatePresetRange("7D");
     setActiveTab("ALL");
     setDatePreset("7D");
-    setDateField("planned_date");
+    setDateField("created_at");
     setDateFrom(def.from);
     setDateTo(def.to);
-    setIncludeBacklog(true);
+    setIncludeBacklog(false);
     setSelectedEmployees([]);
     setSelectedRoutes([]);
     setSelectedStores([]);
@@ -879,13 +877,6 @@ export default function DeliveryOrdersPage() {
               title="Chỉ hiện các Lệnh Giao Hàng của riêng tôi"
             >
               Đơn của tôi
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowVarianceLedgerModal(true)}
-              className="inline-flex items-center gap-1.5 rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
-            >
-              Sổ Âm/Dương kho
             </button>
             <button
               type="button"
@@ -1545,12 +1536,6 @@ export default function DeliveryOrdersPage() {
           setToast(msg);
           void loadData();
         }}
-      />
-
-      {/* Modal Sổ Âm/Dương kho theo NVBH */}
-      <StockVarianceLedgerModal
-        open={showVarianceLedgerModal}
-        onClose={() => setShowVarianceLedgerModal(false)}
       />
 
       {/* Modal Gán NVGH hàng loạt */}

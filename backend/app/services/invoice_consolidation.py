@@ -430,12 +430,15 @@ def consolidate_dms_orders_for_invoicing(
             continue
 
         raw = snap.raw_payload if isinstance(snap.raw_payload, dict) else {}
-        row_dist_code = str(raw.get("Mã NPP") or "").strip().upper()
-        if target_dist_code and row_dist_code and row_dist_code != target_dist_code:
+        sup = str(raw.get("Nhà cung cấp") or snap.sync_source or "VINAMILK").strip().upper()
+        if supplier_code and sup != supplier_code.strip().upper():
             continue
 
-        sup = str(raw.get("Nhà cung cấp") or "VINAMILK").strip().upper()
-        if supplier_code and sup != supplier_code.strip().upper():
+        snap_dist_code = (snap.distributor_code or "").strip().upper()
+        row_dist_code = snap_dist_code or (
+            "" if is_vinamilk_supplier(sup) else str(raw.get("Mã NPP") or "").strip().upper()
+        )
+        if target_dist_code and row_dist_code and row_dist_code != target_dist_code:
             continue
 
         m_qty, m_promo_qty, m_net_amt = _extract_line_metrics(raw)

@@ -533,8 +533,6 @@ def consolidate_dms_orders_for_invoicing(
                 pre_ip = invoice_product_by_code.get(pre_dp.invoice_product_code.strip().upper())
         if pre_ip is None and prod is not None and prod.invoice_product is not None:
             pre_ip = prod.invoice_product
-        if pre_ip is None and raw_prod_code:
-            pre_ip = invoice_product_by_code.get(raw_prod_code)
 
         # Phân giải Công ty quản lý theo chiến lược của Nhà phân phối (BY_CUSTOMER | BY_PRODUCT | HYBRID)
         cust_companies: list[Company] = []
@@ -716,8 +714,6 @@ def consolidate_dms_orders_for_invoicing(
                 resolved_ip = pc_for_ip.invoice_product
         if resolved_ip is None and prod is not None and prod.invoice_product is not None:
             resolved_ip = prod.invoice_product
-        if resolved_ip is None and raw_prod_code:
-            resolved_ip = invoice_product_by_code.get(raw_prod_code)
 
         raw_unit_str = (
             (dp_obj.unit if (dp_obj and dp_obj.unit) else None)

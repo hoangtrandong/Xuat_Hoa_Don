@@ -650,6 +650,7 @@ def consolidate_dms_orders_for_invoicing(
                 "buyer_phone": buyer_phone,
                 "customer_codes": set(),
                 "order_numbers": set(),
+                "order_dates": set(),
                 "suppliers": set(),
                 "missing_customers": set(),
                 "missing_companies": set(),
@@ -667,6 +668,9 @@ def consolidate_dms_orders_for_invoicing(
         if cust_code_effective:
             grp["customer_codes"].add(cust_code_effective)
         grp["order_numbers"].add(order_num)
+        ord_date_val = snap.order_created_date or snap.synced_from
+        if ord_date_val is not None:
+            grp["order_dates"].add(ord_date_val.isoformat())
         grp["suppliers"].add(sup)
         if allocation_source != "UNASSIGNED":
             grp["allocation_sources"].add(allocation_source)
@@ -1060,6 +1064,7 @@ def consolidate_dms_orders_for_invoicing(
                 "customer_count": len(cust_codes),
                 "order_numbers": ord_nums,
                 "order_count": len(ord_nums),
+                "order_dates": sorted(grp["order_dates"]),
                 "suppliers": sorted(grp["suppliers"]),
                 "item_count": len(items_list),
                 "items": items_list,

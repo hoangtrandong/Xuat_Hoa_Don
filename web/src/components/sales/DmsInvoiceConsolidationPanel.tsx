@@ -79,6 +79,7 @@ interface ConsolidatedGroup {
   customer_count: number;
   order_numbers: string[];
   order_count: number;
+  order_dates?: string[];
   suppliers: string[];
   item_count: number;
   items: ConsolidatedItem[];
@@ -179,6 +180,12 @@ function formatDateInput(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+function formatIsoDateVN(iso: string): string {
+  const parts = iso.split("-");
+  if (parts.length !== 3) return iso;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
 export default function DmsInvoiceConsolidationPanel({
   distributorId,
   distributorLabel,
@@ -195,11 +202,13 @@ export default function DmsInvoiceConsolidationPanel({
     "order_created_date",
   );
   const [companyId, setCompanyId] = useState<string>("ALL");
+  const [supplierCode, setSupplierCode] = useState<string>("ALL");
   const [vatRate, setVatRate] = useState<number>(8);
   const [excludeInvoiced, setExcludeInvoiced] = useState<boolean>(true);
   const [validityFilter, setValidityFilter] = useState<"ALL" | "VALID" | "INVALID">("ALL");
 
   const [companyOptions, setCompanyOptions] = useState<CompanySummaryOption[]>([]);
+  const [supplierOptions, setSupplierOptions] = useState<string[]>(["VINAMILK"]);
   const [data, setData] = useState<ConsolidationResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
@@ -238,6 +247,25 @@ export default function DmsInvoiceConsolidationPanel({
       .catch(() => {});
   }, [distributorId]);
 
+  // Nạp danh sách Nhà cung cấp của NPP đang chọn
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (distributorId !== null) params.set("distributor_id", String(distributorId));
+    apiFetch(`${API_URL}/einvoice/supplier-configs?${params.toString()}`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list: Array<Record<string, unknown>>) => {
+        const codes = new Set<string>(["VINAMILK"]);
+        for (const item of list) {
+          const code = String(item.supplier_code ?? "").trim().toUpperCase();
+          if (code) codes.add(code);
+        }
+        const sorted = Array.from(codes).sort();
+        setSupplierOptions(sorted);
+        setSupplierCode((prev) => (prev === "ALL" || sorted.includes(prev) ? prev : "ALL"));
+      })
+      .catch(() => {});
+  }, [distributorId]);
+
   const fetchConsolidation = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -252,6 +280,7 @@ export default function DmsInvoiceConsolidationPanel({
       });
       if (distributorId !== null) params.set("distributor_id", String(distributorId));
       if (companyId !== "ALL") params.set("company_id", companyId);
+      if (supplierCode !== "ALL") params.set("supplier_code", supplierCode);
 
       const res = await apiFetch(`${API_URL}/einvoice/dms-consolidation?${params.toString()}`);
       const payload = await res.json();
@@ -267,7 +296,7 @@ export default function DmsInvoiceConsolidationPanel({
     } finally {
       setLoading(false);
     }
-  }, [fromDate, toDate, dateField, vatRate, excludeInvoiced, distributorId, companyId]);
+  }, [fromDate, toDate, dateField, vatRate, excludeInvoiced, distributorId, companyId, supplierCode]);
 
   useEffect(() => {
     void fetchConsolidation();
@@ -366,6 +395,7 @@ export default function DmsInvoiceConsolidationPanel({
           date_field: dateField,
           distributor_id: distributorId,
           company_id: companyId !== "ALL" ? Number(companyId) : null,
+          supplier_code: supplierCode !== "ALL" ? supplierCode : null,
           default_vat_rate: vatRate,
           exclude_invoiced: excludeInvoiced,
           group_keys: selectedGroups.map((g) => g.group_key),
@@ -502,6 +532,24 @@ export default function DmsInvoiceConsolidationPanel({
               {companyOptions.map((c) => (
                 <option key={c.id} value={String(c.id)}>
                   {c.code} · {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+              Nhà cung cấp
+            </label>
+            <select
+              value={supplierCode}
+              onChange={(e) => setSupplierCode(e.target.value)}
+              className={inputCls}
+            >
+              <option value="ALL">Tất cả NCC ({supplierOptions.length})</option>
+              {supplierOptions.map((sup) => (
+                <option key={sup} value={sup}>
+                  {sup}
                 </option>
               ))}
             </select>
@@ -765,8 +813,10 @@ export default function DmsInvoiceConsolidationPanel({
                 </th>
                 <th className="px-2 py-2 w-7"></th>
                 <th className="px-2.5 py-2">Công ty quản lý</th>
+                <th className="px-2.5 py-2">Nhà cung cấp</th>
                 <th className="px-2.5 py-2">Khách hàng / Định danh gom</th>
                 <th className="px-2.5 py-2 text-center">Mã KH gom</th>
+                <th className="px-2.5 py-2 text-center">Ngày đặt đơn</th>
                 <th className="px-2.5 py-2 text-center">Số đơn DMS</th>
                 <th className="px-2.5 py-2 text-right">Trước thuế</th>
                 <th className="px-2.5 py-2 text-right">Thuế GTGT</th>
@@ -777,7 +827,7 @@ export default function DmsInvoiceConsolidationPanel({
             <tbody>
               {loading && (
                 <tr>
-                  <td colSpan={10} className="px-4 py-8 text-center text-xs text-slate-500">
+                  <td colSpan={12} className="px-4 py-8 text-center text-xs text-slate-500">
                     <Loader2 size={18} className="animate-spin inline mr-2 text-sky-600" />
                     Đang tổng hợp và gom nhóm đơn hàng DMS...
                   </td>
@@ -785,7 +835,7 @@ export default function DmsInvoiceConsolidationPanel({
               )}
               {!loading && visibleGroups.length === 0 && (
                 <tr>
-                  <td colSpan={10} className="px-4 py-8 text-center text-xs text-slate-500">
+                  <td colSpan={12} className="px-4 py-8 text-center text-xs text-slate-500">
                     Không có đơn hàng DMS nào trong khoảng ngày {fromDate} → {toDate}.
                   </td>
                 </tr>
@@ -855,6 +905,22 @@ export default function DmsInvoiceConsolidationPanel({
                           )}
                         </td>
                         <td className="px-2.5 py-2">
+                          <div className="flex flex-wrap gap-1">
+                            {grp.suppliers && grp.suppliers.length > 0 ? (
+                              grp.suppliers.map((sup) => (
+                                <span
+                                  key={sup}
+                                  className="inline-block rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-800"
+                                >
+                                  {sup}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-[11px] text-slate-400">—</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-2.5 py-2">
                           <p className="font-semibold text-slate-900">{grp.buyer_name}</p>
                           <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                             {grp.buyer_tax_code && grp.buyer_citizen_id ? (
@@ -890,6 +956,20 @@ export default function DmsInvoiceConsolidationPanel({
                               ? `Gộp ${grp.customer_count} mã KH`
                               : grp.customer_codes[0] || "—"}
                           </Badge>
+                        </td>
+                        <td className="px-2.5 py-2 text-center text-[11px] text-slate-700 whitespace-nowrap">
+                          {grp.order_dates && grp.order_dates.length > 0 ? (
+                            grp.order_dates.length === 1 ? (
+                              formatIsoDateVN(grp.order_dates[0])
+                            ) : (
+                              <span title={grp.order_dates.map(formatIsoDateVN).join(", ")}>
+                                {formatIsoDateVN(grp.order_dates[0])} →{" "}
+                                {formatIsoDateVN(grp.order_dates[grp.order_dates.length - 1])}
+                              </span>
+                            )
+                          ) : (
+                            "—"
+                          )}
                         </td>
                         <td className="px-2.5 py-2 text-center font-semibold text-slate-700">
                           {grp.order_count} đơn
@@ -934,7 +1014,7 @@ export default function DmsInvoiceConsolidationPanel({
 
                       {isExpanded && (
                         <tr className="bg-slate-50/90 border-b border-slate-200">
-                          <td colSpan={10} className="px-4 py-3 space-y-2.5">
+                          <td colSpan={12} className="px-4 py-3 space-y-2.5">
                             {!grp.is_valid && (
                               <div className="rounded border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-800 space-y-1">
                                 <p className="font-bold flex items-center gap-1.5">

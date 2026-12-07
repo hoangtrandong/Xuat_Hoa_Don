@@ -206,6 +206,7 @@ export default function DmsInvoiceConsolidationPanel({
   const [vatRate, setVatRate] = useState<number>(8);
   const [excludeInvoiced, setExcludeInvoiced] = useState<boolean>(true);
   const [validityFilter, setValidityFilter] = useState<"ALL" | "VALID" | "INVALID">("ALL");
+  const [missingFlagFilter, setMissingFlagFilter] = useState<string>("ALL");
 
   const [companyOptions, setCompanyOptions] = useState<CompanySummaryOption[]>([]);
   const [supplierOptions, setSupplierOptions] = useState<string[]>(["VINAMILK"]);
@@ -332,12 +333,34 @@ export default function DmsInvoiceConsolidationPanel({
     }
   }
 
+  const missingFlagCounts = useMemo(() => {
+    const counts: Record<string, number> = {
+      CUSTOMER: 0,
+      TAX_OR_CCCD: 0,
+      BOTH_TAX_AND_CCCD: 0,
+      COMPANY: 0,
+      INVOICE_PRODUCT: 0,
+      PRODUCT: 0,
+    };
+    if (!data) return counts;
+    for (const g of data.groups) {
+      for (const flag of g.missing_flags || []) {
+        counts[flag] = (counts[flag] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [data]);
+
   const visibleGroups = useMemo(() => {
     if (!data) return [];
-    if (validityFilter === "VALID") return data.groups.filter((g) => g.is_valid);
-    if (validityFilter === "INVALID") return data.groups.filter((g) => !g.is_valid);
-    return data.groups;
-  }, [data, validityFilter]);
+    let list = data.groups;
+    if (validityFilter === "VALID") list = list.filter((g) => g.is_valid);
+    else if (validityFilter === "INVALID") list = list.filter((g) => !g.is_valid);
+    if (missingFlagFilter !== "ALL") {
+      list = list.filter((g) => (g.missing_flags || []).includes(missingFlagFilter));
+    }
+    return list;
+  }, [data, validityFilter, missingFlagFilter]);
 
   const validGroups = useMemo(
     () => (data ? data.groups.filter((g) => g.is_valid) : []),
@@ -608,7 +631,10 @@ export default function DmsInvoiceConsolidationPanel({
               <button
                 key={k}
                 type="button"
-                onClick={() => setValidityFilter(k)}
+                onClick={() => {
+                  setValidityFilter(k);
+                  if (k === "VALID") setMissingFlagFilter("ALL");
+                }}
                 className={`rounded px-2 py-0.5 text-[10px] font-semibold transition-colors ${
                   validityFilter === k
                     ? "bg-[#14263d] text-white"
@@ -618,6 +644,42 @@ export default function DmsInvoiceConsolidationPanel({
                 {lbl}
               </button>
             ))}
+            <select
+              value={missingFlagFilter}
+              onChange={(e) => {
+                const val = e.target.value;
+                setMissingFlagFilter(val);
+                if (val !== "ALL" && validityFilter === "VALID") {
+                  setValidityFilter("INVALID");
+                }
+              }}
+              aria-label="Lọc theo điều kiện thiếu"
+              className={`rounded border px-2 py-0.5 text-[10px] font-semibold focus:border-sky-500 focus:outline-none ${
+                missingFlagFilter !== "ALL"
+                  ? "border-red-400 bg-red-50 text-red-800"
+                  : "border-slate-300 bg-white text-slate-700"
+              }`}
+            >
+              <option value="ALL">Lọc điều kiện thiếu: Tất cả</option>
+              <option value="CUSTOMER">
+                Chưa đăng ký KH ({missingFlagCounts.CUSTOMER})
+              </option>
+              <option value="TAX_OR_CCCD">
+                Thiếu MST / CCCD ({missingFlagCounts.TAX_OR_CCCD})
+              </option>
+              <option value="BOTH_TAX_AND_CCCD">
+                Trùng cả MST &amp; CCCD ({missingFlagCounts.BOTH_TAX_AND_CCCD})
+              </option>
+              <option value="COMPANY">
+                Thiếu Công ty quản lý ({missingFlagCounts.COMPANY})
+              </option>
+              <option value="INVOICE_PRODUCT">
+                Chưa gán Sản phẩm XHĐ ({missingFlagCounts.INVOICE_PRODUCT})
+              </option>
+              <option value="PRODUCT">
+                SP chưa đăng ký danh mục ({missingFlagCounts.PRODUCT})
+              </option>
+            </select>
           </div>
         </div>
       </div>

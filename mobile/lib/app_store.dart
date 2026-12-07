@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'core/auth_service.dart';
+import 'core/device_helper.dart';
+import 'core/sales_repository.dart';
 import 'mock_data.dart';
 import 'models.dart';
 
@@ -11,8 +14,10 @@ class AppStore extends ChangeNotifier {
 
   static final AppStore instance = AppStore._();
 
-  late final List<Customer> customers;
-  late final List<Product> products;
+  late List<Customer> customers;
+  late List<Product> products;
+  bool loadingMasterData = false;
+  String? masterDataError;
   final Map<String, VisitRecord> visits = {};
   final List<SalesOrder> orders = [];
   final List<PaymentRecord> payments = [];
@@ -53,6 +58,95 @@ class AppStore extends ChangeNotifier {
 
   void setOffline(bool value) {
     offline = value;
+    notifyListeners();
+  }
+
+  Future<void> loadFromServer() async {
+    if (AuthService.instance.isDemoMode || !AuthService.instance.isAuthenticated) {
+      customers = List<Customer>.from(seedCustomers);
+      products = List<Product>.from(seedProducts);
+      offline = true;
+      notifyListeners();
+      return;
+    }
+
+    loadingMasterData = true;
+    masterDataError = null;
+    notifyListeners();
+
+    try {
+      final rawCustomers = await SalesRepository.instance.fetchCustomers();
+      final rawProducts = await SalesRepository.instance.fetchProducts();
+
+      if (rawCustomers.isNotEmpty) {
+        customers = rawCustomers.map((c) {
+          final idStr = (c['id'] ?? c['code'] ?? '').toString();
+          return Customer(
+            id: idStr,
+            code: (c['code'] ?? idStr).toString(),
+            name: (c['name'] ?? 'Khách hàng').toString(),
+            type: (c['customer_type'] ?? c['type'] ?? 'Tạp hóa').toString(),
+            tier: (c['tier'] ?? 'B').toString(),
+            phone: (c['phone'] ?? '').toString(),
+            contactName: (c['contact_name'] ?? c['name'] ?? '').toString(),
+            address: (c['address'] ?? '').toString(),
+            district: (c['district'] ?? '').toString(),
+            routeCode: (c['route_code'] ?? 'TUYEN-1').toString(),
+            routeName: (c['route_name'] ?? 'Tuyến mặc định').toString(),
+            salesRep: (c['sales_rep'] ?? AuthService.instance.currentUser?.fullName ?? '').toString(),
+            status: (c['status'] ?? 'active').toString(),
+            debitBalance: (c['debit_balance'] as num?)?.toInt() ?? 0,
+            totalSpend: (c['total_spend'] as num?)?.toInt() ?? 0,
+            storeCode: c['store_code']?.toString(),
+            storeName: c['store_name']?.toString(),
+            companyCode: c['company_code']?.toString(),
+            companyName: c['company_name']?.toString(),
+          );
+        }).toList();
+      }
+
+      if (rawProducts.isNotEmpty) {
+        products = rawProducts.map((p) {
+          return Product(
+            code: (p['code'] ?? p['sku'] ?? p['id'] ?? '').toString(),
+            name: (p['name'] ?? 'Sản phẩm').toString(),
+            unit: (p['unit'] ?? 'Thùng').toString(),
+            price: (p['price'] as num?)?.toInt() ??
+                (p['unit_price'] as num?)?.toInt() ??
+                0,
+            category: (p['category'] ?? p['group_name'] ?? 'Chung').toString(),
+            stock: (p['stock'] as num?)?.toInt() ??
+                (p['quantity'] as num?)?.toInt() ??
+                999,
+            active: p['active'] != false,
+          );
+        }).toList();
+      }
+
+      offline = false;
+    } catch (e) {
+      masterDataError = AuthService.formatDioError(e);
+    } finally {
+      loadingMasterData = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> checkInWithGps(String customerId, {String note = ''}) async {
+    final pos = await DeviceHelper.getCurrentPosition();
+    final visit = visitOf(customerId);
+    final hash = customerId.hashCode;
+    visit.checkInAt = DateTime.now();
+    visit.status = VisitStatus.checkedIn;
+    visit.note = note;
+    visit.lat = pos?.latitude ?? (10.7769 + (hash % 80) / 10000);
+    visit.lng = pos?.longitude ?? (106.7009 + (hash % 60) / 10000);
+    _enqueue(
+      kind: SyncKind.visit,
+      title: 'Check-in ${customerById(customerId).name}',
+      subtitle:
+          '${pos != null ? 'GPS thật' : 'GPS dự phòng'} ${visit.lat.toStringAsFixed(4)}, ${visit.lng.toStringAsFixed(4)}',
+    );
     notifyListeners();
   }
 

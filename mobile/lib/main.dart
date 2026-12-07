@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_store.dart';
+import 'core/auth_service.dart';
 import 'screens/app_shell.dart';
+import 'screens/login_screen.dart';
 import 'theme.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
@@ -13,6 +15,7 @@ void main() {
       statusBarIconBrightness: Brightness.dark,
     ),
   );
+  await AuthService.instance.init();
   runApp(const DmsSalesApp());
 }
 
@@ -24,10 +27,18 @@ class DmsSalesApp extends StatelessWidget {
     return AppStoreScope(
       store: AppStore.instance,
       child: MaterialApp(
-        title: 'DMS Sales',
+        title: 'DMS Mobile',
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
-        home: const AppShell(),
+        home: ListenableBuilder(
+          listenable: AuthService.instance,
+          builder: (context, _) {
+            if (!AuthService.instance.isAuthenticated) {
+              return const LoginScreen();
+            }
+            return const AppShell();
+          },
+        ),
       ),
     );
   }

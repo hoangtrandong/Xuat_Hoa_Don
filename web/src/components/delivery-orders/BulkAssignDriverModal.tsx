@@ -39,13 +39,15 @@ export default function BulkAssignDriverModal({
     setError("");
     (async () => {
       try {
-        const res = await apiFetch(`${API_URL}/employees?limit=300`);
+        const res = await apiFetch(`${API_URL}/employees/?status=active&limit=1000`);
         if (active && res.ok) {
           const data = await res.json();
           setEmployees(Array.isArray(data) ? data : data.items || []);
+        } else if (active) {
+          setError("Không tải được danh sách nhân viên.");
         }
       } catch {
-        // ignore
+        if (active) setError("Không tải được danh sách nhân viên.");
       }
     })();
     return () => {

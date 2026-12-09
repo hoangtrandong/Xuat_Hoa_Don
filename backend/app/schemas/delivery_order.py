@@ -315,6 +315,7 @@ class DispatchPreviewItemOut(BaseModel):
     invoice_product_id: Optional[int] = None
     sku: str
     product_name: str
+    unit_name: Optional[str] = None
     mapped_to_invoice_product: bool = False
     source_dms_skus: List[str] = Field(default_factory=list)
     boxes_per_carton: int = 1

@@ -988,7 +988,7 @@ def _resolve_do_items_to_invoice_products(
     dos: list[DeliveryOrder],
     warehouse_id: int,
     default_employee_code: str | None = None,
-) -> tuple[list[dict[str, Any]], list[str]]:
+) -> tuple[list[dict[str, Any]], list[str], list[str]]:
     """Quy đổi toàn bộ sản phẩm DMS trên các DO sang Mã & Tên SP XHĐ (InvoiceProduct) để kiểm kho & chạy FEFO."""
     dms_skus = {
         (it.sku or "").strip().upper()
@@ -1029,6 +1029,7 @@ def _resolve_do_items_to_invoice_products(
                 products_by_inv_id[p.invoice_product_id].append(p)
 
     warnings: list[str] = []
+    errors: list[str] = []
     warned_skus: set[str] = set()
     grouped: dict[str, dict[str, Any]] = {}
 
@@ -1039,8 +1040,11 @@ def _resolve_do_items_to_invoice_products(
             sku_key = raw_sku.upper()
             dp = dp_by_sku.get(sku_key)
             inv_prod: InvoiceProduct | None = dp.invoice_product if (dp and dp.invoice_product) else None
-            conv_num = max(1, int(dp.conversion_num or 1)) if dp else 1
-            conv_den = max(1, int(dp.conversion_den or 1)) if dp else 1
+            conv_num = int(dp.conversion_num or 0) if dp else 1
+            conv_den = int(dp.conversion_den or 0) if dp else 1
+            if conv_num <= 0 or conv_den <= 0:
+                errors.append(f"Mã DMS {raw_sku or '(trống)'} có tỷ lệ quy đổi không hợp lệ.")
+                conv_num = conv_den = 1
 
             if inv_prod is None and it.product and it.product.invoice_product_id:
                 inv_prod = db.get(InvoiceProduct, it.product.invoice_product_id)
@@ -1052,6 +1056,15 @@ def _resolve_do_items_to_invoice_products(
             inv_unit = ((inv_prod.unit_name if inv_prod else None) or "").strip().lower()
             is_dms_carton = any(k in dms_unit for k in ("thùng", "thung", "carton", "ctn", "lốc", "loc", "dây", "day", "bịch", "bich"))
             same_base_unit = bool(dms_unit and inv_unit and dms_unit == inv_unit)
+            if (
+                is_dms_carton
+                and inv_unit
+                and not same_base_unit
+                and conv_num == conv_den
+            ):
+                errors.append(
+                    f"Mã DMS {raw_sku} dùng đơn vị thùng nhưng chưa khai báo tỷ lệ quy đổi sang {inv_prod.unit_name}."
+                )
             should_convert = conv_num != conv_den and not same_base_unit and (is_dms_carton or conv_den > conv_num)
             converted_qty = (
                 max(1, math.ceil(raw_qty * conv_num / conv_den))
@@ -1077,11 +1090,20 @@ def _resolve_do_items_to_invoice_products(
                 if bucket is None:
                     stock_prod = db.get(Product, stock_prod_id)
                     bpc = _resolve_bpc(dp, stock_prod, it.boxes_per_carton)
+                    unit_obj = getattr(stock_prod, "unit", None) if stock_prod else None
+                    if not (unit_obj and unit_obj.name) and it.product:
+                        unit_obj = getattr(it.product, "unit", None)
+                    unit_name = unit_obj.name if unit_obj and unit_obj.name else None
+                    if bpc <= 1:
+                        errors.append(
+                            f"Mã SP {inv_prod.code} chưa khai báo quy cách hộp/thùng lớn hơn 1 trong danh mục sản phẩm."
+                        )
                     bucket = {
                         "product_id": stock_prod_id,
                         "invoice_product_id": inv_prod.id,
                         "sku": inv_prod.code,
                         "product_name": inv_prod.name,
+                        "unit_name": unit_name,
                         "mapped_to_invoice_product": True,
                         "source_dms_skus": [],
                         "boxes_per_carton": bpc,
@@ -1103,14 +1125,22 @@ def _resolve_do_items_to_invoice_products(
                 gkey = f"RAW:{it.product_id}"
                 bucket = grouped.get(gkey)
                 if bucket is None:
+                    bpc = _resolve_bpc(dp, it.product, it.boxes_per_carton)
+                    raw_unit_obj = getattr(it.product, "unit", None) if it.product else None
+                    raw_unit_name = raw_unit_obj.name if raw_unit_obj and raw_unit_obj.name else None
+                    if bpc <= 1:
+                        errors.append(
+                            f"Mã DMS {raw_sku or it.product_id} chưa khai báo quy cách hộp/thùng lớn hơn 1 trong danh mục sản phẩm."
+                        )
                     bucket = {
                         "product_id": it.product_id,
                         "invoice_product_id": None,
                         "sku": raw_sku or (it.product.sku if it.product else str(it.product_id)),
                         "product_name": it.product_name or (it.product.name if it.product else ""),
+                        "unit_name": raw_unit_name,
                         "mapped_to_invoice_product": False,
                         "source_dms_skus": [raw_sku] if raw_sku else [],
-                        "boxes_per_carton": _resolve_bpc(dp, it.product, it.boxes_per_carton),
+                        "boxes_per_carton": bpc,
                         "quantity": 0,
                         "employee_allocations": {},
                     }
@@ -1121,7 +1151,7 @@ def _resolve_do_items_to_invoice_products(
                         bucket["employee_allocations"].get(do_emp_code, 0) + converted_qty
                     )
 
-    return list(grouped.values()), warnings
+    return list(grouped.values()), warnings, errors
 
 
 def preview_dispatch_dos(
@@ -1150,8 +1180,11 @@ def preview_dispatch_dos(
     total_amount = round(sum(float(d.total_amount or 0) for d in dos), 2)
     total_orders = sum(int(d.order_count or len(d.sources) or 1) for d in dos)
 
-    resolved_rows, map_warnings = _resolve_do_items_to_invoice_products(db, dos, warehouse_id)
+    resolved_rows, map_warnings, mapping_errors = _resolve_do_items_to_invoice_products(
+        db, dos, warehouse_id
+    )
     warnings.extend(map_warnings)
+    errors.extend(mapping_errors)
 
     if not resolved_rows:
         errors.append("Không có mặt hàng nào để xuất kho.")
@@ -1163,7 +1196,7 @@ def preview_dispatch_dos(
         bpc = row["boxes_per_carton"]
         if bpc <= 1:
             warnings.append(
-                f"Mã {row['sku']} ({row['product_name']}) chưa đăng ký quy cách (Hộp/Thùng) tại màn hình Sản phẩm DMS."
+                f"Mã {row['sku']} ({row['product_name']}) chưa đăng ký quy cách (SL/Thùng) tại màn hình Sản phẩm DMS."
             )
         picks, remaining = _fefo_picks(db, warehouse_id, pid, qty)
         avail = dr_crud.available_for_product(db, warehouse_id, pid)
@@ -1191,6 +1224,7 @@ def preview_dispatch_dos(
             "invoice_product_id": row["invoice_product_id"],
             "sku": row["sku"],
             "product_name": row["product_name"],
+            "unit_name": row.get("unit_name"),
             "mapped_to_invoice_product": row["mapped_to_invoice_product"],
             "source_dms_skus": row["source_dms_skus"],
             "boxes_per_carton": bpc,
@@ -1299,9 +1333,11 @@ def dispatch_dos_to_delivery_request(
         raise ValueError("Không tìm thấy nhân viên giao hàng (NVGH).")
 
     # 1. Quy đổi toàn bộ SKU trên DO sang Mã SP XHĐ & lập kế hoạch FEFO (Lô / Vị trí / HSD)
-    resolved_rows, _ = _resolve_do_items_to_invoice_products(
+    resolved_rows, _, mapping_errors = _resolve_do_items_to_invoice_products(
         db, dos, warehouse_id, default_employee_code=emp.code
     )
+    if mapping_errors:
+        raise ValueError("; ".join(mapping_errors))
     req_items: list[DeliveryRequestItemCreate] = []
     for row in resolved_rows:
         pid = row["product_id"]

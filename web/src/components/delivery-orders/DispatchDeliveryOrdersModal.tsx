@@ -44,6 +44,7 @@ interface DispatchPreviewItem {
   invoice_product_id?: number | null;
   sku: string;
   product_name: string;
+  unit_name?: string | null;
   mapped_to_invoice_product?: boolean;
   source_dms_skus?: string[];
   boxes_per_carton: number;
@@ -501,6 +502,7 @@ export default function DispatchDeliveryOrdersModal({
                   <tr>
                     <th className="px-2 py-1.5">Mã SP XHĐ</th>
                     <th className="px-2 py-1.5">Tên sản phẩm XHĐ (Quy đổi từ DMS)</th>
+                    <th className="px-2 py-1.5 text-center">ĐVT / Quy cách</th>
                     <th className="px-2 py-1.5 text-center">SL Yêu cầu (Thùng/Lẻ)</th>
                     <th className="px-2 py-1.5 text-center">Tồn khả dụng</th>
                     <th className="px-2 py-1.5 text-center">Kết quả</th>
@@ -510,14 +512,14 @@ export default function DispatchDeliveryOrdersModal({
                 <tbody>
                   {checkingFefo ? (
                     <tr>
-                      <td colSpan={6} className="py-6 text-center text-xs text-slate-500">
+                      <td colSpan={7} className="py-6 text-center text-xs text-slate-500">
                         <Loader2 size={14} className="mr-1.5 inline animate-spin text-sky-600" />
                         Đang quy đổi sang Mã SP XHĐ &amp; chạy phân bổ FEFO...
                       </td>
                     </tr>
                   ) : !preview || preview.items.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-6 text-center text-xs text-slate-400">
+                      <td colSpan={7} className="py-6 text-center text-xs text-slate-400">
                         Chọn Kho xuất để kiểm tra tồn kho &amp; lô FEFO theo Mã SP XHĐ.
                       </td>
                     </tr>
@@ -555,20 +557,30 @@ export default function DispatchDeliveryOrdersModal({
                               );
                             })()}
                           </td>
+                          <td className="whitespace-nowrap px-2 py-1.5 text-center text-slate-700">
+                            <div className="font-semibold">{it.unit_name || "—"}</div>
+                            {it.boxes_per_carton > 1 ? (
+                              <div className="text-[9px] text-slate-500">
+                                1T = {it.boxes_per_carton}
+                              </div>
+                            ) : (
+                              <div className="text-[9px] font-semibold text-amber-600">
+                                ⚠ Chưa ĐK
+                              </div>
+                            )}
+                          </td>
                           <td
                             className="px-2 py-1.5 text-center font-mono font-semibold text-slate-800"
                             title={
                               it.boxes_per_carton > 1
-                                ? `Tổng: ${formatNumber(it.quantity)} (Quy cách: ${it.boxes_per_carton} hộp/thùng)`
-                                : `Tổng: ${formatNumber(it.quantity)} (Chưa đăng ký quy cách Hộp/Thùng tại Sản phẩm DMS)`
+                                ? `Tổng: ${formatNumber(it.quantity)} ${it.unit_name || "đơn vị"} (Quy cách: 1T = ${it.boxes_per_carton} ${it.unit_name || "đơn vị"})`
+                                : `Tổng: ${formatNumber(it.quantity)} ${it.unit_name || "đơn vị"} (Chưa đăng ký quy cách SL/Thùng tại Sản phẩm DMS)`
                             }
                           >
                             <div>{it.cartons}/{it.loose_boxes}</div>
-                            {it.boxes_per_carton <= 1 && (
-                              <div className="font-sans text-[9px] font-semibold text-amber-600">
-                                ⚠ Chưa ĐK quy cách
-                              </div>
-                            )}
+                            <div className="font-sans text-[9px] font-normal text-slate-500">
+                              ({formatNumber(it.quantity)} {it.unit_name || "ĐV"})
+                            </div>
                           </td>
                           <td className="px-2 py-1.5 text-center font-semibold text-slate-700">
                             {formatNumber(it.available_quantity)}

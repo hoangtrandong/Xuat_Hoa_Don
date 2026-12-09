@@ -502,7 +502,8 @@ export default function DispatchDeliveryOrdersModal({
                   <tr>
                     <th className="px-2 py-1.5">Mã SP XHĐ</th>
                     <th className="px-2 py-1.5">Tên sản phẩm XHĐ (Quy đổi từ DMS)</th>
-                    <th className="px-2 py-1.5 text-center">ĐVT / Quy cách</th>
+                    <th className="whitespace-nowrap px-2 py-1.5 text-center">ĐVT</th>
+                    <th className="whitespace-nowrap px-2 py-1.5 text-center">Quy cách</th>
                     <th className="px-2 py-1.5 text-center">SL Yêu cầu (Thùng/Lẻ)</th>
                     <th className="px-2 py-1.5 text-center">Tồn khả dụng</th>
                     <th className="px-2 py-1.5 text-center">Kết quả</th>
@@ -512,14 +513,14 @@ export default function DispatchDeliveryOrdersModal({
                 <tbody>
                   {checkingFefo ? (
                     <tr>
-                      <td colSpan={7} className="py-6 text-center text-xs text-slate-500">
+                      <td colSpan={8} className="py-6 text-center text-xs text-slate-500">
                         <Loader2 size={14} className="mr-1.5 inline animate-spin text-sky-600" />
                         Đang quy đổi sang Mã SP XHĐ &amp; chạy phân bổ FEFO...
                       </td>
                     </tr>
                   ) : !preview || preview.items.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-6 text-center text-xs text-slate-400">
+                      <td colSpan={8} className="py-6 text-center text-xs text-slate-400">
                         Chọn Kho xuất để kiểm tra tồn kho &amp; lô FEFO theo Mã SP XHĐ.
                       </td>
                     </tr>
@@ -557,16 +558,16 @@ export default function DispatchDeliveryOrdersModal({
                               );
                             })()}
                           </td>
+                          <td className="whitespace-nowrap px-2 py-1.5 text-center font-semibold text-slate-700">
+                            {it.unit_name || "—"}
+                          </td>
                           <td className="whitespace-nowrap px-2 py-1.5 text-center text-slate-700">
-                            <div className="font-semibold">{it.unit_name || "—"}</div>
                             {it.boxes_per_carton > 1 ? (
-                              <div className="text-[9px] text-slate-500">
-                                1T = {it.boxes_per_carton}
-                              </div>
+                              <span className="font-mono text-[11px] font-semibold">{it.boxes_per_carton}</span>
                             ) : (
-                              <div className="text-[9px] font-semibold text-amber-600">
+                              <span className="text-[10px] font-semibold text-amber-600">
                                 ⚠ Chưa ĐK
-                              </div>
+                              </span>
                             )}
                           </td>
                           <td

@@ -59,7 +59,7 @@
 ---
 
 ## 3. Quy chuẩn Quy cách & Hiển thị Số lượng (Thùng / Lẻ + ĐVT thật)
-* **Nguồn quy cách duy nhất (Single Source of Truth):** Quy cách `boxes_per_carton` và đơn vị tính `unit_name` luôn lấy từ màn hình đăng ký **Sản phẩm DMS** (`products`). Không fallback sang nguồn khác. Nếu `boxes_per_carton <= 1` phải hiển thị cảnh báo **`⚠ Chưa ĐK quy cách`**.
+* **Nguồn quy cách duy nhất (Single Source of Truth):** Quy cách `boxes_per_carton` luôn lấy từ màn hình đăng ký **Sản phẩm DMS** (`/products/dms-non-invoice`, bảng `distributor_products`), và đơn vị tính `unit_name` lấy từ `invoice_products.unit_name` / `distributor_products.unit`. **Không sử dụng bảng `products`** (màn hình danh mục sản phẩm cũ không dùng) và không fallback sang nguồn khác. Nếu `boxes_per_carton <= 1` phải hiển thị cảnh báo **`⚠ Chưa ĐK quy cách`**.
 * **Công thức quy đổi duy nhất:**
   * Backend: dùng `split_carton_qty(quantity, boxes_per_carton)` trong `backend/app/core/quantity.py`.
   * Frontend: dùng `splitCartons(quantity, boxesPerCarton)` và `formatCartonBox(quantity, boxesPerCarton, unitName)` trong `web/src/lib/format.ts`. **Cấm** tự viết `Math.floor(qty / bpc)` rải rác ở các component.

@@ -323,12 +323,14 @@ class DeliveryRequestItem(Base):
 
     @property
     def unit_name(self) -> str | None:
-        unit = getattr(self.product, "unit", None) if self.product else None
-        return unit.name if unit and unit.name else None
+        return getattr(self, "_resolved_unit_name", None)
 
     @property
     def boxes_per_carton(self) -> int:
-        return max(1, self.product.boxes_per_carton or 1)
+        resolved = getattr(self, "_resolved_boxes_per_carton", None)
+        if resolved is not None:
+            return max(1, int(resolved))
+        return 1
 
     @property
     def cartons(self) -> int:

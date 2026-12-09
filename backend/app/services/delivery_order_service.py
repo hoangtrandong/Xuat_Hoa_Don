@@ -108,17 +108,14 @@ def _eager_do_query():
 
 def _resolve_bpc(
     dp: DistributorProduct | None,
-    prod: Product | None,
-    item_bpc: int | None,
+    prod: Product | None = None,
+    item_bpc: int | None = None,
 ) -> int:
-    """Lấy quy cách thùng (SL/Thùng) ưu tiên từ Sản phẩm DMS → SP CQT → dòng DO."""
-    for candidate in (
-        getattr(dp, "boxes_per_carton", None) if dp else None,
-        getattr(prod, "boxes_per_carton", None) if prod else None,
-        item_bpc,
-    ):
-        if candidate and int(candidate) > 1:
-            return int(candidate)
+    """Lấy quy cách thùng (SL/Thùng) duy nhất từ bảng distributor_products (Sản phẩm DMS).
+    Không fallback sang bảng products hay nguồn khác."""
+    val = getattr(dp, "boxes_per_carton", None) if dp else None
+    if val and int(val) > 1:
+        return int(val)
     return 1
 
 
@@ -1088,12 +1085,10 @@ def _resolve_do_items_to_invoice_products(
                 gkey = f"INV:{inv_prod.id}"
                 bucket = grouped.get(gkey)
                 if bucket is None:
-                    stock_prod = db.get(Product, stock_prod_id)
-                    bpc = _resolve_bpc(dp, stock_prod, it.boxes_per_carton)
-                    unit_obj = getattr(stock_prod, "unit", None) if stock_prod else None
-                    if not (unit_obj and unit_obj.name) and it.product:
-                        unit_obj = getattr(it.product, "unit", None)
-                    unit_name = unit_obj.name if unit_obj and unit_obj.name else None
+                    bpc = _resolve_bpc(dp)
+                    inv_unit_name = (getattr(inv_prod, "unit_name", None) or "").strip() or None
+                    dp_unit_name = (getattr(dp, "unit", None) or "").strip() or None
+                    unit_name = inv_unit_name or dp_unit_name
                     bucket = {
                         "product_id": stock_prod_id,
                         "invoice_product_id": inv_prod.id,
@@ -1121,9 +1116,8 @@ def _resolve_do_items_to_invoice_products(
                 gkey = f"RAW:{it.product_id}"
                 bucket = grouped.get(gkey)
                 if bucket is None:
-                    bpc = _resolve_bpc(dp, it.product, it.boxes_per_carton)
-                    raw_unit_obj = getattr(it.product, "unit", None) if it.product else None
-                    raw_unit_name = raw_unit_obj.name if raw_unit_obj and raw_unit_obj.name else None
+                    bpc = _resolve_bpc(dp)
+                    raw_unit_name = (getattr(dp, "unit", None) or "").strip() or None
                     bucket = {
                         "product_id": it.product_id,
                         "invoice_product_id": None,

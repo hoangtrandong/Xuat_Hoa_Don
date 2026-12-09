@@ -15,7 +15,7 @@ from app.models.inventory import (
 )
 from app.models.finance import CashReceipt, DebtLedgerEntry, DeliveryReturn, DeliveryReturnItem, PaymentAllocation
 from app.models.employee import Employee
-from app.models.product import Product
+from app.models.product import DistributorProduct, Product
 from app.crud.npp import NppDirectory, canonical_product_id, npp_eager_options
 from app.crud.employee_borrow import (
     create_posted_batch,
@@ -524,6 +524,87 @@ def plan(db: Session, payload: DeliveryRequestCreate) -> list[FefoPlanItem]:
     return result
 
 
+def _enrich_requests_with_dms_spec(db: Session, requests: list[DeliveryRequest]) -> None:
+    """Resolve boxes_per_carton and unit_name strictly from distributor_products (Sản phẩm DMS)
+    and its linked invoice_product — never from the unused `products` master table."""
+    items = [it for req in requests if req for it in (req.items or [])]
+    if not items:
+        return
+
+    inv_ids: set[int] = set()
+    skus: set[str] = set()
+    for it in items:
+        prod = it.product
+        if not prod:
+            continue
+        if prod.invoice_product_id:
+            inv_ids.add(prod.invoice_product_id)
+        for code in (prod.npp_code, prod.sku):
+            c = (code or "").strip().upper()
+            if c:
+                skus.add(c)
+
+    if not inv_ids and not skus:
+        return
+
+    filters = []
+    if inv_ids:
+        filters.append(DistributorProduct.invoice_product_id.in_(inv_ids))
+    if skus:
+        filters.append(func.upper(DistributorProduct.distributor_sku).in_(skus))
+        filters.append(func.upper(DistributorProduct.invoice_product_code).in_(skus))
+
+    dp_rows = db.scalars(
+        select(DistributorProduct)
+        .options(selectinload(DistributorProduct.invoice_product))
+        .where(or_(*filters))
+    ).all()
+
+    by_inv_id: dict[int, DistributorProduct] = {}
+    by_sku: dict[str, DistributorProduct] = {}
+    by_inv_code: dict[str, DistributorProduct] = {}
+
+    def _prefer(existing: DistributorProduct | None, cand: DistributorProduct) -> DistributorProduct:
+        if existing is None:
+            return cand
+        if int(cand.boxes_per_carton or 1) > int(existing.boxes_per_carton or 1):
+            return cand
+        return existing
+
+    for dp in dp_rows:
+        if dp.invoice_product_id:
+            by_inv_id[dp.invoice_product_id] = _prefer(by_inv_id.get(dp.invoice_product_id), dp)
+        dsku = (dp.distributor_sku or "").strip().upper()
+        if dsku:
+            by_sku[dsku] = _prefer(by_sku.get(dsku), dp)
+        icode = (dp.invoice_product_code or "").strip().upper()
+        if icode:
+            by_inv_code[icode] = _prefer(by_inv_code.get(icode), dp)
+
+    for it in items:
+        prod = it.product
+        dp: DistributorProduct | None = None
+        if prod:
+            if prod.invoice_product_id and prod.invoice_product_id in by_inv_id:
+                dp = by_inv_id[prod.invoice_product_id]
+            if dp is None:
+                for code in (prod.npp_code, prod.sku):
+                    c = (code or "").strip().upper()
+                    if not c:
+                        continue
+                    dp = by_sku.get(c) or by_inv_code.get(c)
+                    if dp is not None:
+                        break
+        if dp is not None:
+            it._resolved_boxes_per_carton = max(1, int(dp.boxes_per_carton or 1))
+            inv_u = (getattr(dp.invoice_product, "unit_name", None) or "").strip() if dp.invoice_product else ""
+            dp_u = (dp.unit or "").strip()
+            it._resolved_unit_name = inv_u or dp_u or None
+        else:
+            it._resolved_boxes_per_carton = 1
+            it._resolved_unit_name = None
+
+
 def get(db: Session, request_id: int):
     request = db.scalar(select(DeliveryRequest).options(
         selectinload(DeliveryRequest.items)
@@ -534,10 +615,12 @@ def get(db: Session, request_id: int):
         ),
         selectinload(DeliveryRequest.items)
         .selectinload(DeliveryRequestItem.product)
-        .options(npp_eager_options(), selectinload(Product.unit)),
+        .options(npp_eager_options()),
         selectinload(DeliveryRequest.employee_summaries),
         selectinload(DeliveryRequest.orders),
     ).where(DeliveryRequest.id == request_id))
+    if request is not None:
+        _enrich_requests_with_dms_spec(db, [request])
     return _with_stock(db, request)
 
 
@@ -553,12 +636,14 @@ def list_(db: Session, status: str | None = None):
     stmt = select(DeliveryRequest).options(
         selectinload(DeliveryRequest.items)
         .selectinload(DeliveryRequestItem.product)
-        .options(npp_eager_options(), selectinload(Product.unit)),
+        .options(npp_eager_options()),
         selectinload(DeliveryRequest.employee_summaries),
     ).order_by(DeliveryRequest.created_at.desc())
     if status:
         stmt = stmt.where(DeliveryRequest.status == status.upper())
-    return list(db.scalars(stmt).all())
+    results = list(db.scalars(stmt).all())
+    _enrich_requests_with_dms_spec(db, results)
+    return results
 
 
 def _with_stock(db: Session, request: DeliveryRequest | None):

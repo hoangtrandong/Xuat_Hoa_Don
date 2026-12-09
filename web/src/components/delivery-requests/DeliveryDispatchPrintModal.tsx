@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useRef } from "react";
-import { Printer, X } from "lucide-react";
+import * as XLSX from "xlsx";
+import { FileSpreadsheet, Printer, X } from "lucide-react";
 import { formatNumber, formatDate, formatVND, splitCartons } from "@/lib/format";
 
 interface DeliveryItem {
@@ -160,6 +161,143 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
   const sortedEmployeePrintPages = [...employeePrintPages.values()]
     .sort((a, b) => a.employee_code.localeCompare(b.employee_code, "vi"));
 
+  const getItemPicks = (item: DeliveryItem) =>
+    item.allocations && item.allocations.length > 0
+      ? item.allocations.map((a) => ({
+          location_id: a.location_id,
+          location_code: a.location_code,
+          lot_number: a.lot_number,
+          expiry_date: a.expiry_date,
+          qty: a.allocated_quantity,
+        }))
+      : (item.planned_allocations || []).map((p) => ({
+          location_id: p.location_id,
+          location_code: p.location_code,
+          lot_number: p.lot_number,
+          expiry_date: p.expiry_date,
+          qty: p.quantity,
+        }));
+
+  const resolveLocLabel = (locationCode?: string | null, locationId?: number | null) =>
+    locationCode ||
+    (locationId && locationCodes?.[locationId]) ||
+    (locationId ? `Vị trí #${locationId}` : "ZZZ_Chưa phân bổ");
+
+  const sortedItems = [...request.items].sort((a, b) => {
+    const aPicks = getItemPicks(a);
+    const bPicks = getItemPicks(b);
+    const aLoc = aPicks.length > 0 ? resolveLocLabel(aPicks[0].location_code, aPicks[0].location_id) : "ZZZ_Chưa phân bổ";
+    const bLoc = bPicks.length > 0 ? resolveLocLabel(bPicks[0].location_code, bPicks[0].location_id) : "ZZZ_Chưa phân bổ";
+    const cmp = aLoc.localeCompare(bLoc, "vi", { numeric: true });
+    return cmp !== 0 ? cmp : (a.sku || "").localeCompare(b.sku || "", "vi");
+  });
+
+  const handleExportExcel = () => {
+    const workbook = XLSX.utils.book_new();
+
+    // Sheet 1: Phiếu bốc xếp tổng (sắp theo Vị trí Bin)
+    const masterRows: Array<Record<string, unknown>> = sortedItems.map((item, idx) => {
+      const { cartons, looseBoxes, bpc } = splitCartons(item.quantity, item.boxes_per_carton);
+      const picksText = getItemPicks(item)
+        .map((p) => {
+          const loc =
+            p.location_code ||
+            (p.location_id && locationCodes?.[p.location_id]) ||
+            (p.location_id ? `Vị trí #${p.location_id}` : "Kho chính");
+          const { cartons: pc, looseBoxes: pl } = splitCartons(p.qty, item.boxes_per_carton);
+          let hsd = "";
+          if (p.expiry_date) {
+            const d = new Date(p.expiry_date);
+            hsd = Number.isNaN(d.getTime())
+              ? formatDate(p.expiry_date)
+              : `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`;
+          }
+          return `${loc}: ${pc}/${pl}${hsd ? ` : ${hsd}` : ""}`;
+        })
+        .join("; ");
+      return {
+        "STT": idx + 1,
+        "Mã SKU": item.sku,
+        "Tên sản phẩm": item.product_name,
+        "ĐVT": item.unit_name || "—",
+        "Quy cách": bpc > 1 ? bpc : "Chưa ĐK",
+        "Thùng": cartons,
+        "Lẻ": looseBoxes,
+        "Tổng SL": item.quantity,
+        "Vị trí : T/L : HSD": picksText || "Chưa phân bổ",
+      };
+    });
+    masterRows.push({
+      "STT": "",
+      "Mã SKU": "",
+      "Tên sản phẩm": "TỔNG CỘNG CHUYẾN XE",
+      "ĐVT": "",
+      "Quy cách": "",
+      "Thùng": totalCartons,
+      "Lẻ": totalLooseBoxes,
+      "Tổng SL": totalQuantity,
+      "Vị trí : T/L : HSD": `${sortedItems.length} SKU`,
+    });
+    const wsMaster = XLSX.utils.json_to_sheet(masterRows);
+    XLSX.utils.book_append_sheet(workbook, wsMaster, "PhieuBocXepTong");
+
+    // Sheet 2: Danh sách đơn hàng theo NVGH
+    if (sortedEmployeePrintPages.some((e) => e.orders.length > 0)) {
+      const orderRows: Array<Record<string, unknown>> = [];
+      for (const emp of sortedEmployeePrintPages) {
+        emp.orders.forEach((order, i) => {
+          orderRows.push({
+            "Mã NVGH": emp.employee_code,
+            "Tên NVGH": emp.employee_name || "",
+            "STT": i + 1,
+            "Mã đơn": order.order_number,
+            "Mã KH": order.customer_code || "",
+            "Cửa hàng": order.customer_name || "",
+            "Ngày đơn": order.order_date ? formatDate(order.order_date) : "",
+            "Tiền hàng": order.amount,
+            "Thanh toán": paymentMethodLabel(order),
+          });
+        });
+      }
+      if (orderRows.length > 0) {
+        const wsOrders = XLSX.utils.json_to_sheet(orderRows);
+        XLSX.utils.book_append_sheet(workbook, wsOrders, "DonHangTheoNVGH");
+      }
+    }
+
+    // Sheet 3: Hàng phân bổ theo NVGH
+    const empProdRows: Array<Record<string, unknown>> = [];
+    for (const emp of sortedEmployeePrintPages) {
+      const totals = emp.products.reduce((acc, item) => {
+        const cur = acc.get(item.product_id) ?? { item, quantity: 0 };
+        cur.quantity += item.employee_quantity;
+        acc.set(item.product_id, cur);
+        return acc;
+      }, new Map<number, { item: DeliveryItem & { employee_quantity: number }; quantity: number }>());
+      [...totals.values()].forEach(({ item, quantity }, idx) => {
+        const { cartons, looseBoxes, bpc } = splitCartons(quantity, item.boxes_per_carton);
+        empProdRows.push({
+          "Mã NVGH": emp.employee_code,
+          "Tên NVGH": emp.employee_name || "",
+          "STT": idx + 1,
+          "Mã SKU": item.sku,
+          "Tên sản phẩm": item.product_name,
+          "ĐVT": item.unit_name || "—",
+          "Quy cách": bpc > 1 ? bpc : "Chưa ĐK",
+          "Thùng": cartons,
+          "Lẻ": looseBoxes,
+          "Tổng SL": quantity,
+        });
+      });
+    }
+    if (empProdRows.length > 0) {
+      const wsEmpProds = XLSX.utils.json_to_sheet(empProdRows);
+      XLSX.utils.book_append_sheet(workbook, wsEmpProds, "HangTheoNVGH");
+    }
+
+    XLSX.writeFile(workbook, `${request.code}_PhieuBocXep.xlsx`);
+  };
+
   const handlePrint = () => {
     window.print();
   };
@@ -180,6 +318,14 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
           </div>
           <div className="flex items-center gap-2">
             <button
+              type="button"
+              onClick={handleExportExcel}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 transition shadow-xs"
+            >
+              <FileSpreadsheet size={16} /> Xuất Excel
+            </button>
+            <button
+              type="button"
               onClick={handlePrint}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 transition shadow-xs"
             >
@@ -262,7 +408,7 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
               if (missingSpec.length === 0) return null;
               return (
                 <div className="no-print mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  <span className="font-bold">Cảnh báo quy cách:</span> {missingSpec.length} mã sản phẩm chưa đăng ký quy cách (Hộp/Thùng) tại màn hình Sản phẩm DMS:{" "}
+                  <span className="font-bold">Cảnh báo quy cách:</span> {missingSpec.length} mã sản phẩm chưa đăng ký quy cách (SL/Thùng) tại màn hình Sản phẩm DMS:{" "}
                   <span className="font-mono font-semibold">{missingSpec.map((it) => it.sku).join(", ")}</span>. Các mã này không được quy đổi sang thùng.
                 </div>
               );
@@ -276,56 +422,41 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
               <table className="w-full text-left text-xs border border-gray-300 border-collapse">
                 <thead>
                   <tr className="bg-gray-100 text-gray-800 font-semibold border-b border-gray-300">
-                    <th className="py-2 px-2 border-r border-gray-300 w-8 text-center">STT</th>
-                    <th className="py-2 px-2 border-r border-gray-300 w-24">Mã SKU</th>
+                    <th className="py-2 px-1.5 border-r border-gray-300 w-7 text-center">STT</th>
+                    <th className="py-2 px-1.5 border-r border-gray-300 w-16 whitespace-nowrap">Mã SKU</th>
                     <th className="py-2 px-2 border-r border-gray-300">Tên sản phẩm</th>
-                    <th className="py-2 px-2 border-r border-gray-300 w-16 text-center">Quy cách</th>
-                    <th className="py-2 px-2 border-r border-gray-300 w-20 text-right bg-sky-50 print:bg-gray-100 font-bold">
+                    <th className="py-2 px-1.5 border-r border-gray-300 w-14 text-center whitespace-nowrap">Quy cách</th>
+                    <th className="py-2 px-1.5 border-r border-gray-300 w-12 text-right bg-sky-50 print:bg-gray-100 font-bold whitespace-nowrap">
                       Thùng
                     </th>
-                    <th className="py-2 px-2 border-r border-gray-300 w-16 text-right bg-amber-50 print:bg-gray-100 font-bold">
+                    <th className="py-2 px-1.5 border-r border-gray-300 w-11 text-right bg-amber-50 print:bg-gray-100 font-bold whitespace-nowrap">
                       Lẻ
                     </th>
-                    <th className="py-2 px-2 border-r border-gray-300 w-20 text-right">Tổng SL</th>
-                    <th className="py-2 px-2 border-r border-gray-300 w-44">Vị trí : T/L : HSD</th>
-                    <th className="py-2 px-2 w-16 text-center">Ký nhận</th>
+                    <th className="py-2 px-1.5 border-r border-gray-300 w-14 text-right whitespace-nowrap">Tổng SL</th>
+                    <th className="py-2 px-2 border-r border-gray-300 w-36 whitespace-nowrap">Vị trí : T/L : HSD</th>
+                    <th className="py-2 px-1.5 w-11 text-center whitespace-nowrap">Ký</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-200">
-                  {request.items.map((item, idx) => {
+                  {sortedItems.map((item, idx) => {
                     const { cartons, looseBoxes, bpc } = splitCartons(item.quantity, item.boxes_per_carton);
-                    const rawPicks =
-                      item.allocations && item.allocations.length > 0
-                        ? item.allocations.map((a) => ({
-                            location_id: a.location_id,
-                            location_code: a.location_code,
-                            lot_number: a.lot_number,
-                            expiry_date: a.expiry_date,
-                            qty: a.allocated_quantity,
-                          }))
-                        : (item.planned_allocations || []).map((p) => ({
-                            location_id: p.location_id,
-                            location_code: p.location_code,
-                            lot_number: p.lot_number,
-                            expiry_date: p.expiry_date,
-                            qty: p.quantity,
-                          }));
+                    const rawPicks = getItemPicks(item);
 
                     return (
                       <tr key={item.id ?? idx} className="hover:bg-gray-50/50">
-                        <td className="py-2 px-2 border-r border-gray-300 text-center text-gray-500">{idx + 1}</td>
-                        <td className="py-2 px-2 border-r border-gray-300 font-mono font-medium text-gray-900">{item.sku}</td>
-                        <td className="py-2 px-2 border-r border-gray-300 font-medium text-gray-900">{item.product_name}</td>
-                        <td className="py-2 px-2 border-r border-gray-300 text-center text-gray-500">
+                        <td className="py-1.5 px-1.5 border-r border-gray-300 text-center text-gray-500">{idx + 1}</td>
+                        <td className="py-1.5 px-1.5 border-r border-gray-300 font-mono font-medium text-gray-900 whitespace-nowrap">{item.sku}</td>
+                        <td className="py-1.5 px-2 border-r border-gray-300 font-medium text-gray-900">{item.product_name}</td>
+                        <td className="py-1.5 px-1.5 border-r border-gray-300 text-center text-gray-500 whitespace-nowrap">
                           {bpc > 1 ? `${bpc} ${item.unit_name || "ĐV"}` : <span className="text-amber-600 font-semibold" title="Chưa đăng ký quy cách">Chưa ĐK</span>}
                         </td>
-                        <td className="py-2 px-2 border-r border-gray-300 text-right font-black text-sky-950 text-sm bg-sky-50/40 print:bg-transparent">
+                        <td className="py-1.5 px-1.5 border-r border-gray-300 text-right font-black text-sky-950 text-sm bg-sky-50/40 print:bg-transparent">
                           {cartons > 0 ? formatNumber(cartons) : "—"}
                         </td>
-                        <td className="py-2 px-2 border-r border-gray-300 text-right font-bold text-amber-900 bg-amber-50/40 print:bg-transparent">
+                        <td className="py-1.5 px-1.5 border-r border-gray-300 text-right font-bold text-amber-900 bg-amber-50/40 print:bg-transparent">
                           {looseBoxes > 0 ? looseBoxes : "—"}
                         </td>
-                        <td className="py-2 px-2 border-r border-gray-300 text-right text-gray-700">
+                        <td className="py-1.5 px-1.5 border-r border-gray-300 text-right text-gray-700">
                           {formatNumber(item.quantity)}
                         </td>
                         <td className="py-2 px-2 border-r border-gray-300 text-gray-700 text-[11px] leading-snug">

@@ -1094,10 +1094,6 @@ def _resolve_do_items_to_invoice_products(
                     if not (unit_obj and unit_obj.name) and it.product:
                         unit_obj = getattr(it.product, "unit", None)
                     unit_name = unit_obj.name if unit_obj and unit_obj.name else None
-                    if bpc <= 1:
-                        errors.append(
-                            f"Mã SP {inv_prod.code} chưa khai báo quy cách hộp/thùng lớn hơn 1 trong danh mục sản phẩm."
-                        )
                     bucket = {
                         "product_id": stock_prod_id,
                         "invoice_product_id": inv_prod.id,
@@ -1128,10 +1124,6 @@ def _resolve_do_items_to_invoice_products(
                     bpc = _resolve_bpc(dp, it.product, it.boxes_per_carton)
                     raw_unit_obj = getattr(it.product, "unit", None) if it.product else None
                     raw_unit_name = raw_unit_obj.name if raw_unit_obj and raw_unit_obj.name else None
-                    if bpc <= 1:
-                        errors.append(
-                            f"Mã DMS {raw_sku or it.product_id} chưa khai báo quy cách hộp/thùng lớn hơn 1 trong danh mục sản phẩm."
-                        )
                     bucket = {
                         "product_id": it.product_id,
                         "invoice_product_id": None,

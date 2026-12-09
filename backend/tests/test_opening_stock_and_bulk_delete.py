@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import UploadFile
+from fastapi import HTTPException
 from openpyxl import Workbook, load_workbook
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
@@ -15,7 +16,7 @@ from app.api.v1.endpoints.inventory import (
 )
 from app.core.database import Base
 from app.models.inventory import InventoryLot, InventoryTransaction, Warehouse
-from app.models.product import InvoiceProduct
+from app.models.product import InvoiceProduct, Product, ProductCategory, ProductUnit
 from app.schemas.inventory import BulkDeleteStockRequest
 
 
@@ -36,7 +37,30 @@ def test_opening_stock_template_upload_and_bulk_delete(db_session):
     wh = Warehouse(code="KHO1", name="Kho Chính", location="HN")
     ip1 = InvoiceProduct(code="01TD03", name="Sữa tươi 180ml", unit_name="Hộp", status="active")
     ip2 = InvoiceProduct(code="07KD12", name="Sữa chua ăn 100g", unit_name="Hộp", status="active")
-    db_session.add_all([wh, ip1, ip2])
+    category = ProductCategory(code="DAIRY", name="Sữa")
+    unit = ProductUnit(code="HOP", name="Hộp")
+    db_session.add_all([wh, ip1, ip2, category, unit])
+    db_session.commit()
+    db_session.add_all([
+        Product(
+            sku=ip1.code,
+            name=ip1.name,
+            category_id=category.id,
+            unit_id=unit.id,
+            boxes_per_carton=12,
+            base_price=18000,
+            invoice_product_id=ip1.id,
+        ),
+        Product(
+            sku=ip2.code,
+            name=ip2.name,
+            category_id=category.id,
+            unit_id=unit.id,
+            boxes_per_carton=24,
+            base_price=12000,
+            invoice_product_id=ip2.id,
+        ),
+    ])
     db_session.commit()
 
     user = SimpleNamespace(id=1, username="admin")
@@ -48,7 +72,7 @@ def test_opening_stock_template_upload_and_bulk_delete(db_session):
     assert "Mã SP XHĐ" in headers
     assert "Số lượng tồn đầu" in headers
 
-    # 2. Upload Excel tồn đầu kỳ (tự tạo vị trí A1-01, tự tạo Product liên kết với InvoiceProduct)
+    # 2. Upload tồn đầu kỳ using existing product master links
     wb = Workbook()
     ws = wb.active
     ws.append(["STT", "Mã SP XHĐ", "Tên sản phẩm", "Vị trí kho", "Số lô", "Hạn sử dụng", "Số lượng tồn đầu", "Ghi chú"])
@@ -94,3 +118,81 @@ def test_opening_stock_template_upload_and_bulk_delete(db_session):
     txns = db_session.scalars(select(InventoryTransaction)).all()
     assert len([t for t in txns if t.type == "OPENING"]) == 2
     assert len([t for t in txns if t.ref_type == "BULK_DELETE"]) == 2
+
+
+def test_opening_stock_rejects_unlinked_invoice_product_without_creating_master(db_session):
+    wh = Warehouse(code="KHO2", name="Kho phụ", location="HN")
+    ip = InvoiceProduct(code="XHD-UNLINKED", name="Sản phẩm chưa liên kết", unit_name="Hộp")
+    db_session.add_all([wh, ip])
+    db_session.commit()
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Mã SP XHĐ", "Số lượng tồn đầu"])
+    ws.append([ip.code, 10])
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    with pytest.raises(HTTPException, match="chưa được liên kết"):
+        upload_opening_stock(
+            warehouse_id=wh.id,
+            mode="ADD",
+            file=UploadFile(filename="opening.xlsx", file=buf),
+            db=db_session,
+            current_user=SimpleNamespace(id=1, username="admin"),
+        )
+
+    assert db_session.query(Product).count() == 0
+    assert db_session.query(InventoryLot).count() == 0
+
+
+def test_opening_stock_rejects_invalid_mode_and_fractional_quantity(db_session):
+    wh = Warehouse(code="KHO3", name="Kho phụ", location="HN")
+    ip = InvoiceProduct(code="VALID", name="Sản phẩm hợp lệ", unit_name="Hộp")
+    category = ProductCategory(code="CAT-VALID", name="Nhóm hợp lệ")
+    unit = ProductUnit(code="UNIT-VALID", name="Hộp")
+    db_session.add_all([wh, ip, category, unit])
+    db_session.commit()
+    product = Product(
+        sku=ip.code,
+        name=ip.name,
+        category_id=category.id,
+        unit_id=unit.id,
+        boxes_per_carton=12,
+        base_price=100,
+        invoice_product_id=ip.id,
+    )
+    db_session.add(product)
+    db_session.commit()
+    user = SimpleNamespace(id=1, username="admin")
+
+    with pytest.raises(HTTPException, match="Chế độ nhập phải là ADD hoặc REPLACE"):
+        upload_opening_stock(
+            warehouse_id=wh.id,
+            mode="REPLCAE",
+            file=UploadFile(filename="opening.xlsx", file=BytesIO()),
+            db=db_session,
+            current_user=user,
+        )
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Mã SP XHĐ", "Số lượng tồn đầu"])
+    ws.append([ip.code, 10])
+    ws.append(["MISSING", 1.5])
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    with pytest.raises(HTTPException, match="Số lượng không hợp lệ"):
+        upload_opening_stock(
+            warehouse_id=wh.id,
+            mode="ADD",
+            file=UploadFile(filename="opening.xlsx", file=buf),
+            db=db_session,
+            current_user=user,
+        )
+
+    assert db_session.query(InventoryLot).count() == 0
+    assert db_session.query(InventoryTransaction).count() == 0

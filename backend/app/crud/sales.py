@@ -4,6 +4,9 @@ from typing import List, Optional
 from datetime import datetime
 
 from app.core.sequence import next_document_code
+from app.models.customer import Customer
+from app.models.inventory import Warehouse
+from app.models.product import Product
 from app.models.sales import SalesOrder, SalesOrderItem
 from app.schemas.sales import SalesOrderCreate
 
@@ -26,6 +29,26 @@ def list_(db: Session, skip: int = 0, limit: int = 100, customer_id: Optional[in
 
 
 def create(db: Session, obj_in: SalesOrderCreate, employee_id: Optional[int] = None) -> SalesOrder:
+    customer = db.get(Customer, obj_in.customer_id)
+    if not customer or customer.status != "active":
+        raise ValueError("Khách hàng không tồn tại hoặc đã ngừng hoạt động.")
+    if not db.get(Warehouse, obj_in.warehouse_id):
+        raise ValueError("Kho không tồn tại.")
+
+    products = {
+        product.id: product
+        for product in db.query(Product)
+        .filter(Product.id.in_({item.product_id for item in obj_in.items}))
+        .all()
+    }
+    if len(products) != len({item.product_id for item in obj_in.items}):
+        raise ValueError("Có sản phẩm không tồn tại trong danh mục.")
+    inactive_products = [product.sku for product in products.values() if product.status != "active"]
+    if inactive_products:
+        raise ValueError(
+            f"Sản phẩm đã ngừng hoạt động: {', '.join(sorted(inactive_products))}."
+        )
+
     subtotal = sum(i.quantity * i.price * (1 - i.discount / 100) for i in obj_in.items)
     total = subtotal
     order = SalesOrder(

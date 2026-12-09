@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
+from app.crud.delivery_request import transition
 from app.models.customer import Customer, Store
 from app.models.employee import Employee
 from app.models.inventory import (
@@ -217,8 +218,11 @@ def test_create_merge_unmerge_split_and_dispatch_delivery_orders(db):
     assert dispatched["submitted_to_warehouse"] is True
     assert dispatched["delivery_request_status"] == "SUBMITTED"
 
+    transition(session, dispatched["delivery_request_id"], "receive")
+    transition(session, dispatched["delivery_request_id"], "complete")
+
     refreshed_do2 = session.get(DeliveryOrder, do2.id)
-    assert refreshed_do2.status == "ASSIGNED"
+    assert refreshed_do2.status == "IN_TRANSIT"
     assert refreshed_do2.delivery_request_id == dispatched["delivery_request_id"]
 
     # 7. Cập nhật trạng thái giao thành công
@@ -370,3 +374,33 @@ def test_auto_create_do_guardrails_merge_all_and_cancel_draft(db):
 
     dos_other_route = list_delivery_orders(session, route="Tuyến Không Tồn Tại")
     assert len(dos_other_route) == 0
+
+
+def test_dispatch_blocks_product_without_packaging_specification(db):
+    session, ctx = db
+    product = session.query(Product).filter(Product.sku == "SP02").one()
+    product.boxes_per_carton = 1
+    session.commit()
+    dos = create_dos_from_orders(
+        session,
+        order_numbers=["SO-002"],
+        auto_merge_by_store=False,
+        created_by="admin",
+    )
+
+    preview = preview_dispatch_dos(
+        session,
+        delivery_order_ids=[dos[0].id],
+        warehouse_id=ctx["wh"].id,
+        employee_id=ctx["emp"].id,
+    )
+    assert preview["can_submit"] is False
+    assert any("quy cách" in error for error in preview["errors"])
+
+    with pytest.raises(ValueError, match="quy cách"):
+        dispatch_dos_to_delivery_request(
+            session,
+            delivery_order_ids=[dos[0].id],
+            warehouse_id=ctx["wh"].id,
+            employee_id=ctx["emp"].id,
+        )

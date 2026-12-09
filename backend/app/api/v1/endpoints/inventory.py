@@ -29,7 +29,7 @@ from app.models.inventory import (
     DeliveryRequestItem,
 )
 from app.models.product import (
-    Product, ProductCategory, ProductCompany, ProductGroup, ProductGroupItem, ProductUnit, InvoiceProduct,
+    Product, ProductCompany, ProductGroupItem, ProductUnit, InvoiceProduct,
 )
 from app.crud import inventory as crud
 from app.crud.npp import NppDirectory, canonical_product_id
@@ -354,7 +354,7 @@ def confirm_supplier_discrepancy_offset(
 
 @router.get("/opening-stock/template")
 def download_opening_stock_template():
-    """Tải file Excel mẫu để upload khởi tạo tồn kho đầu kỳ theo Mã SP XHĐ."""
+    """Tải mẫu upload tồn đầu; SKU cần có Product active được liên kết trong danh mục trước."""
     wb = Workbook()
     ws = wb.active
     ws.title = "Ton_Dau_Ky"
@@ -389,63 +389,52 @@ def download_opening_stock_template():
 def _ensure_canonical_product_for_invoice_product(
     db: Session,
     ip: InvoiceProduct,
-    default_cat: ProductCategory | None,
-    units_by_name: dict[str, ProductUnit],
-    default_unit: ProductUnit | None,
 ) -> Product:
-    """Tìm Product gắn với InvoiceProduct; nếu chưa có thì tự tạo Product đại diện + ProductGroup."""
-    prod = db.scalar(select(Product).where(Product.invoice_product_id == ip.id).limit(1))
-    if prod is None:
-        pc_pid = db.scalar(
+    """Tìm sản phẩm đang hoạt động được liên kết rõ với mã sản phẩm hóa đơn."""
+    linked_product_ids = list(db.scalars(
+        select(Product.id)
+        .where(Product.invoice_product_id == ip.id)
+        .distinct()
+    ).all())
+    if not linked_product_ids:
+        company_product_ids = list(db.scalars(
             select(ProductCompany.product_id)
             .where(ProductCompany.invoice_product_id == ip.id)
-            .order_by(ProductCompany.is_primary.desc(), ProductCompany.id.asc())
-            .limit(1)
+            .distinct()
+        ).all())
+        if len(company_product_ids) > 1:
+            primary_ids = list(db.scalars(
+                select(ProductCompany.product_id)
+                .where(
+                    ProductCompany.invoice_product_id == ip.id,
+                    ProductCompany.is_primary.is_(True),
+                )
+                .distinct()
+            ).all())
+            if len(primary_ids) != 1:
+                raise ValueError(
+                    f"Mã SP XHĐ '{ip.code}' liên kết nhiều sản phẩm; cần xác định duy nhất sản phẩm chính."
+                )
+            linked_product_ids = primary_ids
+        else:
+            linked_product_ids = company_product_ids
+    if len(linked_product_ids) > 1:
+        raise ValueError(
+            f"Mã SP XHĐ '{ip.code}' liên kết nhiều sản phẩm; cần xác định duy nhất sản phẩm chính."
         )
-        if pc_pid is not None:
-            prod = db.get(Product, pc_pid)
-    if prod is None:
-        prod = db.scalar(select(Product).where(func.upper(Product.sku) == ip.code.strip().upper()).limit(1))
-        if prod is not None and prod.invoice_product_id is None:
-            prod.invoice_product_id = ip.id
-    if prod is None:
-        unit_obj = units_by_name.get((ip.unit_name or "").strip().lower()) or default_unit
-        if unit_obj is None:
-            unit_obj = db.scalars(select(ProductUnit).order_by(ProductUnit.id)).first()
-        if unit_obj is None:
-            unit_obj = ProductUnit(code="HOP", name="Hộp")
-            db.add(unit_obj)
-            db.flush()
-            units_by_name["hộp"] = unit_obj
-        cat_obj = default_cat or db.scalars(select(ProductCategory).order_by(ProductCategory.id)).first()
-        if cat_obj is None:
-            cat_obj = ProductCategory(code="MACDINH", name="Mặc định")
-            db.add(cat_obj)
-            db.flush()
-        prod = Product(
-            sku=ip.code.strip().upper(),
-            name=ip.name.strip(),
-            category_id=cat_obj.id,
-            unit_id=unit_obj.id,
-            boxes_per_carton=1,
-            base_price=0.0,
-            status="active",
-            invoice_product_id=ip.id,
-            _npp_code=ip.code.strip().upper(),
+    if not linked_product_ids:
+        raise ValueError(
+            f"Mã SP XHĐ '{ip.code}' chưa được liên kết với sản phẩm trong danh mục DMS."
         )
-        db.add(prod)
-        db.flush()
-
-    # Đảm bảo thuộc ProductGroup để FEFO / adjust_stock hoạt động mượt
-    existing_group = db.scalar(
-        select(ProductGroupItem.product_group_id).where(ProductGroupItem.product_id == prod.id).limit(1)
-    )
-    if existing_group is None:
-        grp = ProductGroup(name=ip.name.strip(), representative_product_id=prod.id)
-        db.add(grp)
-        db.flush()
-        db.add(ProductGroupItem(product_group_id=grp.id, product_id=prod.id))
-        db.flush()
+    prod = db.get(Product, linked_product_ids[0])
+    if prod is None:
+        raise ValueError(
+            f"Sản phẩm liên kết với mã SP XHĐ '{ip.code}' không còn tồn tại."
+        )
+    if prod.status != "active":
+        raise ValueError(
+            f"Sản phẩm liên kết với mã SP XHĐ '{ip.code}' đã ngừng hoạt động."
+        )
     return prod
 
 
@@ -457,7 +446,7 @@ def upload_opening_stock(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Upload Excel khởi tạo tồn kho đầu kỳ theo Mã SP XHĐ (tự tạo vị trí kho & lô FEFO)."""
+    """Upload tồn đầu cho InvoiceProduct đã liên kết với Product active; không tự tạo Product master."""
     if not db.get(WarehouseModel, warehouse_id):
         raise HTTPException(status_code=400, detail="Không tìm thấy kho.")
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm", ".xls")):
@@ -466,7 +455,7 @@ def upload_opening_stock(
     actor = getattr(current_user, "username", None) or "system"
     clean_mode = (mode or "ADD").strip().upper()
     if clean_mode not in ("ADD", "REPLACE"):
-        clean_mode = "ADD"
+        raise HTTPException(status_code=400, detail="Chế độ nhập phải là ADD hoặc REPLACE.")
 
     try:
         wb = load_workbook(BytesIO(file.file.read()), read_only=True, data_only=True)
@@ -499,23 +488,23 @@ def upload_opening_stock(
                 note_idx = idx
 
         if code_idx == -1:
-            code_idx = 1 if len(raw_headers) > 1 else 0
+            raise HTTPException(status_code=400, detail="File Excel thiếu cột mã sản phẩm.")
         if qty_idx == -1:
             raise HTTPException(status_code=400, detail="File Excel thiếu cột 'Số lượng tồn đầu' (hoặc 'Số lượng').")
 
-        all_ips = {
-            ip.code.strip().upper(): ip
-            for ip in db.scalars(select(InvoiceProduct)).all()
-            if ip.code
-        }
-        all_products = db.scalars(select(Product)).all()
+        all_ips: dict[str, InvoiceProduct] = {}
+        ambiguous_invoice_codes: set[str] = set()
+        for invoice_product in db.scalars(select(InvoiceProduct)).all():
+            invoice_code = (invoice_product.code or "").strip().upper()
+            if not invoice_code:
+                continue
+            if invoice_code in all_ips:
+                ambiguous_invoice_codes.add(invoice_code)
+            else:
+                all_ips[invoice_code] = invoice_product
+        all_products = db.scalars(select(Product).where(Product.status == "active")).all()
         products_by_sku = {p.sku.strip().upper(): p for p in all_products if p.sku}
         products_by_npp = {p._npp_code.strip().upper(): p for p in all_products if p._npp_code}
-
-        default_cat = db.scalars(select(ProductCategory).order_by(ProductCategory.id)).first()
-        all_units = db.scalars(select(ProductUnit).order_by(ProductUnit.id)).all()
-        units_by_name = {u.name.strip().lower(): u for u in all_units if u.name}
-        default_unit = all_units[0] if all_units else None
 
         existing_locations = {
             loc.code.strip().upper(): loc
@@ -575,19 +564,35 @@ def upload_opening_stock(
 
             raw_qty = row[qty_idx] if qty_idx < len(row) else None
             try:
-                qty = int(float(str(raw_qty).replace(",", "").strip())) if raw_qty not in (None, "") else 0
-            except (TypeError, ValueError):
+                qty_decimal = Decimal(str(raw_qty).replace(",", "").strip()) if raw_qty not in (None, "") else Decimal("0")
+                if not qty_decimal.is_finite() or qty_decimal != qty_decimal.to_integral_value():
+                    raise ValueError
+                qty = int(qty_decimal)
+            except (InvalidOperation, TypeError, ValueError):
                 errors.append(f"Dòng {row_num} ({code_val}): Số lượng không hợp lệ ({raw_qty}).")
                 continue
-            if qty <= 0:
+            if qty < 0:
+                errors.append(f"Dòng {row_num} ({code_val}): Số lượng không được âm.")
+                continue
+            if qty == 0:
                 continue
 
+            if code_val in ambiguous_invoice_codes:
+                errors.append(
+                    f"Dòng {row_num}: Mã SP XHĐ '{code_val}' bị trùng giữa nhiều nhà phân phối."
+                )
+                continue
             ip_obj = all_ips.get(code_val)
             prod: Product | None = None
             if ip_obj is not None:
-                prod = _ensure_canonical_product_for_invoice_product(
-                    db, ip_obj, default_cat, units_by_name, default_unit
-                )
+                if ip_obj.status != "active":
+                    errors.append(f"Dòng {row_num}: Mã SP XHĐ '{code_val}' đã ngừng hoạt động.")
+                    continue
+                try:
+                    prod = _ensure_canonical_product_for_invoice_product(db, ip_obj)
+                except ValueError as exc:
+                    errors.append(f"Dòng {row_num}: {exc}")
+                    continue
             else:
                 prod = products_by_sku.get(code_val) or products_by_npp.get(code_val)
 
@@ -691,7 +696,7 @@ def upload_opening_stock(
             imported_rows += 1
             total_quantity += qty
 
-        if imported_rows == 0 and errors:
+        if errors:
             db.rollback()
             raise HTTPException(status_code=400, detail="; ".join(errors[:5]))
 

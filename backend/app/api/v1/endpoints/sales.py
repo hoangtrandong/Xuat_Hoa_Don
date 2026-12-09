@@ -18,7 +18,10 @@ def list_orders(skip: int = 0, limit: int = 100, customer_id: int | None = None,
 
 @router.post("/", response_model=SalesOrder, status_code=201)
 def create_order(payload: SalesOrderCreate, db: Session = Depends(get_db)):
-    return crud.create(db, payload)
+    try:
+        return crud.create(db, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 from datetime import datetime

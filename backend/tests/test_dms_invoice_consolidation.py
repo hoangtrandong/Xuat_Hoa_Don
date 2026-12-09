@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from app.core.database import Base
 from app.models.customer import Company, Customer
 from app.models.multi_tenant_invoice import Distributor
-from app.models.product import Product, ProductCategory, ProductUnit
+from app.models.product import InvoiceProduct, Product, ProductCategory, ProductUnit
 from app.models.vinamilk import VinamilkOrderSnapshot
 from app.services.invoice_consolidation import (
     consolidate_dms_orders_for_invoicing,
@@ -40,6 +40,16 @@ def seeded_db():
         p1 = Product(sku="SKU001", name="Sữa tươi 180ml", category_id=cat.id, unit_id=unit.id, _npp_code="NPP_P1")
         db.add(p1)
         db.flush()
+        invoice_product = InvoiceProduct(
+            distributor_id=dist.id,
+            code="SKU001",
+            name=p1.name,
+            unit_name=unit.name,
+            vat_rate=8.0,
+        )
+        db.add(invoice_product)
+        db.flush()
+        p1.invoice_product_id = invoice_product.id
 
         # 2 mã KH khác nhau, cùng MST, cùng Công ty quản lý CT01 -> PHẢI GOM THÀNH 1 HÓA ĐƠN
         c1 = Customer(distributor_id=dist.id, code="KH01", name="Cửa hàng Minh A", type="RETAIL", tax_code="0101234567", company_id=comp1.id)
@@ -133,7 +143,12 @@ def test_consolidation_merges_by_tax_cccd_and_company_and_blocks_invalid(seeded_
 
     # Kiểm tra nhóm thiếu thông tin bị khóa (KH06 thiếu Công ty QL, MST/CCCD, và SP UNKNOWN_SKU)
     grp_invalid = next(g for g in res["groups"] if not g["is_valid"])
-    assert set(grp_invalid["missing_flags"]) == {"COMPANY", "TAX_OR_CCCD", "PRODUCT"}
+    assert set(grp_invalid["missing_flags"]) == {
+        "COMPANY",
+        "TAX_OR_CCCD",
+        "INVOICE_PRODUCT",
+        "VAT_RATE",
+    }
 
     # Cố xuất nhóm không hợp lệ -> phải bị chặn ValueError
     with pytest.raises(ValueError, match="chưa đủ thông tin"):
@@ -160,6 +175,33 @@ def test_consolidation_merges_by_tax_cccd_and_company_and_blocks_invalid(seeded_
     assert xls_name.endswith(".xls")
     assert xls_media == "application/vnd.ms-excel"
     assert len(xls_buf.getvalue()) > 1000
+
+
+def test_consolidation_blocks_missing_invoice_unit_and_product_vat_master(seeded_db):
+    db, dist, d = seeded_db
+    product = db.query(Product).filter(Product.sku == "SKU001").one()
+    invoice_product = db.query(InvoiceProduct).filter(InvoiceProduct.code == "SKU001").one()
+    invoice_product.unit_name = ""
+    invoice_product.vat_rate = None
+    product.vat_rate = None
+    db.commit()
+
+    result = consolidate_dms_orders_for_invoicing(
+        db,
+        from_date=d,
+        to_date=d,
+        distributor_id=dist.id,
+        default_vat_rate=8.0,
+    )
+    group = next(
+        group for group in result["groups"]
+        if group["company_code"] == "CT01" and group["buyer_tax_code"] == "0101234567"
+    )
+
+    assert group["is_valid"] is False
+    assert {"INVOICE_UNIT", "VAT_RATE"}.issubset(set(group["missing_flags"]))
+    with pytest.raises(ValueError, match="chưa đủ thông tin"):
+        export_consolidated_groups([group], provider="MISA")
 
 
 def test_vinamilk_customer_code_normalized_to_last_3_chars(seeded_db):

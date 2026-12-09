@@ -364,6 +364,51 @@ def test_partial_allocation_and_cancellation(db):
     assert allocatable_after[0]["remaining_amount"] == 10000000.0
 
 
+def test_bank_allocation_cannot_exceed_net_order_amount_after_returns(db):
+    session, wh, _, store, cust, emp1, _ = db
+    req = DeliveryRequest(
+        code="DR-RETURN-NET",
+        warehouse_id=wh.id,
+        status="COMPLETED",
+        completed_at=datetime(2026, 10, 14, 10, 0),
+        orders=[
+            DeliveryRequestOrder(
+                order_date=date(2026, 10, 14),
+                order_number="ORD-RETURN-NET",
+                customer_code=cust.code,
+                customer_name=cust.name,
+                employee_id=emp1.id,
+                employee_code=emp1.code,
+                employee_name=emp1.name,
+                amount=200000.0,
+                returned_amount=50000.0,
+                net_amount=150000.0,
+                payment_status="UNPAID",
+            ),
+        ],
+    )
+    session.add(req)
+    session.commit()
+
+    receipt = create_bank_receipt(
+        session,
+        BankReceiptCreate(store_id=store.id, amount=200000.0),
+    )
+    order = req.orders[0]
+    allocate_bank_receipt(
+        session,
+        receipt.id,
+        [PaymentAllocationItemCreate(order_id=order.id, amount=150000.0)],
+    )
+
+    with pytest.raises(ValueError, match="nợ còn lại"):
+        allocate_bank_receipt(
+            session,
+            receipt.id,
+            [PaymentAllocationItemCreate(order_id=order.id, amount=1.0)],
+        )
+
+
 def test_confirmed_store_transfer_can_be_explicitly_allocated_to_employee_day(db):
     session, wh, _, store, _, employee, _ = db
     other_store = Store(code="ST-OTHER", name="Đại lý khác")

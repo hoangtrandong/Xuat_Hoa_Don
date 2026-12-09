@@ -2,6 +2,7 @@ from datetime import date, datetime
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -11,10 +12,12 @@ from app.api.v1.endpoints.sync import OrderCustomerUpdateRequest, update_vinamil
 from app.core.database import Base
 from app.models.customer import Customer, Store
 from app.models.inventory import DeliveryRequest, DeliveryRequestOrder, Warehouse
+from app.models.product import Product, ProductCategory, ProductUnit
 from app.models.sales import SalesOrder
 from app.models.user import User
 from app.models.vinamilk import VinamilkOrderSnapshot
-from app.schemas.sales import SalesOrderChangeCustomerRequest
+from app.crud.sales import create as create_sales_order
+from app.schemas.sales import SalesOrderChangeCustomerRequest, SalesOrderCreate
 
 
 @pytest.fixture
@@ -147,3 +150,41 @@ def test_change_sales_order_customer_and_block_completed(db):
         )
     assert exc.value.status_code == 400
     assert "không thể đổi mã khách hàng" in exc.value.detail
+
+
+def test_sales_order_rejects_invalid_values_and_inactive_master(db):
+    session, wh, _, _, customer, _ = db
+    with pytest.raises(ValidationError):
+        SalesOrderCreate(
+            customer_id=customer.id,
+            warehouse_id=wh.id,
+            items=[{"product_id": 1, "quantity": 0, "price": 100, "discount": 0}],
+        )
+    with pytest.raises(ValidationError):
+        SalesOrderCreate(
+            customer_id=customer.id,
+            warehouse_id=wh.id,
+            items=[{"product_id": 1, "quantity": 1, "price": 100, "discount": 101}],
+        )
+
+    category = ProductCategory(code="CAT-SALES", name="Sản phẩm bán")
+    unit = ProductUnit(code="EA-SALES", name="Cái")
+    session.add_all([category, unit])
+    session.flush()
+    product = Product(
+        sku="SKU-INACTIVE",
+        name="Sản phẩm ngừng bán",
+        category_id=category.id,
+        unit_id=unit.id,
+        status="inactive",
+    )
+    session.add(product)
+    session.commit()
+    payload = SalesOrderCreate(
+        customer_id=customer.id,
+        warehouse_id=wh.id,
+        items=[{"product_id": product.id, "quantity": 1, "price": 100, "discount": 0}],
+    )
+
+    with pytest.raises(ValueError, match="ngừng hoạt động"):
+        create_sales_order(session, payload)

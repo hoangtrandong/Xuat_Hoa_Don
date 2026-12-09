@@ -19,6 +19,14 @@ class DuplicateBankReceiptError(ValueError):
     """Raised when an imported bank statement transaction already exists."""
 
 
+def _net_order_amount(order: DeliveryRequestOrder) -> float:
+    net_amount = getattr(order, "net_amount", None)
+    if net_amount is not None:
+        return max(0.0, float(net_amount))
+    returned_amount = float(getattr(order, "returned_amount", 0.0) or 0.0)
+    return max(0.0, float(order.amount) - returned_amount)
+
+
 def _code(prefix: str) -> str:
     return f"{prefix}-{datetime.utcnow():%y%m%d%H%M%S}-{uuid4().hex[:6].upper()}"
 
@@ -176,12 +184,7 @@ def get_allocatable_orders_for_store(
     results = []
     for order in orders:
         allocated = float(alloc_sums.get(order.id, 0.0))
-        returned_amt = float(getattr(order, "returned_amount", 0.0) or 0.0)
-        net_amt = (
-            float(order.net_amount)
-            if getattr(order, "net_amount", None) is not None
-            else max(0.0, float(order.amount) - returned_amt)
-        )
+        net_amt = _net_order_amount(order)
         remaining = max(0.0, net_amt - allocated)
         if remaining > 0.01:
             results.append({
@@ -421,10 +424,11 @@ def allocate_bank_receipt(
                     .where(PaymentAllocation.order_id == order.id)
                 ) or 0.0
             )
-            order_amt = float(order.amount)
-            if existing_alloc + amt > order_amt + 0.01:
+            order_amt = _net_order_amount(order)
+            remaining_order_amt = max(0.0, order_amt - existing_alloc)
+            if amt > remaining_order_amt + 0.01:
                 raise ValueError(
-                    f"Số tiền gạch ({amt:,.0f}đ) vượt quá số nợ còn lại của đơn {order.order_number} ({order_amt - existing_alloc:,.0f}đ)."
+                    f"Số tiền gạch ({amt:,.0f}đ) vượt quá số nợ còn lại của đơn {order.order_number} ({remaining_order_amt:,.0f}đ)."
                 )
 
             pa = PaymentAllocation(
@@ -595,7 +599,7 @@ def cancel_allocation(
                     .where(PaymentAllocation.order_id == order.id)
                 ) or 0.0
             )
-            order_amt = float(order.amount)
+            order_amt = _net_order_amount(order)
             if remaining_alloc <= 0.01:
                 order.payment_status = "UNPAID"
                 order.payment_method = None

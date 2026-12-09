@@ -135,12 +135,46 @@ def update(
         )
         employee.debt_limit = new_limit
     was_active = employee.status == "active"
+    old_code = (employee.code or "").strip()
+    if "code" in update_data and update_data["code"] is not None:
+        new_code = str(update_data["code"]).strip()
+        if not new_code:
+            raise ValueError("Mã nhân viên không được để trống.")
+        update_data["code"] = new_code
+        if new_code.upper() != old_code.upper():
+            dup_emp = db.scalar(
+                select(Employee.id).where(
+                    func.upper(Employee.code) == new_code.upper(),
+                    Employee.id != employee.id,
+                )
+            )
+            if dup_emp is not None:
+                raise ValueError(f"Mã nhân viên '{new_code}' đã tồn tại.")
     for field, value in update_data.items():
         setattr(employee, field, value)
-    # Nhân viên nghỉ việc/chuyển trạng thái khác "active" thì tự khóa luôn tài khoản đăng nhập liên kết,
-    # tránh trường hợp tài khoản vẫn đăng nhập được sau khi hồ sơ nhân sự đã đóng.
-    if was_active and employee.status != "active":
-        for linked_user in db.scalars(select(User).where(User.employee_id == employee.id)):
+
+    new_code_final = (employee.code or "").strip()
+    linked_users = list(db.scalars(select(User).where(User.employee_id == employee.id)).all())
+    for linked_user in linked_users:
+        # Đồng bộ tên đăng nhập (username) khớp với Mã nhân viên khi thay đổi Mã NV (trừ tài khoản admin)
+        if (linked_user.username or "").strip().lower() != "admin" and new_code_final:
+            if (linked_user.username or "").strip() != new_code_final:
+                if len(new_code_final) < 3:
+                    raise ValueError("Mã nhân viên phải có ít nhất 3 ký tự để đồng bộ tên đăng nhập tài khoản.")
+                dup_user = db.scalar(
+                    select(User.id).where(
+                        func.lower(User.username) == new_code_final.lower(),
+                        User.id != linked_user.id,
+                    )
+                )
+                if dup_user is not None:
+                    raise ValueError(f"Tên đăng nhập '{new_code_final}' đã tồn tại ở tài khoản khác.")
+                linked_user.username = new_code_final
+        if "name" in update_data and employee.name:
+            linked_user.full_name = employee.name
+        # Nhân viên nghỉ việc/chuyển trạng thái khác "active" thì tự khóa luôn tài khoản đăng nhập liên kết,
+        # tránh trường hợp tài khoản vẫn đăng nhập được sau khi hồ sơ nhân sự đã đóng.
+        if was_active and employee.status != "active":
             linked_user.is_active = False
     db.commit()
     return get(db, employee_id)

@@ -661,6 +661,8 @@ def consolidate_dms_orders_for_invoicing(
                 "both_tax_and_cccd": set(),
                 "missing_products": {},  # raw_code -> product_name
                 "missing_invoice_products": {},  # dms_code -> product_name (chưa gán SP xuất HĐ)
+                "missing_invoice_units": set(),
+                "missing_vat_rates": set(),
                 "warnings": set(),
                 "allocation_sources": set(),
                 "company_invoice_item_mode": (comp.invoice_item_mode or "TAX_INPUT") if comp else "TAX_INPUT",
@@ -734,7 +736,9 @@ def consolidate_dms_orders_for_invoicing(
             conv_den = 1
             cqt_sku = resolved_ip.code.strip().upper()
             cqt_name = resolved_ip.name.strip()
-            cqt_unit = (resolved_ip.unit_name or "Hộp").strip() or "Hộp"
+            cqt_unit = (resolved_ip.unit_name or "").strip()
+            if not cqt_unit:
+                grp["missing_invoice_units"].add(cqt_sku or raw_prod_code or "(Trống)")
             pres = {
                 "product_code": cqt_sku,
                 "product_name": cqt_name,
@@ -806,6 +810,8 @@ def consolidate_dms_orders_for_invoicing(
                 if (resolved_ip is not None and resolved_ip.vat_rate is not None)
                 else (prod.vat_rate if (prod is not None and prod.vat_rate is not None) else None)
             )
+            if sku_vat is None:
+                grp["missing_vat_rates"].add(cqt_sku or raw_prod_code or "(Trống)")
             is_vat_exempt = sku_vat is not None and float(sku_vat) < 0
             line_vat_rate = 0.0 if is_vat_exempt else (float(sku_vat) if sku_vat is not None else float(default_vat_rate))
             item_key = f"{cqt_sku}::{cqt_unit}::{line_vat_rate}::SALE"
@@ -927,6 +933,18 @@ def consolidate_dms_orders_for_invoicing(
             )
             validation_errors.append(
                 f"Mã SP DMS chưa gán Mã SP xuất hóa đơn (vui lòng gán tại Danh sách mã SP DMS trước khi xuất): {prods_str}"
+            )
+        if grp["missing_invoice_units"]:
+            missing_flags.append("INVOICE_UNIT")
+            validation_errors.append(
+                "Mã SP xuất hóa đơn chưa khai báo đơn vị tính trong danh mục: "
+                + ", ".join(sorted(grp["missing_invoice_units"]))
+            )
+        if grp["missing_vat_rates"]:
+            missing_flags.append("VAT_RATE")
+            validation_errors.append(
+                "Sản phẩm chưa khai báo thuế suất VAT trong danh mục (không dùng thuế suất mặc định): "
+                + ", ".join(sorted(grp["missing_vat_rates"]))
             )
         if grp["missing_products"]:
             missing_flags.append("PRODUCT")

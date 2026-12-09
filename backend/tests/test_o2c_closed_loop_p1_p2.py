@@ -129,9 +129,21 @@ def test_do_state_machine_blocks_invalid_transitions(db: Session):
     with pytest.raises(ValueError, match="Không thể chuyển"):
         update_delivery_order_status(db, do_obj.id, "DELIVERED")
 
-    # Valid transitions: DRAFT -> ASSIGNED -> IN_TRANSIT -> DELIVERED
+    # A delivery request must be completed by the warehouse before delivery can start.
     update_delivery_order_status(db, do_obj.id, "ASSIGNED")
-    update_delivery_order_status(db, do_obj.id, "IN_TRANSIT")
+    with pytest.raises(ValueError, match="chưa có Phiếu xuất kho"):
+        update_delivery_order_status(db, do_obj.id, "IN_TRANSIT")
+
+    request = DeliveryRequest(
+        code="DR-STATE-TEST",
+        warehouse_id=db.scalar(select(Warehouse)).id,
+        status="SUBMITTED",
+    )
+    db.add(request)
+    db.flush()
+    do_obj.delivery_request_id = request.id
+    dr_crud.transition(db, request.id, "complete")
+    assert do_obj.status == "IN_TRANSIT"
     updated = update_delivery_order_status(db, do_obj.id, "DELIVERED")
     assert updated.status == "DELIVERED"
 

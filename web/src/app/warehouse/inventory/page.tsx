@@ -1597,7 +1597,9 @@ export default function WarehouseInventoryPage() {
                 className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
               >
                 <option value="Tất cả">Tất cả mã hàng</option>
-                {stockLevels.map((stock) => <option key={stock.productCode} value={stock.productCode}>{stock.productCode}</option>)}
+                {Array.from(new Set(stockLevels.map((stock) => stock.productCode))).map((code) => (
+                  <option key={code} value={code}>{code}</option>
+                ))}
               </select>
             </div>
           }
@@ -1616,7 +1618,7 @@ export default function WarehouseInventoryPage() {
             <span className="text-xs text-gray-500">Sản phẩm</span>
             <select value={adjProduct} onChange={(e) => setAdjProduct(e.target.value)} className="mt-1 w-full px-3 py-2 text-sm bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500">
               <option value="">-- Chọn sản phẩm --</option>
-              {stockLevels.map((s) => (
+              {Array.from(new Map(stockLevels.map((s) => [s.productCode, s])).values()).map((s) => (
                 <option key={s.productCode} value={s.productCode}>{s.productName} ({s.productCode}) - Tồn: {formatNumber(s.onHand)} {s.unit}</option>
               ))}
             </select>

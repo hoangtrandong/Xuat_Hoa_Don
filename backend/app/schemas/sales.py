@@ -1,13 +1,13 @@
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List
 
 
 class SalesOrderItemCreate(BaseModel):
-    product_id: int
-    quantity: int
-    price: float
-    discount: float = 0
+    product_id: int = Field(gt=0)
+    quantity: int = Field(gt=0)
+    price: float = Field(ge=0, allow_inf_nan=False)
+    discount: float = Field(default=0, ge=0, le=100, allow_inf_nan=False)
 
 
 class SalesOrderItem(BaseModel):
@@ -21,14 +21,14 @@ class SalesOrderItem(BaseModel):
 
 
 class SalesOrderBase(BaseModel):
-    customer_id: int
-    warehouse_id: int
+    customer_id: int = Field(gt=0)
+    warehouse_id: int = Field(gt=0)
     payment_method: Optional[str] = None
     note: Optional[str] = None
 
 
 class SalesOrderCreate(SalesOrderBase):
-    items: List[SalesOrderItemCreate]
+    items: List[SalesOrderItemCreate] = Field(min_length=1)
 
 
 class SalesOrderChangeCustomerRequest(BaseModel):

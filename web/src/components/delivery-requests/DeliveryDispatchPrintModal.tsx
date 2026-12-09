@@ -299,7 +299,100 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
   };
 
   const handlePrint = () => {
-    window.print();
+    const content = printRef.current;
+    if (!content) {
+      window.print();
+      return;
+    }
+    const iframe = document.createElement("iframe");
+    iframe.style.position = "fixed";
+    iframe.style.right = "0";
+    iframe.style.bottom = "0";
+    iframe.style.width = "0";
+    iframe.style.height = "0";
+    iframe.style.border = "0";
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentDocument || iframe.contentWindow?.document;
+    if (!doc) {
+      document.body.removeChild(iframe);
+      window.print();
+      return;
+    }
+
+    const headStyles = Array.from(
+      document.querySelectorAll('link[rel="stylesheet"], style')
+    )
+      .map((el) => el.outerHTML)
+      .join("\n");
+
+    doc.open();
+    doc.write(`<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <title>${request.code} - Phiếu bốc xếp xuất kho</title>
+  ${headStyles}
+  <style>
+    @page { size: A4 portrait; margin: 10mm; }
+    html, body {
+      margin: 0 !important;
+      padding: 0 !important;
+      height: auto !important;
+      overflow: visible !important;
+      background: #ffffff !important;
+      color: #111827 !important;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .dispatch-print-sheet {
+      position: static !important;
+      max-width: none !important;
+      width: 100% !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      border: none !important;
+      box-shadow: none !important;
+      background: #ffffff !important;
+      color: #111827 !important;
+    }
+    .no-print { display: none !important; }
+    table { page-break-inside: auto; border-collapse: collapse; width: 100%; }
+    thead { display: table-header-group; }
+    tfoot { display: table-row-group; }
+    tr { break-inside: avoid; page-break-inside: avoid; }
+    .page-break-inside-avoid { break-inside: avoid; page-break-inside: avoid; }
+    .employee-dispatch-page {
+      break-before: page;
+      page-break-before: always;
+      padding-top: 4mm;
+    }
+  </style>
+</head>
+<body class="bg-white text-gray-900">
+  <div class="dispatch-print-sheet">${content.innerHTML}</div>
+</body>
+</html>`);
+    doc.close();
+
+    const triggerPrint = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } finally {
+        setTimeout(() => {
+          if (iframe.parentNode) {
+            iframe.parentNode.removeChild(iframe);
+          }
+        }, 1000);
+      }
+    };
+
+    if (doc.readyState === "complete") {
+      setTimeout(triggerPrint, 150);
+    } else {
+      iframe.onload = () => setTimeout(triggerPrint, 150);
+    }
   };
 
   return (

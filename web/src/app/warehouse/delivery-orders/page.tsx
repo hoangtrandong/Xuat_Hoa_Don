@@ -34,7 +34,7 @@ import DeliveryOrderDetailModal, {
 } from "@/components/delivery-orders/DeliveryOrderDetailModal";
 import { API_URL, apiFetch } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
-import { formatDateTime, formatNumber, formatVNDFull } from "@/lib/format";
+import { formatDateTime, formatNumber, formatVNDFull, splitCartons } from "@/lib/format";
 
 interface MergeSuggestionGroup {
   group_key: string;
@@ -109,6 +109,80 @@ function getDatePresetRange(preset: Exclude<DatePreset, "CUSTOM">): { from: stri
   }
   const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
   return { from: toLocalISODate(monthStart), to: toLocalISODate(today) };
+}
+
+interface DispatchPrintItem {
+  sku: string;
+  name: string;
+  unit: string;
+  boxesPerCarton: number | null;
+  quantity: number;
+  amount: number;
+  sourceOrderNumbers: Set<string>;
+}
+
+function escapePrintHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => {
+    const entities: Record<string, string> = {
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    };
+    return entities[character];
+  });
+}
+
+function getPrintBoxesPerCarton(item: DeliveryOrderRecord["items"][number]): number | null {
+  const boxesPerCarton = item.effective_boxes_per_carton ?? item.boxes_per_carton;
+  return Number.isFinite(boxesPerCarton) && boxesPerCarton >= 1
+    ? boxesPerCarton
+    : null;
+}
+
+function collectDispatchPrintItems(deliveryOrders: DeliveryOrderRecord[]): DispatchPrintItem[] {
+  const itemsByKey = new Map<string, DispatchPrintItem>();
+  for (const deliveryOrder of deliveryOrders) {
+    for (const item of deliveryOrder.items || []) {
+      const sku = (item.invoice_product_code || item.sku || "").trim();
+      const unit = item.unit_name?.trim() || "";
+      const boxesPerCarton = getPrintBoxesPerCarton(item);
+      const key = [
+        item.product_id,
+        sku.toUpperCase(),
+        unit.toUpperCase(),
+        boxesPerCarton ?? "unknown",
+      ].join("|");
+      const existing = itemsByKey.get(key);
+      const printItem = existing || {
+        sku: sku || "—",
+        name: item.invoice_product_name?.trim() || item.product_name?.trim() || "—",
+        unit: unit || "—",
+        boxesPerCarton,
+        quantity: 0,
+        amount: 0,
+        sourceOrderNumbers: new Set<string>(),
+      };
+      if (Number.isFinite(item.quantity)) printItem.quantity += item.quantity;
+      if (Number.isFinite(item.amount)) printItem.amount += item.amount;
+      if (item.source_order_number) {
+        printItem.sourceOrderNumbers.add(item.source_order_number);
+      }
+      itemsByKey.set(key, printItem);
+    }
+  }
+  return Array.from(itemsByKey.values()).sort((a, b) =>
+    a.sku.localeCompare(b.sku, "vi"),
+  );
+}
+
+function formatPrintPackaging(quantity: number, boxesPerCarton: number | null): string {
+  if (boxesPerCarton === null) return "Chưa có quy cách";
+  if (boxesPerCarton <= 1) return "Không áp dụng";
+  const cartons = Math.floor(quantity / boxesPerCarton);
+  const loose = quantity % boxesPerCarton;
+  return `${cartons.toLocaleString("vi-VN")}T / ${loose.toLocaleString("vi-VN")}L`;
 }
 
 interface MultiSelectOption {
@@ -574,9 +648,93 @@ export default function DeliveryOrdersPage() {
   const canDispatchSelected =
     selectedRecords.length > 0 && selectedRecords.every((o) => o.status === "DRAFT");
 
-  const canMergeSelected =
-    selectedRecords.length >= 2 &&
-    selectedRecords.every((o) => ["DRAFT", "ASSIGNED", "IN_TRANSIT"].includes(o.status));
+  function getStoreMergeKey(o: DeliveryOrderRecord): string {
+    if (o.store_id != null) return `STORE:${o.store_id}`;
+    const cc = (o.customer_code || "").trim().toUpperCase();
+    return cc ? `CUST:${cc}` : "";
+  }
+
+  function summarizeDOCartons(d: DeliveryOrderRecord): {
+    cartons: number;
+    loose: number;
+    totalQty: number;
+    hasUnconfigured: boolean;
+  } {
+    const items = d.items || [];
+    if (items.length === 0) {
+      const q = Number(d.total_qty || 0);
+      return { cartons: 0, loose: q, totalQty: q, hasUnconfigured: false };
+    }
+    let cartons = 0;
+    let loose = 0;
+    let totalQty = 0;
+    let hasUnconfigured = false;
+    for (const it of items) {
+      const qty = Number(it.quantity || 0);
+      const bpc = Number(it.effective_boxes_per_carton ?? it.boxes_per_carton ?? 1);
+      if (bpc <= 1) hasUnconfigured = true;
+      const split = splitCartons(qty, bpc);
+      cartons += split.cartons;
+      loose += split.looseBoxes;
+      totalQty += qty;
+    }
+    return {
+      cartons,
+      loose,
+      totalQty: totalQty || Number(d.total_qty || 0),
+      hasUnconfigured,
+    };
+  }
+
+  const mergeableSelectedGroups = useMemo(() => {
+    const allowed = new Set(["DRAFT", "ASSIGNED", "IN_TRANSIT"]);
+    const map = new Map<string, { key: string; label: string; ids: number[] }>();
+    for (const o of selectedRecords) {
+      if (!allowed.has(o.status)) continue;
+      const storeKey = getStoreMergeKey(o);
+      if (!storeKey) continue;
+      const drPart = o.delivery_request_id != null ? String(o.delivery_request_id) : "NONE";
+      const gKey = `${storeKey}|DR:${drPart}`;
+      const existing = map.get(gKey);
+      if (existing) {
+        existing.ids.push(o.id);
+      } else {
+        map.set(gKey, {
+          key: gKey,
+          label: o.store_name || o.customer_name || o.customer_code || "Cửa hàng",
+          ids: [o.id],
+        });
+      }
+    }
+    return Array.from(map.values()).filter((g) => g.ids.length >= 2);
+  }, [selectedRecords]);
+
+  const mergeableSelectedDOCount = useMemo(
+    () => mergeableSelectedGroups.reduce((s, g) => s + g.ids.length, 0),
+    [mergeableSelectedGroups]
+  );
+
+  const canMergeSelected = mergeableSelectedGroups.length > 0;
+
+  const selectedCartonSummary = useMemo(() => {
+    let cartons = 0;
+    let loose = 0;
+    let totalQty = 0;
+    for (const o of selectedRecords) {
+      const s = summarizeDOCartons(o);
+      cartons += s.cartons;
+      loose += s.loose;
+      totalQty += s.totalQty;
+    }
+    return { cartons, loose, totalQty };
+  }, [selectedRecords]);
+
+  const smartMergeButtonLabel =
+    mergeableSelectedGroups.length === 0
+      ? "Ghép DO Tổng (0 nhóm cùng KH)"
+      : mergeableSelectedGroups.length === 1 && selectedRecords.length === mergeableSelectedDOCount
+        ? `Ghép DO Tổng (${mergeableSelectedDOCount} DO)`
+        : `Ghép DO Tổng (${mergeableSelectedGroups.length} KH · ${mergeableSelectedDOCount} DO)`;
 
   function toggleSelect(id: number) {
     setSelectedIds((prev) =>
@@ -615,6 +773,48 @@ export default function DeliveryOrdersPage() {
     } finally {
       setMerging(false);
       setMergingGroupKey(null);
+    }
+  }
+
+  async function handleMergeSelectedGroups() {
+    if (mergeableSelectedGroups.length === 0) return;
+    if (mergeableSelectedGroups.length === 1) {
+      const g = mergeableSelectedGroups[0];
+      await handleMerge(g.ids, g.label);
+      return;
+    }
+    setMerging(true);
+    setError("");
+    let okGroups = 0;
+    let okDOs = 0;
+    const failedLabels: string[] = [];
+    try {
+      for (const g of mergeableSelectedGroups) {
+        const res = await apiFetch(`${API_URL}/delivery-orders/merge`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ delivery_order_ids: g.ids }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          failedLabels.push(`${g.label}: ${data.detail ?? "Lỗi"}`);
+        } else {
+          okGroups += 1;
+          okDOs += g.ids.length;
+        }
+      }
+      if (okGroups > 0) {
+        setToast(`Đã gộp thành công ${okGroups} DO Tổng (${okDOs} DO lẻ) theo từng Cửa hàng!`);
+      }
+      if (failedLabels.length > 0) {
+        setError(`Một số nhóm không gộp được: ${failedLabels.join("; ")}`);
+      }
+      setSelectedIds([]);
+      await loadData();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Lỗi khi gộp DO Tổng.");
+    } finally {
+      setMerging(false);
     }
   }
 
@@ -658,7 +858,7 @@ export default function DeliveryOrdersPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className={selectedRecords.length > 0 ? "space-y-5 pb-20" : "space-y-5"}>
       <PageHeader
         title="Lệnh Giao Hàng (DO & DO Tổng)"
         subtitle="Tạo DO từ đơn hàng, gộp nhiều đơn cùng Cửa hàng thành DO Tổng, tách DO và xếp DO lên xe xuất kho không cần Excel"
@@ -676,11 +876,12 @@ export default function DeliveryOrdersPage() {
               <button
                 type="button"
                 disabled={merging}
-                onClick={() => void handleMerge(selectedIds)}
+                onClick={() => void handleMergeSelectedGroups()}
+                title="Tự động gộp các DO cùng Cửa hàng & cùng Phiếu xuất kho trong danh sách đã chọn"
                 className="inline-flex items-center gap-1.5 rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
               >
                 {merging ? <Loader2 size={13} className="animate-spin" /> : <Merge size={13} />}
-                Ghép DO Tổng ({selectedIds.length})
+                {smartMergeButtonLabel}
               </button>
             )}
             {canDispatchSelected && (
@@ -706,15 +907,19 @@ export default function DeliveryOrdersPage() {
                     const win = window.open("", "_blank", "width=1024,height=760");
                     if (!win) return;
                     // Phần 1: Gom tổng theo Mã SP
-                    const skuMap = new Map<string, { sku: string; name: string; unit: string; bpc: number; qty: number; amount: number }>();
+                    const skuMap = new Map<string, { sku: string; name: string; unit: string; bpc: number | null; qty: number; amount: number }>();
                     for (const d of selectedRecords) {
                       for (const it of d.items || []) {
-                        const key = (it.invoice_product_code || it.sku || "").trim().toUpperCase();
+                        const sku = (it.invoice_product_code || it.sku || "").trim();
+                        const unit = it.unit_name?.trim() || "";
+                        const bpc = getPrintBoxesPerCarton(it);
+                        const skuKey = sku.toUpperCase() || `MISSING:${it.product_id}`;
+                        const key = `${skuKey}|${unit.toUpperCase()}|${bpc ?? "unknown"}`;
                         const prev = skuMap.get(key) || {
-                          sku: it.invoice_product_code || it.sku,
-                          name: it.invoice_product_name || it.product_name,
-                          unit: it.unit_name || "ĐV",
-                          bpc: it.effective_boxes_per_carton || it.boxes_per_carton || 1,
+                          sku: sku || "—",
+                          name: it.invoice_product_name || it.product_name || "—",
+                          unit: unit || "—",
+                          bpc,
                           qty: 0,
                           amount: 0,
                         };
@@ -725,14 +930,12 @@ export default function DeliveryOrdersPage() {
                     }
                     const totalRowsHtml = Array.from(skuMap.values())
                       .map((r, idx) => {
-                        const cartons = r.bpc > 1 ? Math.floor(r.qty / r.bpc) : 0;
-                        const loose = r.bpc > 1 ? r.qty % r.bpc : r.qty;
                         return `<tr>
                           <td style="text-align:center">${idx + 1}</td>
-                          <td style="font-family:monospace;font-weight:700">${r.sku}</td>
-                          <td>${r.name}</td>
-                          <td style="text-align:center">${r.unit}</td>
-                          <td style="text-align:center;font-weight:700">${r.bpc > 1 ? `${cartons}T / ${loose}L` : r.qty}</td>
+                          <td style="font-family:monospace;font-weight:700">${escapePrintHtml(r.sku)}</td>
+                          <td>${escapePrintHtml(r.name)}</td>
+                          <td style="text-align:center">${escapePrintHtml(r.unit)}</td>
+                          <td style="text-align:center;font-weight:700">${escapePrintHtml(formatPrintPackaging(r.qty, r.bpc))}</td>
                           <td style="text-align:right;font-weight:700">${r.qty.toLocaleString("vi-VN")}</td>
                         </tr>`;
                       })
@@ -750,14 +953,23 @@ export default function DeliveryOrdersPage() {
                       .map(([driverLabel, dos]) => {
                         const rows = dos
                           .map((d, idx) => {
-                            const itemsText = (d.items || [])
-                              .map((it) => `${it.sku}: ${it.quantity}`)
-                              .join(" | ");
+                            const itemDetailsHtml = collectDispatchPrintItems([d])
+                              .map((item) => {
+                                const sourceOrders = Array.from(item.sourceOrderNumbers)
+                                  .map(escapePrintHtml)
+                                  .join(", ");
+                                return `<div class="item-line">
+                                  <div><strong class="item-sku">${escapePrintHtml(item.sku)}</strong> · ${escapePrintHtml(item.name)}</div>
+                                  <div class="item-meta">${escapePrintHtml(item.unit)} · ${escapePrintHtml(formatPrintPackaging(item.quantity, item.boxesPerCarton))} · <strong>SL ${item.quantity.toLocaleString("vi-VN")}</strong></div>
+                                  ${sourceOrders ? `<div class="item-source">Đơn: ${sourceOrders}</div>` : ""}
+                                </div>`;
+                              })
+                              .join("");
                             return `<tr>
                               <td style="text-align:center">${idx + 1}</td>
-                              <td style="font-family:monospace;font-weight:700">${d.code}</td>
-                              <td><strong>${d.store_name || d.customer_name || ""}</strong><br/><span style="font-size:10px;color:#555">${d.customer_address || ""}</span></td>
-                              <td style="font-size:11px">${itemsText}</td>
+                              <td style="font-family:monospace;font-weight:700">${escapePrintHtml(d.code)}</td>
+                              <td><strong>${escapePrintHtml(d.store_name || d.customer_name || "—")}</strong><br/><span style="font-size:10px;color:#555">${escapePrintHtml(d.customer_address || "—")}</span></td>
+                              <td class="items-cell">${itemDetailsHtml || "—"}</td>
                               <td style="text-align:right;font-weight:700">${Number(d.total_qty || 0).toLocaleString("vi-VN")}</td>
                               <td style="text-align:right;font-weight:700">${Number(d.total_amount || 0).toLocaleString("vi-VN")}</td>
                             </tr>`;
@@ -765,16 +977,34 @@ export default function DeliveryOrdersPage() {
                           .join("");
                         const sumQty = dos.reduce((s, d) => s + Number(d.total_qty || 0), 0);
                         const sumAmt = dos.reduce((s, d) => s + Number(d.total_amount || 0), 0);
+                        const driverItems = collectDispatchPrintItems(dos);
+                        const driverItemRows = driverItems
+                          .map((item, idx) => `<tr>
+                            <td style="text-align:center">${idx + 1}</td>
+                            <td style="font-family:monospace;font-weight:700">${escapePrintHtml(item.sku)}</td>
+                            <td>${escapePrintHtml(item.name)}</td>
+                            <td style="text-align:center">${escapePrintHtml(item.unit)}</td>
+                            <td style="text-align:center">${escapePrintHtml(formatPrintPackaging(item.quantity, item.boxesPerCarton))}</td>
+                            <td style="text-align:right;font-weight:700">${item.quantity.toLocaleString("vi-VN")}</td>
+                            <td style="text-align:right">${item.amount.toLocaleString("vi-VN")}</td>
+                          </tr>`)
+                          .join("");
                         return `<div style="page-break-before:always;margin-top:20px">
-                          <h3 style="margin:0 0 6px;font-size:15px;text-transform:uppercase">BẢNG PHÂN CHIA HÀNG — NVGH: ${driverLabel} (${dos.length} DO)</h3>
+                          <h3 style="margin:0 0 6px;font-size:15px;text-transform:uppercase">BẢNG PHÂN CHIA HÀNG — NVGH: ${escapePrintHtml(driverLabel)} (${dos.length} DO)</h3>
                           <table>
                             <thead><tr><th>TT</th><th>Mã DO</th><th>Cửa hàng / Địa chỉ</th><th>Chi tiết hàng</th><th>Tổng SL</th><th>Thành tiền</th></tr></thead>
                             <tbody>${rows}</tbody>
                             <tfoot><tr><td colspan="4" style="text-align:right;font-weight:700">TỔNG CỘNG NVGH</td><td style="text-align:right;font-weight:700">${sumQty.toLocaleString("vi-VN")}</td><td style="text-align:right;font-weight:700">${sumAmt.toLocaleString("vi-VN")}</td></tr></tfoot>
                           </table>
+                          <h4 style="margin:14px 0 4px;font-size:12px;text-transform:uppercase">Tổng hợp mặt hàng NVGH nhận</h4>
+                          <table class="driver-summary">
+                            <thead><tr><th>TT</th><th>Mã SP</th><th>Tên sản phẩm</th><th>ĐVT</th><th>Quy cách (T/L)</th><th>Tổng SL</th><th>Thành tiền</th></tr></thead>
+                            <tbody>${driverItemRows || '<tr><td colspan="7" style="text-align:center">Không có chi tiết hàng</td></tr>'}</tbody>
+                            <tfoot><tr><td colspan="5" style="text-align:right;font-weight:700">TỔNG MẶT HÀNG NVGH</td><td style="text-align:right;font-weight:700">${driverItems.reduce((sum, item) => sum + item.quantity, 0).toLocaleString("vi-VN")}</td><td style="text-align:right;font-weight:700">${driverItems.reduce((sum, item) => sum + item.amount, 0).toLocaleString("vi-VN")}</td></tr></tfoot>
+                          </table>
                           <div style="display:flex;justify-content:space-between;margin-top:24px;font-size:12px">
                             <div><strong>Thủ kho giao hàng</strong><br/>(Ký, ghi rõ họ tên)</div>
-                            <div><strong>NVGH nhận hàng: ${driverLabel}</strong><br/>(Ký, ghi rõ họ tên)</div>
+                            <div><strong>NVGH nhận hàng: ${escapePrintHtml(driverLabel)}</strong><br/>(Ký, ghi rõ họ tên)</div>
                           </div>
                         </div>`;
                       })
@@ -786,6 +1016,14 @@ export default function DeliveryOrdersPage() {
                         table{width:100%;border-collapse:collapse;margin-top:8px}
                         th,td{border:1px solid #444;padding:5px 7px}
                         th{background:#eef2f7;font-size:11px}
+                        td.items-cell{font-size:10px;vertical-align:top}
+                        .item-line{border-bottom:1px dotted #bbb;padding:3px 0;break-inside:avoid}
+                        .item-line:last-child{border-bottom:0}
+                        .item-sku{font-family:monospace}
+                        .item-meta,.item-source{font-size:9px;color:#444;margin-top:2px}
+                        .driver-summary{page-break-inside:auto}
+                        .driver-summary tr{break-inside:avoid}
+                        @page{size:auto;margin:12mm}
                         @media print{.no-print{display:none}}
                       </style></head><body>
                       <div class="no-print" style="margin-bottom:12px;text-align:right">
@@ -909,7 +1147,9 @@ export default function DeliveryOrdersPage() {
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
             <span className="inline-flex items-center gap-1.5 font-bold text-amber-900">
               <Sparkles size={14} className="shrink-0 text-amber-600" />
-              Gợi ý gộp DO Tổng: {suggestions.length} cửa hàng
+              Gợi ý gộp DO Tổng
+              {filtered.length < activeOrders.length ? " (toàn hệ thống)" : ""}:{" "}
+              {suggestions.length} cửa hàng
             </span>
             <span className="text-[11px] font-medium text-amber-900 dark:text-amber-200">
               ({formatNumber(suggestionSummary.totalDOs)} DO lẻ ·{" "}
@@ -1354,7 +1594,7 @@ export default function DeliveryOrdersPage() {
                 </th>
                 <th className="px-3 py-2">Đơn hàng con (SO)</th>
                 <th className="px-3 py-2">NVGH / Phiếu xuất kho</th>
-                <th className="px-3 py-2 text-center">Tổng SL</th>
+                <th className="px-3 py-2 text-center">Thùng / Lẻ</th>
                 <th className="px-3 py-2 text-right">Tiền COD</th>
                 <th className="px-3 py-2">Trạng thái</th>
                 <th className="px-3 py-2 text-right">Thao tác</th>
@@ -1472,14 +1712,45 @@ export default function DeliveryOrdersPage() {
                             ? `${d.employee_code} - ${d.employee_name || ""}`
                             : "Chưa xếp xe"}
                         </div>
-                        {d.delivery_request_code && (
+                        {d.delivery_request_code ? (
                           <div className="text-[10px] text-sky-700">
                             PXK: {d.delivery_request_code}
                           </div>
-                        )}
+                        ) : d.employee_code && d.status === "DRAFT" ? (
+                          <div className="text-[10px] text-slate-400">
+                            NVGH dự kiến (chưa tạo PXK)
+                          </div>
+                        ) : null}
                       </td>
-                      <td className="px-3 py-2 text-center font-bold text-slate-700">
-                        {formatNumber(d.total_qty)}
+                      <td className="px-3 py-2 text-center">
+                        {(() => {
+                          const cs = summarizeDOCartons(d);
+                          const mainText =
+                            cs.cartons > 0 && cs.loose > 0
+                              ? `${formatNumber(cs.cartons)}T · ${formatNumber(cs.loose)} lẻ`
+                              : cs.cartons > 0
+                                ? `${formatNumber(cs.cartons)}T`
+                                : `${formatNumber(cs.loose)} lẻ`;
+                          return (
+                            <div
+                              title={
+                                cs.hasUnconfigured
+                                  ? "Có sản phẩm chưa ĐK quy cách thùng (boxes_per_carton ≤ 1)"
+                                  : `Thùng nguyên: ${cs.cartons} · SL lẻ: ${cs.loose} · Tổng SL: ${cs.totalQty}`
+                              }
+                            >
+                              <div className="font-bold text-slate-700 whitespace-nowrap">
+                                {mainText}
+                                {cs.hasUnconfigured && (
+                                  <span className="ml-1 text-[10px] text-amber-600">⚠</span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                Tổng: {formatNumber(cs.totalQty)}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="px-3 py-2 text-right font-bold text-slate-800">
                         {formatVNDFull(d.total_amount)}
@@ -1947,10 +2218,25 @@ export default function DeliveryOrdersPage() {
       )}
       {/* Sticky Bulk Action Bar */}
       {selectedRecords.length > 0 && (
-        <div className="fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 flex-wrap items-center gap-3 rounded-lg border border-slate-700 bg-[#14263d] px-4 py-2.5 text-xs text-white shadow-2xl">
-          <div className="flex items-center gap-2">
+        <div className="fixed bottom-4 left-1/2 z-40 flex max-w-[95vw] -translate-x-1/2 flex-wrap items-center gap-3 rounded-lg border border-slate-700 bg-[#14263d] px-4 py-2.5 text-xs text-white shadow-2xl">
+          <div className="flex flex-wrap items-center gap-2.5">
             <span className="rounded bg-sky-500/20 px-2 py-0.5 font-bold text-sky-300">
               Đã chọn {selectedRecords.length} DO
+            </span>
+            <span className="text-slate-300">
+              SL:{" "}
+              <strong className="tabular-nums text-amber-300">
+                {selectedCartonSummary.cartons > 0
+                  ? `${formatNumber(selectedCartonSummary.cartons)}T`
+                  : ""}
+                {selectedCartonSummary.cartons > 0 && selectedCartonSummary.loose > 0 ? " · " : ""}
+                {selectedCartonSummary.loose > 0 || selectedCartonSummary.cartons === 0
+                  ? `${formatNumber(selectedCartonSummary.loose)} lẻ`
+                  : ""}
+              </strong>{" "}
+              <span className="text-[10px] text-slate-400">
+                ({formatNumber(selectedCartonSummary.totalQty)})
+              </span>
             </span>
             <span className="text-slate-300">
               Tổng tiền:{" "}
@@ -1962,16 +2248,21 @@ export default function DeliveryOrdersPage() {
             </span>
           </div>
           <div className="h-4 w-px bg-slate-600" />
-          <div className="flex items-center gap-2">
-            {canMergeSelected && (
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedRecords.length >= 2 && (
               <button
                 type="button"
-                disabled={merging}
-                onClick={() => void handleMerge(selectedIds)}
-                className="inline-flex items-center gap-1.5 rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-amber-700 disabled:opacity-50"
+                disabled={merging || !canMergeSelected}
+                onClick={() => void handleMergeSelectedGroups()}
+                title={
+                  canMergeSelected
+                    ? `Ghép ${mergeableSelectedDOCount} DO hợp lệ thuộc ${mergeableSelectedGroups.length} cửa hàng thành DO Tổng`
+                    : "Chỉ ghép được từ 2 DO trở lên của CÙNG 1 Cửa hàng / Khách hàng (và cùng Phiếu xuất kho)"
+                }
+                className="inline-flex items-center gap-1.5 rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-amber-700 disabled:cursor-not-allowed disabled:bg-slate-600 disabled:text-slate-300"
               >
                 {merging ? <Loader2 size={13} className="animate-spin" /> : <Merge size={13} />}
-                Ghép DO Tổng ({selectedRecords.length})
+                {smartMergeButtonLabel}
               </button>
             )}
             {canDispatchSelected && (

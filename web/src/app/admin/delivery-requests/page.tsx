@@ -19,6 +19,7 @@ type Item = {
   product_id: number;
   sku: string;
   product_name: string;
+  unit_name?: string | null;
   boxes_per_carton?: number;
   quantity: number;
   cartons?: number;
@@ -55,6 +56,7 @@ type StockPlanItem = {
   product_id: number;
   sku: string;
   product_name: string;
+  unit_name?: string | null;
   boxes_per_carton?: number;
   quantity: number;
   cartons?: number;
@@ -339,10 +341,10 @@ export default function AdminDeliveryRequestsPage() {
         <div className="text-right">
           <span className="font-bold text-sky-950 block text-sm">
             {row.totalCartons > 0 ? `${row.totalCartons.toLocaleString("vi-VN")}T` : ""}
-            {row.totalLooseBoxes > 0 ? ` ${row.totalLooseBoxes}H` : (row.totalCartons === 0 ? "0H" : "")}
+            {row.totalLooseBoxes > 0 ? ` ${row.totalLooseBoxes}L` : (row.totalCartons === 0 ? "0L" : "")}
           </span>
           <span className="text-[11px] text-gray-400">
-            ({Number(row.totalQuantity || 0).toLocaleString("vi-VN")} hộp)
+            ({Number(row.totalQuantity || 0).toLocaleString("vi-VN")} ĐV)
           </span>
         </div>
       ),
@@ -482,12 +484,12 @@ export default function AdminDeliveryRequestsPage() {
                         <span className="text-2xl font-black text-sky-950 mt-0.5 block">{totalCartons.toLocaleString("vi-VN")} <span className="text-xs font-normal text-sky-700">thùng</span></span>
                       </div>
                       <div className="text-center border-x border-sky-200/60">
-                        <span className="text-[11px] font-semibold text-amber-800 uppercase block">Hộp lẻ</span>
-                        <span className="text-2xl font-black text-amber-950 mt-0.5 block">{totalLoose.toLocaleString("vi-VN")} <span className="text-xs font-normal text-amber-700">hộp</span></span>
+                        <span className="text-[11px] font-semibold text-amber-800 uppercase block">SL lẻ</span>
+                        <span className="text-2xl font-black text-amber-950 mt-0.5 block">{totalLoose.toLocaleString("vi-VN")} <span className="text-xs font-normal text-amber-700">lẻ</span></span>
                       </div>
                       <div className="text-center">
-                        <span className="text-[11px] font-semibold text-gray-600 uppercase block">Tổng quy đổi</span>
-                        <span className="text-2xl font-black text-gray-900 mt-0.5 block">{totalQty.toLocaleString("vi-VN")} <span className="text-xs font-normal text-gray-500">hộp</span></span>
+                        <span className="text-[11px] font-semibold text-gray-600 uppercase block">Tổng SL</span>
+                        <span className="text-2xl font-black text-gray-900 mt-0.5 block">{totalQty.toLocaleString("vi-VN")} <span className="text-xs font-normal text-gray-500">ĐV</span></span>
                       </div>
                     </div>
                   );
@@ -524,7 +526,7 @@ export default function AdminDeliveryRequestsPage() {
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <h4 className="text-sm font-semibold text-gray-700">Danh sách sản phẩm ({selected.items.length} SKU)</h4>
-                    <span className="text-xs text-gray-400">Thùng (T) / Hộp (H)</span>
+                    <span className="text-xs text-gray-400">Thùng / Lẻ</span>
                   </div>
                   {(() => {
                     const missingSpec = selected.items.filter((it) => (it.boxes_per_carton ?? 0) <= 1);
@@ -539,6 +541,7 @@ export default function AdminDeliveryRequestsPage() {
                   <div className="rounded-xl border border-gray-100 divide-y divide-gray-50">
                     {selected.items.map((item, idx) => {
                       const { cartons, looseBoxes, bpc } = splitCartons(item.quantity, item.boxes_per_carton);
+                      const unitLabel = item.unit_name || "đơn vị";
                       return (
                         <div key={item.id ?? idx} className="flex items-center justify-between px-4 py-3">
                           <div className="flex-1 min-w-0">
@@ -546,7 +549,7 @@ export default function AdminDeliveryRequestsPage() {
                             <p className="text-xs text-gray-400">
                               {item.sku} ·{" "}
                               {bpc > 1 ? (
-                                <>1T = {bpc}H</>
+                                <>1T = {bpc} {unitLabel}</>
                               ) : (
                                 <span className="font-semibold text-amber-600">⚠ Chưa đăng ký quy cách</span>
                               )}
@@ -555,10 +558,10 @@ export default function AdminDeliveryRequestsPage() {
                           <div className="text-right">
                             <p className="text-sm font-bold text-sky-950">
                               {cartons > 0 && <span className="text-sky-800">{cartons}T </span>}
-                              {looseBoxes > 0 && <span className="text-amber-800">{looseBoxes}H</span>}
-                              {cartons === 0 && looseBoxes === 0 && <span>0H</span>}
+                              {looseBoxes > 0 && <span className="text-amber-800">{looseBoxes} {unitLabel}</span>}
+                              {cartons === 0 && looseBoxes === 0 && <span>0 {unitLabel}</span>}
                             </p>
-                            <p className="text-xs text-gray-400">({item.quantity.toLocaleString("vi-VN")} hộp)</p>
+                            <p className="text-xs text-gray-400">({item.quantity.toLocaleString("vi-VN")} {unitLabel})</p>
                           </div>
                         </div>
                       );

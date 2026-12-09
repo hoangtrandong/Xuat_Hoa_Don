@@ -165,35 +165,48 @@ export function splitCartons(quantity: number, boxesPerCarton?: number | null): 
 }
 
 /**
- * Hiển thị số lượng theo định dạng: "2T 29H (125 hộp)" hoặc "2T (96 hộp)" hoặc "15H"
+ * Hiển thị số lượng theo chuẩn Thùng + ĐVT thật của sản phẩm:
+ * Ví dụ: 125 Vỉ, 48/thùng -> "2T 29 Vỉ (125 Vỉ)" hoặc "2T (96 Vỉ)" hoặc "15 Vỉ"
  */
-export function formatCartonBox(quantity: number, boxesPerCarton?: number | null, unit: string = "hộp"): string {
+export function formatCartonBox(
+  quantity: number,
+  boxesPerCarton?: number | null,
+  unitName?: string | null,
+): string {
+  const unit = (unitName || "").trim() || "đơn vị";
   const { cartons, looseBoxes, bpc } = splitCartons(quantity, boxesPerCarton);
   if (bpc <= 1) {
     return `${quantity.toLocaleString("vi-VN")} ${unit}`;
   }
   if (cartons > 0 && looseBoxes > 0) {
-    return `${cartons}T ${looseBoxes}H (${quantity.toLocaleString("vi-VN")} ${unit})`;
+    return `${cartons.toLocaleString("vi-VN")}T ${looseBoxes.toLocaleString("vi-VN")} ${unit} (${quantity.toLocaleString("vi-VN")} ${unit})`;
   }
   if (cartons > 0) {
-    return `${cartons}T (${quantity.toLocaleString("vi-VN")} ${unit})`;
+    return `${cartons.toLocaleString("vi-VN")}T (${quantity.toLocaleString("vi-VN")} ${unit})`;
   }
-  return `${looseBoxes}H`;
+  return `${looseBoxes.toLocaleString("vi-VN")} ${unit}`;
 }
 
 /**
- * Hiển thị ngắn gọn: "2T 29H" hoặc "2T" hoặc "15H"
+ * Hiển thị ngắn gọn chuẩn Thùng / Lẻ: "2T 29L" hoặc "2T" hoặc "15L"
  */
-export function formatCartonBoxShort(quantity: number, boxesPerCarton?: number | null): string {
+export function formatCartonBoxShort(
+  quantity: number,
+  boxesPerCarton?: number | null,
+  unitName?: string | null,
+): string {
   const { cartons, looseBoxes, bpc } = splitCartons(quantity, boxesPerCarton);
   if (bpc <= 1) {
-    return `${quantity.toLocaleString("vi-VN")}`;
+    const unit = (unitName || "").trim();
+    return unit
+      ? `${quantity.toLocaleString("vi-VN")} ${unit}`
+      : `${quantity.toLocaleString("vi-VN")}L`;
   }
   if (cartons > 0 && looseBoxes > 0) {
-    return `${cartons}T ${looseBoxes}H`;
+    return `${cartons.toLocaleString("vi-VN")}T ${looseBoxes.toLocaleString("vi-VN")}L`;
   }
   if (cartons > 0) {
-    return `${cartons}T`;
+    return `${cartons.toLocaleString("vi-VN")}T`;
   }
-  return `${looseBoxes}H`;
+  return `${looseBoxes.toLocaleString("vi-VN")}L`;
 }

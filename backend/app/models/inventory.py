@@ -4,6 +4,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from typing import List
 
 from app.core.database import Base
+from app.core.quantity import split_carton_qty
 
 
 class Warehouse(Base):
@@ -321,22 +322,21 @@ class DeliveryRequestItem(Base):
         return self.product.npp_name
 
     @property
+    def unit_name(self) -> str | None:
+        unit = getattr(self.product, "unit", None) if self.product else None
+        return unit.name if unit and unit.name else None
+
+    @property
     def boxes_per_carton(self) -> int:
         return max(1, self.product.boxes_per_carton or 1)
 
     @property
     def cartons(self) -> int:
-        bpc = self.boxes_per_carton
-        if bpc <= 1:
-            return 0
-        return self.quantity // bpc
+        return split_carton_qty(self.quantity, self.boxes_per_carton)[0]
 
     @property
     def loose_boxes(self) -> int:
-        bpc = self.boxes_per_carton
-        if bpc <= 1:
-            return self.quantity
-        return self.quantity % bpc
+        return split_carton_qty(self.quantity, self.boxes_per_carton)[1]
 
 
 class DeliveryAllocation(Base):

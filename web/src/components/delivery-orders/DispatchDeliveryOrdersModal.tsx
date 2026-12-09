@@ -11,7 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
-import { formatNumber, formatVNDFull } from "@/lib/format";
+import { formatNumber, formatVNDFull, splitCartons } from "@/lib/format";
 import type { DeliveryOrderRecord } from "./DeliveryOrderDetailModal";
 
 interface WarehouseOpt {
@@ -501,10 +501,10 @@ export default function DispatchDeliveryOrdersModal({
                   <tr>
                     <th className="px-2 py-1.5">Mã SP XHĐ</th>
                     <th className="px-2 py-1.5">Tên sản phẩm XHĐ (Quy đổi từ DMS)</th>
-                    <th className="px-2 py-1.5 text-center">SL Yêu cầu (Thùng/Hộp)</th>
+                    <th className="px-2 py-1.5 text-center">SL Yêu cầu (Thùng/Lẻ)</th>
                     <th className="px-2 py-1.5 text-center">Tồn khả dụng</th>
                     <th className="px-2 py-1.5 text-center">Kết quả</th>
-                    <th className="px-2 py-1.5">Vị trí xuất FEFO (Thùng/Hộp)</th>
+                    <th className="px-2 py-1.5">Vị trí xuất FEFO (Thùng/Lẻ)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -541,11 +541,19 @@ export default function DispatchDeliveryOrdersModal({
                           </td>
                           <td className="px-2 py-1.5 text-slate-800">
                             <div className="font-medium">{it.product_name}</div>
-                            {(it.source_dms_skus || []).length > 0 && (
-                              <div className="text-[10px] text-slate-500">
-                                Quy đổi từ DMS: {(it.source_dms_skus || []).join(", ")}
-                              </div>
-                            )}
+                            {(() => {
+                              const dmsSkus = (it.source_dms_skus || []).filter(Boolean);
+                              const skuNorm = (it.sku || "").trim().toUpperCase();
+                              const hasDiff =
+                                dmsSkus.length > 1 ||
+                                dmsSkus.some((s) => s.trim().toUpperCase() !== skuNorm);
+                              if (!hasDiff) return null;
+                              return (
+                                <div className="text-[10px] text-slate-500">
+                                  Quy đổi từ DMS: {dmsSkus.join(", ")}
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td
                             className="px-2 py-1.5 text-center font-mono font-semibold text-slate-800"
@@ -565,13 +573,13 @@ export default function DispatchDeliveryOrdersModal({
                           <td className="px-2 py-1.5 text-center font-semibold text-slate-700">
                             {formatNumber(it.available_quantity)}
                           </td>
-                          <td className="px-2 py-1.5 text-center">
+                          <td className="whitespace-nowrap px-2 py-1.5 text-center">
                             {ok ? (
-                              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                              <span className="inline-block whitespace-nowrap rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
                                 Đủ hàng
                               </span>
                             ) : (
-                              <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
+                              <span className="inline-block whitespace-nowrap rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
                                 Thiếu {formatNumber(it.shortage_quantity)}
                               </span>
                             )}
@@ -588,8 +596,7 @@ export default function DispatchDeliveryOrdersModal({
                                   byLoc.set(loc, (byLoc.get(loc) ?? 0) + Number(p.quantity || 0));
                                 }
                                 const entries = Array.from(byLoc.entries()).map(([loc, qty]) => {
-                                  const c = bpc > 1 ? Math.floor(qty / bpc) : 0;
-                                  const l = bpc > 1 ? qty % bpc : qty;
+                                  const { cartons: c, looseBoxes: l } = splitCartons(qty, bpc);
                                   return { loc, c, l };
                                 });
                                 const tooltip = it.picks

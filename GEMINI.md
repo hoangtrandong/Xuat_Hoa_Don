@@ -55,3 +55,15 @@
   * Endpoint Đơn hàng: `https://api-man1.kiotviet.vn/api/orders?format=json&$top=15`
   * Bắt buộc có header: `Retailer`, `Origin`, `Referer`, `Authorization: Bearer <Token>`.
   * Ánh xạ trường tự động case-insensitive (không phân biệt hoa thường).
+
+---
+
+## 3. Quy chuẩn Quy cách & Hiển thị Số lượng (Thùng / Lẻ + ĐVT thật)
+* **Nguồn quy cách duy nhất (Single Source of Truth):** Quy cách `boxes_per_carton` và đơn vị tính `unit_name` luôn lấy từ màn hình đăng ký **Sản phẩm DMS** (`products`). Không fallback sang nguồn khác. Nếu `boxes_per_carton <= 1` phải hiển thị cảnh báo **`⚠ Chưa ĐK quy cách`**.
+* **Công thức quy đổi duy nhất:**
+  * Backend: dùng `split_carton_qty(quantity, boxes_per_carton)` trong `backend/app/core/quantity.py`.
+  * Frontend: dùng `splitCartons(quantity, boxesPerCarton)` và `formatCartonBox(quantity, boxesPerCarton, unitName)` trong `web/src/lib/format.ts`. **Cấm** tự viết `Math.floor(qty / bpc)` rải rác ở các component.
+  * Khi `boxes_per_carton <= 1`: bắt buộc trả về `cartons = 0`, `loose_boxes = quantity` (tuyệt đối không quy đổi hộp lẻ thành thùng nguyên).
+* **Thuật ngữ hiển thị thống nhất:**
+  * **Cấp Đơn tổng / KPI tổng / Header bảng:** dùng **`Thùng / Lẻ`** (*Thùng nguyên* · *SL lẻ* · *Tổng SL*). Không gọi chung là "Hộp" ở cấp đơn tổng.
+  * **Cấp từng dòng sản phẩm (SKU):** hiển thị **`Thùng` + `ĐVT thật`** của sản phẩm (VD: `2T 5 Vỉ`, `1T = 48 Vỉ`, `5 Lon`), mặc định fallback nhãn `"đơn vị"` nếu sản phẩm chưa có ĐVT.

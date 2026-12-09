@@ -9,6 +9,7 @@ interface DeliveryItem {
   product_id: number;
   sku: string;
   product_name: string;
+  unit_name?: string | null;
   boxes_per_carton?: number;
   quantity: number;
   cartons?: number;
@@ -174,7 +175,7 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
             </div>
             <div>
               <h3 className="font-semibold text-gray-900">Xem trước & In Phiếu bốc xếp xuất kho</h3>
-              <p className="text-xs text-gray-500">Mã phiếu: {request.code} · Chuẩn quy cách Thùng / Hộp lẻ</p>
+              <p className="text-xs text-gray-500">Mã phiếu: {request.code} · Chuẩn quy cách Thùng / Lẻ</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -230,15 +231,15 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
                 </span>
               </div>
               <div className="text-center border-l border-sky-200 print:border-gray-300">
-                <span className="text-[11px] font-medium text-amber-800 uppercase block">Tổng Hộp Lẻ</span>
+                <span className="text-[11px] font-medium text-amber-800 uppercase block">Tổng SL Lẻ</span>
                 <span className="text-2xl font-black text-amber-900 mt-0.5 block">
-                  {formatNumber(totalLooseBoxes)} <span className="text-xs font-normal text-amber-700">hộp</span>
+                  {formatNumber(totalLooseBoxes)} <span className="text-xs font-normal text-amber-700">lẻ</span>
                 </span>
               </div>
               <div className="text-center border-l border-sky-200 print:border-gray-300">
-                <span className="text-[11px] font-medium text-gray-600 uppercase block">Tổng Quy Đổi</span>
+                <span className="text-[11px] font-medium text-gray-600 uppercase block">Tổng SL Cơ Sở</span>
                 <span className="text-2xl font-black text-gray-900 mt-0.5 block">
-                  {formatNumber(totalQuantity)} <span className="text-xs font-normal text-gray-500">hộp</span>
+                  {formatNumber(totalQuantity)} <span className="text-xs font-normal text-gray-500">ĐV</span>
                 </span>
               </div>
               <div className="text-center border-l border-sky-200 print:border-gray-300">
@@ -278,15 +279,15 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
                     <th className="py-2 px-2 border-r border-gray-300 w-8 text-center">STT</th>
                     <th className="py-2 px-2 border-r border-gray-300 w-24">Mã SKU</th>
                     <th className="py-2 px-2 border-r border-gray-300">Tên sản phẩm</th>
-                    <th className="py-2 px-2 border-r border-gray-300 w-16 text-center">Quy cách (H/T)</th>
+                    <th className="py-2 px-2 border-r border-gray-300 w-16 text-center">Quy cách</th>
                     <th className="py-2 px-2 border-r border-gray-300 w-20 text-right bg-sky-50 print:bg-gray-100 font-bold">
-                      Thùng (T)
+                      Thùng
                     </th>
                     <th className="py-2 px-2 border-r border-gray-300 w-16 text-right bg-amber-50 print:bg-gray-100 font-bold">
-                      Lẻ (H)
+                      Lẻ
                     </th>
-                    <th className="py-2 px-2 border-r border-gray-300 w-20 text-right">Tổng hộp</th>
-                    <th className="py-2 px-2 border-r border-gray-300 w-44">Vị trí : T/H : HSD</th>
+                    <th className="py-2 px-2 border-r border-gray-300 w-20 text-right">Tổng SL</th>
+                    <th className="py-2 px-2 border-r border-gray-300 w-44">Vị trí : T/L : HSD</th>
                     <th className="py-2 px-2 w-16 text-center">Ký nhận</th>
                   </tr>
                 </thead>
@@ -316,7 +317,7 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
                         <td className="py-2 px-2 border-r border-gray-300 font-mono font-medium text-gray-900">{item.sku}</td>
                         <td className="py-2 px-2 border-r border-gray-300 font-medium text-gray-900">{item.product_name}</td>
                         <td className="py-2 px-2 border-r border-gray-300 text-center text-gray-500">
-                          {bpc > 1 ? bpc : <span className="text-amber-600 font-semibold" title="Chưa đăng ký quy cách">Chưa ĐK</span>}
+                          {bpc > 1 ? `${bpc} ${item.unit_name || "ĐV"}` : <span className="text-amber-600 font-semibold" title="Chưa đăng ký quy cách">Chưa ĐK</span>}
                         </td>
                         <td className="py-2 px-2 border-r border-gray-300 text-right font-black text-sky-950 text-sm bg-sky-50/40 print:bg-transparent">
                           {cartons > 0 ? formatNumber(cartons) : "—"}
@@ -389,7 +390,7 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
               <p className="text-xs italic text-gray-700 mb-6">
                 * Cam kết: Người nhận đã kiểm đếm đầy đủ đúng số lượng:{" "}
                 <span className="font-bold text-gray-900">{formatNumber(totalCartons)} Thùng nguyên</span> và{" "}
-                <span className="font-bold text-gray-900">{formatNumber(totalLooseBoxes)} Hộp lẻ</span> theo danh mục trên, quy cách bao bì nguyên vẹn không móp méo rách vỡ.
+                <span className="font-bold text-gray-900">{formatNumber(totalLooseBoxes)} SL lẻ</span> theo danh mục trên, quy cách bao bì nguyên vẹn không móp méo rách vỡ.
               </p>
               <div className="grid grid-cols-4 gap-4 text-center text-xs">
                 <div>
@@ -450,7 +451,7 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
                     </div>
                     <div className="rounded border border-gray-300 p-2">
                       <p className="text-gray-500">Tổng số lượng giao</p>
-                      <p className="mt-1 text-lg font-bold">{formatNumber(employeeTotalQuantity)} hộp</p>
+                      <p className="mt-1 text-lg font-bold">{formatNumber(employeeTotalQuantity)} ĐV</p>
                     </div>
                     <div className="rounded border border-gray-300 p-2">
                       <p className="text-gray-500">Tiền hàng theo đơn</p>
@@ -509,10 +510,10 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
                           <th className="border-r border-gray-300 px-2 py-2 text-center">STT</th>
                           <th className="border-r border-gray-300 px-2 py-2">Mã SKU</th>
                           <th className="border-r border-gray-300 px-2 py-2">Tên sản phẩm</th>
-                          <th className="border-r border-gray-300 px-2 py-2 text-center">Quy cách (H/T)</th>
+                          <th className="border-r border-gray-300 px-2 py-2 text-center">Quy cách</th>
                           <th className="border-r border-gray-300 px-2 py-2 text-right">Thùng</th>
-                          <th className="border-r border-gray-300 px-2 py-2 text-right">Hộp lẻ</th>
-                          <th className="px-2 py-2 text-right">Tổng hộp</th>
+                          <th className="border-r border-gray-300 px-2 py-2 text-right">Lẻ</th>
+                          <th className="px-2 py-2 text-right">Tổng SL</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -523,7 +524,9 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
                               <td className="border-r border-gray-300 px-2 py-2 text-center">{index + 1}</td>
                               <td className="border-r border-gray-300 px-2 py-2 font-mono">{item.sku}</td>
                               <td className="border-r border-gray-300 px-2 py-2 font-medium">{item.product_name}</td>
-                              <td className="border-r border-gray-300 px-2 py-2 text-center">{bpc}</td>
+                              <td className="border-r border-gray-300 px-2 py-2 text-center">
+                                {bpc > 1 ? `${bpc} ${item.unit_name || "ĐV"}` : "Chưa ĐK"}
+                              </td>
                               <td className="border-r border-gray-300 px-2 py-2 text-right">{formatNumber(cartons)}</td>
                               <td className="border-r border-gray-300 px-2 py-2 text-right">{formatNumber(looseBoxes)}</td>
                               <td className="px-2 py-2 text-right font-bold">{formatNumber(quantity)}</td>

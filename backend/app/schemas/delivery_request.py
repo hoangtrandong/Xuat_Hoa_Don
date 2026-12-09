@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from typing import Dict, List, Optional, Any
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from app.core.quantity import split_carton_qty
 
 from app.schemas.debt_ledger import DeliveryReturnOut
 
@@ -401,6 +402,7 @@ class DeliveryRequestItem(BaseModel):
     requested_quantity_raw: Optional[str] = None
     sku: str
     product_name: str
+    unit_name: Optional[str] = None
     boxes_per_carton: int = 1
     available_quantity: int = 0
     shortage_quantity: int = 0
@@ -411,18 +413,12 @@ class DeliveryRequestItem(BaseModel):
     @computed_field
     @property
     def cartons(self) -> int:
-        bpc = max(1, self.boxes_per_carton or 1)
-        if bpc <= 1:
-            return 0
-        return self.quantity // bpc
+        return split_carton_qty(self.quantity, self.boxes_per_carton)[0]
 
     @computed_field
     @property
     def loose_boxes(self) -> int:
-        bpc = max(1, self.boxes_per_carton or 1)
-        if bpc <= 1:
-            return self.quantity
-        return self.quantity % bpc
+        return split_carton_qty(self.quantity, self.boxes_per_carton)[1]
 
 
 class DeliveryRequestItemList(BaseModel):
@@ -435,6 +431,7 @@ class DeliveryRequestItemList(BaseModel):
     requested_quantity_raw: Optional[str] = None
     sku: Optional[str] = None
     product_name: Optional[str] = None
+    unit_name: Optional[str] = None
     boxes_per_carton: int = 1
     available_quantity: int = 0
     shortage_quantity: int = 0
@@ -443,18 +440,12 @@ class DeliveryRequestItemList(BaseModel):
     @computed_field
     @property
     def cartons(self) -> int:
-        bpc = max(1, self.boxes_per_carton or 1)
-        if bpc <= 1:
-            return 0
-        return self.quantity // bpc
+        return split_carton_qty(self.quantity, self.boxes_per_carton)[0]
 
     @computed_field
     @property
     def loose_boxes(self) -> int:
-        bpc = max(1, self.boxes_per_carton or 1)
-        if bpc <= 1:
-            return self.quantity
-        return self.quantity % bpc
+        return split_carton_qty(self.quantity, self.boxes_per_carton)[1]
 
 
 class DeliveryRequestList(BaseModel):

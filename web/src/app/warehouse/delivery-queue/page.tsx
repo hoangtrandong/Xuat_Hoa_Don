@@ -10,7 +10,7 @@ import DataTable, { Column } from "@/components/ui/DataTable";
 import Badge from "@/components/ui/Badge";
 import Drawer from "@/components/ui/Drawer";
 import { API_URL, apiFetch } from "@/lib/api";
-import { splitCartons, formatNumber, formatDateTime } from "@/lib/format";
+import { splitCartons, formatCartonBox, formatNumber, formatDateTime } from "@/lib/format";
 import DeliveryDispatchPrintModal from "@/components/delivery-requests/DeliveryDispatchPrintModal";
 
 type DeliveryRequest = {
@@ -33,6 +33,7 @@ type DeliveryRequest = {
     product_id: number;
     sku: string;
     product_name: string;
+    unit_name?: string | null;
     boxes_per_carton: number;
     quantity: number;
     requested_quantity_raw: string | null;
@@ -346,6 +347,7 @@ return (
             itemId: number;
             sku: string;
             productName: string;
+            unitName: string | null;
             boxesPerCarton: number;
             locationCode: string;
             lotNumber: string | null;
@@ -365,6 +367,7 @@ return (
                   itemId: item.id,
                   sku: item.sku,
                   productName: item.product_name,
+                  unitName: item.unit_name ?? null,
                   boxesPerCarton: item.boxes_per_carton,
                   locationCode: displayLocation(alloc.location_code, alloc.location_id),
                   lotNumber: alloc.lot_number ?? null,
@@ -389,6 +392,7 @@ return (
                   itemId: item.id,
                   sku: item.sku,
                   productName: item.product_name,
+                  unitName: item.unit_name ?? null,
                   boxesPerCarton: item.boxes_per_carton,
                   locationCode: displayLocation(plan.location_code, plan.location_id),
                   lotNumber: plan.lot_number ?? null,
@@ -404,6 +408,7 @@ return (
                 itemId: item.id,
                 sku: item.sku,
                 productName: item.product_name,
+                unitName: item.unit_name ?? null,
                 boxesPerCarton: item.boxes_per_carton,
                 locationCode: "Chưa phân bổ",
                 lotNumber: null,
@@ -458,20 +463,20 @@ return (
                   <span className="text-sm font-bold text-sky-700">{totalCartons.toLocaleString("vi-VN")} <span className="text-[10px] font-normal">thùng</span></span>
                 </div>
                 <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-                  <span className="block text-[10px] font-semibold uppercase text-slate-500">Hộp lẻ</span>
-                  <span className="text-sm font-bold text-amber-700">{totalLoose.toLocaleString("vi-VN")} <span className="text-[10px] font-normal">hộp</span></span>
+                  <span className="block text-[10px] font-semibold uppercase text-slate-500">SL lẻ</span>
+                  <span className="text-sm font-bold text-amber-700">{totalLoose.toLocaleString("vi-VN")} <span className="text-[10px] font-normal">lẻ</span></span>
                 </div>
                 <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-                  <span className="block text-[10px] font-semibold uppercase text-slate-500">Tổng quy đổi</span>
-                  <span className="text-sm font-bold text-slate-900">{requested.toLocaleString("vi-VN")} <span className="text-[10px] font-normal">hộp</span></span>
+                  <span className="block text-[10px] font-semibold uppercase text-slate-500">Tổng SL</span>
+                  <span className="text-sm font-bold text-slate-900">{requested.toLocaleString("vi-VN")} <span className="text-[10px] font-normal">ĐV</span></span>
                 </div>
                 <div className="rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5">
                   <span className="block text-[10px] font-semibold uppercase text-emerald-700">Đã giữ chỗ</span>
-                  <span className="text-sm font-bold text-emerald-800">{allocated.toLocaleString("vi-VN")} <span className="text-[10px] font-normal">hộp</span></span>
+                  <span className="text-sm font-bold text-emerald-800">{allocated.toLocaleString("vi-VN")} <span className="text-[10px] font-normal">ĐV</span></span>
                 </div>
                 <div className={`rounded border px-2.5 py-1.5 ${shortage > 0 ? "border-rose-300 bg-rose-50" : "border-slate-200 bg-slate-50"}`}>
                   <span className={`block text-[10px] font-semibold uppercase ${shortage > 0 ? "text-rose-700" : "text-slate-500"}`}>Còn thiếu</span>
-                  <span className={`text-sm font-bold ${shortage > 0 ? "text-rose-700" : "text-slate-900"}`}>{shortage.toLocaleString("vi-VN")} <span className="text-[10px] font-normal">hộp</span></span>
+                  <span className={`text-sm font-bold ${shortage > 0 ? "text-rose-700" : "text-slate-900"}`}>{shortage.toLocaleString("vi-VN")} <span className="text-[10px] font-normal">ĐV</span></span>
                 </div>
                 <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5">
                   <span className="block text-[10px] font-semibold uppercase text-slate-500">Đã soạn</span>
@@ -542,7 +547,7 @@ return (
                             <div className="text-[10px] text-slate-500">
                               {row.sku} ·{" "}
                               {row.boxesPerCarton > 1 ? (
-                                <>1T = {row.boxesPerCarton}H</>
+                                <>1T = {row.boxesPerCarton} {row.unitName || "đơn vị"}</>
                               ) : (
                                 <span className="font-semibold text-amber-600">⚠ Chưa đăng ký quy cách</span>
                               )}
@@ -557,7 +562,7 @@ return (
                             )}
                           </td>
                           <td className="px-2.5 py-2 text-right font-bold text-slate-900">
-                            {formatQuantity(row.quantity, row.boxesPerCarton)}
+                            {formatCartonBox(row.quantity, row.boxesPerCarton, row.unitName)}
                           </td>
                           <td className="px-2.5 py-2 text-right">
                             <span

@@ -532,7 +532,9 @@ def get(db: Session, request_id: int):
             selectinload(DeliveryAllocation.location),
             selectinload(DeliveryAllocation.lot),
         ),
-        selectinload(DeliveryRequest.items).selectinload(DeliveryRequestItem.product).options(npp_eager_options()),
+        selectinload(DeliveryRequest.items)
+        .selectinload(DeliveryRequestItem.product)
+        .options(npp_eager_options(), selectinload(Product.unit)),
         selectinload(DeliveryRequest.employee_summaries),
         selectinload(DeliveryRequest.orders),
     ).where(DeliveryRequest.id == request_id))
@@ -549,7 +551,9 @@ def list_(db: Session, status: str | None = None):
     endpoint via get()).
     """
     stmt = select(DeliveryRequest).options(
-        selectinload(DeliveryRequest.items).selectinload(DeliveryRequestItem.product).options(npp_eager_options()),
+        selectinload(DeliveryRequest.items)
+        .selectinload(DeliveryRequestItem.product)
+        .options(npp_eager_options(), selectinload(Product.unit)),
         selectinload(DeliveryRequest.employee_summaries),
     ).order_by(DeliveryRequest.created_at.desc())
     if status:
@@ -1007,7 +1011,9 @@ def list_daily_settlements(
             selectinload(DeliveryRequest.orders),
             selectinload(DeliveryRequest.warehouse),
             selectinload(DeliveryRequest.items).selectinload(DeliveryRequestItem.product).selectinload(Product.unit),
-        selectinload(DeliveryRequest.items).selectinload(DeliveryRequestItem.product).options(npp_eager_options()),
+        selectinload(DeliveryRequest.items)
+        .selectinload(DeliveryRequestItem.product)
+        .options(npp_eager_options(), selectinload(Product.unit)),
         )
         .where(
             DeliveryRequest.status == "COMPLETED",

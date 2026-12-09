@@ -707,6 +707,7 @@ def list_products_paged(
     company_id: int | None = None,
     company_tax_code: str | None = None,
     has_internal_code: bool | None = None,
+    has_spec: bool | None = None,
     sort_field: str = "code",
     sort_order: str = "asc",
     expand_by_mst: bool = True,
@@ -726,6 +727,7 @@ def list_products_paged(
             company_id=company_id,
             company_tax_code=company_tax_code,
             has_internal_code=has_internal_code,
+            has_spec=has_spec,
             sort_field=sort_field,
             sort_order=sort_order,
         )
@@ -776,6 +778,7 @@ def list_products_paged(
         company_id=company_id,
         company_tax_code=company_tax_code,
         has_internal_code=has_internal_code,
+        has_spec=has_spec,
         sort_field=sort_field,
         sort_order=sort_order,
     )

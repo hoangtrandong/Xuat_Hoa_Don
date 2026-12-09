@@ -256,6 +256,17 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
               </p>
             )}
 
+            {(() => {
+              const missingSpec = request.items.filter((it) => (it.boxes_per_carton ?? 0) <= 1);
+              if (missingSpec.length === 0) return null;
+              return (
+                <div className="no-print mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  <span className="font-bold">Cảnh báo quy cách:</span> {missingSpec.length} mã sản phẩm chưa đăng ký quy cách (Hộp/Thùng) tại màn hình Sản phẩm DMS:{" "}
+                  <span className="font-mono font-semibold">{missingSpec.map((it) => it.sku).join(", ")}</span>. Các mã này không được quy đổi sang thùng.
+                </div>
+              );
+            })()}
+
             {/* Product Table */}
             <div className="mb-6">
               <h2 className="text-xs font-bold uppercase tracking-wider text-gray-700 mb-2">
@@ -304,7 +315,9 @@ export default function DeliveryDispatchPrintModal({ open, onClose, request, war
                         <td className="py-2 px-2 border-r border-gray-300 text-center text-gray-500">{idx + 1}</td>
                         <td className="py-2 px-2 border-r border-gray-300 font-mono font-medium text-gray-900">{item.sku}</td>
                         <td className="py-2 px-2 border-r border-gray-300 font-medium text-gray-900">{item.product_name}</td>
-                        <td className="py-2 px-2 border-r border-gray-300 text-center text-gray-500">{bpc}</td>
+                        <td className="py-2 px-2 border-r border-gray-300 text-center text-gray-500">
+                          {bpc > 1 ? bpc : <span className="text-amber-600 font-semibold" title="Chưa đăng ký quy cách">Chưa ĐK</span>}
+                        </td>
                         <td className="py-2 px-2 border-r border-gray-300 text-right font-black text-sky-950 text-sm bg-sky-50/40 print:bg-transparent">
                           {cartons > 0 ? formatNumber(cartons) : "—"}
                         </td>

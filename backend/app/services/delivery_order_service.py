@@ -987,6 +987,7 @@ def _resolve_do_items_to_invoice_products(
     db: Session,
     dos: list[DeliveryOrder],
     warehouse_id: int,
+    default_employee_code: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Quy đổi toàn bộ sản phẩm DMS trên các DO sang Mã & Tên SP XHĐ (InvoiceProduct) để kiểm kho & chạy FEFO."""
     dms_skus = {
@@ -1013,6 +1014,7 @@ def _resolve_do_items_to_invoice_products(
         if dp.invoice_product_id:
             inv_prod_ids.add(dp.invoice_product_id)
     for d in dos:
+        do_emp_code = (d.employee_code or default_employee_code or "").strip().upper()
         for it in d.items:
             if it.product and it.product.invoice_product_id:
                 inv_prod_ids.add(it.product.invoice_product_id)
@@ -1031,6 +1033,7 @@ def _resolve_do_items_to_invoice_products(
     grouped: dict[str, dict[str, Any]] = {}
 
     for d in dos:
+        do_emp_code = (d.employee_code or default_employee_code or "").strip().upper()
         for it in d.items:
             raw_sku = (it.sku or "").strip()
             sku_key = raw_sku.upper()
@@ -1083,9 +1086,14 @@ def _resolve_do_items_to_invoice_products(
                         "source_dms_skus": [],
                         "boxes_per_carton": bpc,
                         "quantity": 0,
+                        "employee_allocations": {},
                     }
                     grouped[gkey] = bucket
                 bucket["quantity"] += converted_qty
+                if do_emp_code:
+                    bucket["employee_allocations"][do_emp_code] = (
+                        bucket["employee_allocations"].get(do_emp_code, 0) + converted_qty
+                    )
                 if raw_sku and raw_sku not in bucket["source_dms_skus"]:
                     bucket["source_dms_skus"].append(raw_sku)
             else:
@@ -1104,9 +1112,14 @@ def _resolve_do_items_to_invoice_products(
                         "source_dms_skus": [raw_sku] if raw_sku else [],
                         "boxes_per_carton": _resolve_bpc(dp, it.product, it.boxes_per_carton),
                         "quantity": 0,
+                        "employee_allocations": {},
                     }
                     grouped[gkey] = bucket
                 bucket["quantity"] += converted_qty
+                if do_emp_code:
+                    bucket["employee_allocations"][do_emp_code] = (
+                        bucket["employee_allocations"].get(do_emp_code, 0) + converted_qty
+                    )
 
     return list(grouped.values()), warnings
 
@@ -1148,6 +1161,10 @@ def preview_dispatch_dos(
         pid = row["product_id"]
         qty = row["quantity"]
         bpc = row["boxes_per_carton"]
+        if bpc <= 1:
+            warnings.append(
+                f"Mã {row['sku']} ({row['product_name']}) chưa đăng ký quy cách (Hộp/Thùng) tại màn hình Sản phẩm DMS."
+            )
         picks, remaining = _fefo_picks(db, warehouse_id, pid, qty)
         avail = dr_crud.available_for_product(db, warehouse_id, pid)
         if remaining > 0:
@@ -1282,11 +1299,14 @@ def dispatch_dos_to_delivery_request(
         raise ValueError("Không tìm thấy nhân viên giao hàng (NVGH).")
 
     # 1. Quy đổi toàn bộ SKU trên DO sang Mã SP XHĐ & lập kế hoạch FEFO (Lô / Vị trí / HSD)
-    resolved_rows, _ = _resolve_do_items_to_invoice_products(db, dos, warehouse_id)
+    resolved_rows, _ = _resolve_do_items_to_invoice_products(
+        db, dos, warehouse_id, default_employee_code=emp.code
+    )
     req_items: list[DeliveryRequestItemCreate] = []
     for row in resolved_rows:
         pid = row["product_id"]
         qty = row["quantity"]
+        bpc = max(1, int(row.get("boxes_per_carton") or 1))
         picks, remaining = _fefo_picks(db, warehouse_id, pid, qty)
         if submit_to_warehouse and remaining > 0:
             raise ValueError(
@@ -1301,11 +1321,28 @@ def dispatch_dos_to_delivery_request(
             for location_id, lot_id, _, take, _ in picks
             if location_id is not None and take > 0
         ]
+        emp_allocs_raw: dict[str, int] = row.get("employee_allocations") or {}
+        emp_allocs: dict[str, dict[str, int]] = {}
+        for emp_code_key, emp_qty in emp_allocs_raw.items():
+            if emp_qty <= 0:
+                continue
+            emp_allocs[emp_code_key] = {
+                "quantity": emp_qty,
+                "cartons": 0 if bpc <= 1 else emp_qty // bpc,
+                "boxes": emp_qty if bpc <= 1 else emp_qty % bpc,
+            }
+        if not emp_allocs:
+            fallback_code = emp.code.strip().upper()
+            emp_allocs[fallback_code] = {
+                "quantity": qty,
+                "cartons": 0 if bpc <= 1 else qty // bpc,
+                "boxes": qty if bpc <= 1 else qty % bpc,
+            }
         req_items.append(
             DeliveryRequestItemCreate(
                 product_id=pid,
                 quantity=qty,
-                employee_allocations={emp.code: {"quantity": qty}},
+                employee_allocations=emp_allocs,
                 planned_allocations=planned or None,
             )
         )

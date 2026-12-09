@@ -526,6 +526,16 @@ export default function AdminDeliveryRequestsPage() {
                     <h4 className="text-sm font-semibold text-gray-700">Danh sách sản phẩm ({selected.items.length} SKU)</h4>
                     <span className="text-xs text-gray-400">Thùng (T) / Hộp (H)</span>
                   </div>
+                  {(() => {
+                    const missingSpec = selected.items.filter((it) => (it.boxes_per_carton ?? 0) <= 1);
+                    if (missingSpec.length === 0) return null;
+                    return (
+                      <div className="mb-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                        <span className="font-bold">Cảnh báo quy cách:</span> {missingSpec.length} mã chưa đăng ký quy cách tại Sản phẩm DMS:{" "}
+                        <span className="font-mono font-semibold">{missingSpec.map((it) => it.sku).join(", ")}</span>.
+                      </div>
+                    );
+                  })()}
                   <div className="rounded-xl border border-gray-100 divide-y divide-gray-50">
                     {selected.items.map((item, idx) => {
                       const { cartons, looseBoxes, bpc } = splitCartons(item.quantity, item.boxes_per_carton);
@@ -533,7 +543,14 @@ export default function AdminDeliveryRequestsPage() {
                         <div key={item.id ?? idx} className="flex items-center justify-between px-4 py-3">
                           <div className="flex-1 min-w-0">
                             <p className="text-sm font-medium text-gray-800 truncate">{item.product_name}</p>
-                            <p className="text-xs text-gray-400">{item.sku} · 1T = {bpc}H</p>
+                            <p className="text-xs text-gray-400">
+                              {item.sku} ·{" "}
+                              {bpc > 1 ? (
+                                <>1T = {bpc}H</>
+                              ) : (
+                                <span className="font-semibold text-amber-600">⚠ Chưa đăng ký quy cách</span>
+                              )}
+                            </p>
                           </div>
                           <div className="text-right">
                             <p className="text-sm font-bold text-sky-950">

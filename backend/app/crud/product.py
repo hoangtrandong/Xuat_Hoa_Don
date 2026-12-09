@@ -855,6 +855,7 @@ def list_paged(
     company_id: Optional[int] = None,
     company_tax_code: Optional[str] = None,
     has_internal_code: Optional[bool] = None,
+    has_spec: Optional[bool] = None,
     sort_field: str = "code",
     sort_order: str = "asc",
 ) -> tuple[List[Product], int, dict[str, Any]]:
@@ -956,6 +957,11 @@ def list_paged(
         conditions.append(and_(Product._npp_code.is_not(None), Product._npp_code != ""))
     elif has_internal_code is False:
         conditions.append(or_(Product._npp_code.is_(None), Product._npp_code == ""))
+
+    if has_spec is True:
+        conditions.append(Product.boxes_per_carton > 1)
+    elif has_spec is False:
+        conditions.append(or_(Product.boxes_per_carton.is_(None), Product.boxes_per_carton <= 1))
 
     if status and status != "ALL":
         if status == "active":
@@ -1169,6 +1175,7 @@ def list_paged_by_mst(
     company_id: Optional[int] = None,
     company_tax_code: Optional[str] = None,
     has_internal_code: Optional[bool] = None,
+    has_spec: Optional[bool] = None,
     sort_field: str = "code",
     sort_order: str = "asc",
 ) -> tuple[list[tuple[Product, Any, Any]], int, dict[str, Any]]:
@@ -1295,6 +1302,11 @@ def list_paged_by_mst(
                 or_(effective_npp_expr.is_(None), func.trim(effective_npp_expr) == ""),
             )
         )
+
+    if has_spec is True:
+        conditions.append(Product.boxes_per_carton > 1)
+    elif has_spec is False:
+        conditions.append(or_(Product.boxes_per_carton.is_(None), Product.boxes_per_carton <= 1))
 
     if status and status != "ALL":
         if status == "active":

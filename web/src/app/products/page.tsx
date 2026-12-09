@@ -391,6 +391,7 @@ export default function ProductsPage() {
   const [companyOptions, setCompanyOptions] = useState<CompanyOption[]>([]);
   const [companyFilter, setCompanyFilter] = useState<string>("ALL");
   const [internalCodeFilter, setInternalCodeFilter] = useState<"ALL" | "MAPPED" | "UNMAPPED">("ALL");
+  const [specFilter, setSpecFilter] = useState<"ALL" | "REGISTERED" | "MISSING">("ALL");
   const [bulkCompanyId, setBulkCompanyId] = useState<string>("");
   const [bulkAssigningCompany, setBulkAssigningCompany] = useState(false);
 
@@ -509,6 +510,11 @@ export default function ProductsPage() {
       } else if (internalCodeFilter === "UNMAPPED") {
         params.set("has_internal_code", "false");
       }
+      if (specFilter === "REGISTERED") {
+        params.set("has_spec", "true");
+      } else if (specFilter === "MISSING") {
+        params.set("has_spec", "false");
+      }
       if (!isSuperAdmin && authSession.distributorCode) {
         params.set("distributor_code", authSession.distributorCode);
       } else if (distributorFilter !== "ALL") {
@@ -613,6 +619,7 @@ export default function ProductsPage() {
     statusFilter,
     companyFilter,
     internalCodeFilter,
+    specFilter,
     distributorFilter,
     isSuperAdmin,
     authSession.distributorCode,
@@ -1274,6 +1281,7 @@ export default function ProductsPage() {
     setDistributorFilter(isSuperAdmin ? "ALL" : (authSession.distributorCode || "ALL"));
     setCompanyFilter("ALL");
     setInternalCodeFilter("ALL");
+    setSpecFilter("ALL");
     setCategoryFilter("ALL");
     setSupplierFilter("ALL");
     setUnitFilter("ALL");
@@ -1308,6 +1316,11 @@ export default function ProductsPage() {
         params.set("has_internal_code", "true");
       } else if (internalCodeFilter === "UNMAPPED") {
         params.set("has_internal_code", "false");
+      }
+      if (specFilter === "REGISTERED") {
+        params.set("has_spec", "true");
+      } else if (specFilter === "MISSING") {
+        params.set("has_spec", "false");
       }
       if (!isSuperAdmin && authSession.distributorCode) {
         params.set("distributor_code", authSession.distributorCode);
@@ -1764,6 +1777,24 @@ export default function ProductsPage() {
 
             <div>
               <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+                Quy cách (Hộp/Thùng)
+              </label>
+              <select
+                value={specFilter}
+                onChange={(e) => {
+                  setSpecFilter(e.target.value as "ALL" | "REGISTERED" | "MISSING");
+                  setCurrentPage(1);
+                }}
+                className={cn(inputCls, specFilter === "MISSING" && "border-amber-400 bg-amber-50 text-amber-900 font-semibold")}
+              >
+                <option value="ALL">Tất cả quy cách</option>
+                <option value="MISSING">⚠ Chưa đăng ký quy cách</option>
+                <option value="REGISTERED">Đã đăng ký quy cách</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
                 Danh mục ngành hàng
               </label>
               <select
@@ -2000,6 +2031,7 @@ export default function ProductsPage() {
                 (isSuperAdmin ? distributorFilter !== "ALL" : false) ||
                 companyFilter !== "ALL" ||
                 internalCodeFilter !== "ALL" ||
+                specFilter !== "ALL" ||
                 categoryFilter !== "ALL" ||
                 supplierFilter !== "ALL" ||
                 unitFilter !== "ALL" ||
@@ -2417,8 +2449,20 @@ export default function ProductsPage() {
                         </span>
                       </td>
 
-                      <td className="px-2 py-1.5 text-center font-semibold text-slate-700">
-                        {row.unit}
+                      <td className="px-2 py-1.5 text-center font-semibold text-slate-700 whitespace-nowrap">
+                        <div>{row.unit}</div>
+                        {row.boxes_per_carton > 1 ? (
+                          <div className="text-[9px] font-medium text-sky-700">
+                            1T = {row.boxes_per_carton}H
+                          </div>
+                        ) : (
+                          <div
+                            title="Chưa đăng ký quy cách Hộp/Thùng — bấm vào dòng để cập nhật"
+                            className="mt-0.5 inline-block rounded border border-amber-300 bg-amber-50 px-1 py-0 text-[9px] font-bold text-amber-700"
+                          >
+                            ⚠ Chưa ĐK quy cách
+                          </div>
+                        )}
                       </td>
 
                       <td className="px-2.5 py-1.5 whitespace-nowrap">

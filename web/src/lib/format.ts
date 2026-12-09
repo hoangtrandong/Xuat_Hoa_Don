@@ -156,6 +156,9 @@ export function splitCartons(quantity: number, boxesPerCarton?: number | null): 
   const bpc = Number.isFinite(boxesPerCarton) && (boxesPerCarton ?? 0) > 1
     ? Math.floor(boxesPerCarton as number)
     : 1;
+  if (bpc <= 1) {
+    return { cartons: 0, looseBoxes: safeQty, bpc: 1 };
+  }
   const cartons = Math.floor(safeQty / bpc);
   const looseBoxes = safeQty % bpc;
   return { cartons, looseBoxes, bpc };

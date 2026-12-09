@@ -487,6 +487,17 @@ return (
                 </div>
               )}
 
+              {(() => {
+                const missingSpecItems = detail.items.filter((it) => (it.boxes_per_carton ?? 0) <= 1);
+                if (missingSpecItems.length === 0) return null;
+                return (
+                  <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    <span className="font-bold">Cảnh báo quy cách:</span> Có {missingSpecItems.length} mã sản phẩm chưa đăng ký quy cách (Hộp/Thùng) tại màn hình Sản phẩm DMS:{" "}
+                    <span className="font-mono font-semibold">{missingSpecItems.map((it) => it.sku).join(", ")}</span>. Số lượng các mã này đang tính vào hộp lẻ (không quy đổi sang thùng).
+                  </div>
+                );
+              })()}
+
               {/* 1 Bảng bốc hàng phẳng duy nhất sắp theo Vị trí Bin */}
               <div className="overflow-x-auto rounded-lg border border-slate-300">
                 <table className="w-full border-collapse text-left text-xs">
@@ -528,7 +539,14 @@ return (
                           <td className="px-2.5 py-2 font-mono font-bold text-sky-700">{row.locationCode}</td>
                           <td className="px-2.5 py-2">
                             <div className={`font-semibold ${isPicked ? "line-through text-slate-400" : "text-slate-900"}`}>{row.productName}</div>
-                            <div className="text-[10px] text-slate-500">{row.sku} · 1T = {row.boxesPerCarton}H</div>
+                            <div className="text-[10px] text-slate-500">
+                              {row.sku} ·{" "}
+                              {row.boxesPerCarton > 1 ? (
+                                <>1T = {row.boxesPerCarton}H</>
+                              ) : (
+                                <span className="font-semibold text-amber-600">⚠ Chưa đăng ký quy cách</span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-2.5 py-2 text-[11px] text-slate-600">
                             <div>{row.lotNumber ?? "—"}</div>

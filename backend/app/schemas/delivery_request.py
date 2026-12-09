@@ -412,12 +412,16 @@ class DeliveryRequestItem(BaseModel):
     @property
     def cartons(self) -> int:
         bpc = max(1, self.boxes_per_carton or 1)
+        if bpc <= 1:
+            return 0
         return self.quantity // bpc
 
     @computed_field
     @property
     def loose_boxes(self) -> int:
         bpc = max(1, self.boxes_per_carton or 1)
+        if bpc <= 1:
+            return self.quantity
         return self.quantity % bpc
 
 
@@ -440,12 +444,16 @@ class DeliveryRequestItemList(BaseModel):
     @property
     def cartons(self) -> int:
         bpc = max(1, self.boxes_per_carton or 1)
+        if bpc <= 1:
+            return 0
         return self.quantity // bpc
 
     @computed_field
     @property
     def loose_boxes(self) -> int:
         bpc = max(1, self.boxes_per_carton or 1)
+        if bpc <= 1:
+            return self.quantity
         return self.quantity % bpc
 
 

@@ -549,9 +549,18 @@ export default function DispatchDeliveryOrdersModal({
                           </td>
                           <td
                             className="px-2 py-1.5 text-center font-mono font-semibold text-slate-800"
-                            title={`Tổng: ${formatNumber(it.quantity)} (Quy cách: ${it.boxes_per_carton} hộp/thùng)`}
+                            title={
+                              it.boxes_per_carton > 1
+                                ? `Tổng: ${formatNumber(it.quantity)} (Quy cách: ${it.boxes_per_carton} hộp/thùng)`
+                                : `Tổng: ${formatNumber(it.quantity)} (Chưa đăng ký quy cách Hộp/Thùng tại Sản phẩm DMS)`
+                            }
                           >
-                            {it.cartons}/{it.loose_boxes}
+                            <div>{it.cartons}/{it.loose_boxes}</div>
+                            {it.boxes_per_carton <= 1 && (
+                              <div className="font-sans text-[9px] font-semibold text-amber-600">
+                                ⚠ Chưa ĐK quy cách
+                              </div>
+                            )}
                           </td>
                           <td className="px-2 py-1.5 text-center font-semibold text-slate-700">
                             {formatNumber(it.available_quantity)}

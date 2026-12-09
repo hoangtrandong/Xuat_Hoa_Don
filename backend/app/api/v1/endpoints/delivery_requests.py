@@ -80,6 +80,8 @@ def _quantity(value: Any, boxes_per_carton: int = 1) -> tuple[int, int, int, str
         raise ValueError(f"Số lượng '{raw}' không hợp lệ.") from exc
     if quantity < 0:
         raise ValueError(f"Số lượng '{raw}' không hợp lệ.")
+    if boxes_per_carton <= 1:
+        return quantity, 0, quantity, raw
     return quantity, quantity // boxes_per_carton, quantity % boxes_per_carton, raw
 
 
@@ -636,13 +638,18 @@ def _preview_new_workbook(
                 entry["quantity"] += line["quantity"]
                 entry["dms_skus"].add(line["dms_sku"])
                 if employee:
-                    allocation = entry["employee_allocations"].setdefault(employee.code, {
+                    emp_key = employee.code.strip().upper()
+                    allocation = entry["employee_allocations"].setdefault(emp_key, {
                         "quantity": 0, "cartons": 0, "boxes": 0,
                     })
                     allocation["quantity"] += line["quantity"]
                     bpc = max(1, db.get(Product, product_id).boxes_per_carton or 1)
-                    allocation["cartons"] = allocation["quantity"] // bpc
-                    allocation["boxes"] = allocation["quantity"] % bpc
+                    if bpc <= 1:
+                        allocation["cartons"] = 0
+                        allocation["boxes"] = allocation["quantity"]
+                    else:
+                        allocation["cartons"] = allocation["quantity"] // bpc
+                        allocation["boxes"] = allocation["quantity"] % bpc
 
             if status in {"Mượn Số", "Trả Số"}:
                 staff_code = dms_staff_code.strip().upper()
@@ -776,8 +783,8 @@ def _preview_new_workbook(
             product_name=aggregate_row["product_name"],
             quantity=quantity,
             boxes_per_carton=bpc,
-            cartons=quantity // bpc,
-            loose_boxes=quantity % bpc,
+            cartons=0 if bpc <= 1 else quantity // bpc,
+            loose_boxes=quantity if bpc <= 1 else quantity % bpc,
             requested_quantity_raw=None,
             employee_allocations=aggregate_row["employee_allocations"] or None,
             borrowed_employee_offsets=list(aggregate_row["borrowed_employee_offsets"].values()),
@@ -1769,8 +1776,8 @@ def upload_request(warehouse_id: int, file: UploadFile = File(...), note: str | 
                 product_name=npp_name,
                 quantity=qty,
                 boxes_per_carton=bpc,
-                cartons=qty // bpc,
-                loose_boxes=qty % bpc,
+                cartons=0 if bpc <= 1 else qty // bpc,
+                loose_boxes=qty if bpc <= 1 else qty % bpc,
                 requested_quantity_raw=item.get("requested_quantity_raw"),
                 available_quantity=0,
                 shortage_quantity=0,

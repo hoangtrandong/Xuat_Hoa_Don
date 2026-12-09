@@ -327,11 +327,15 @@ class DeliveryRequestItem(Base):
     @property
     def cartons(self) -> int:
         bpc = self.boxes_per_carton
+        if bpc <= 1:
+            return 0
         return self.quantity // bpc
 
     @property
     def loose_boxes(self) -> int:
         bpc = self.boxes_per_carton
+        if bpc <= 1:
+            return self.quantity
         return self.quantity % bpc
 
 

@@ -330,14 +330,15 @@ def create(
         if row.employee_allocations:
             target = employee_allocations.setdefault(row_product_id, {})
             for employee, allocation in row.employee_allocations.items():
+                emp_key = employee.strip().upper()
                 if isinstance(allocation, dict):
-                    existing = target.setdefault(employee, {})
+                    existing = target.setdefault(emp_key, {})
                     existing["quantity"] = existing.get("quantity", 0) + int(allocation.get("quantity", 0))
                     for key in ("raw", "cartons", "boxes"):
                         if key in allocation:
                             existing[key] = allocation[key]
                 else:
-                    target[employee] = target.get(employee, 0) + int(allocation)
+                    target[emp_key] = target.get(emp_key, 0) + int(allocation)
         if row.borrowed_employee_offsets:
             target = borrowed_employee_offsets.setdefault(row_product_id, {})
             for offset in row.borrowed_employee_offsets:
@@ -738,14 +739,15 @@ def update(db: Session, request_id: int, payload: DeliveryRequestCreate) -> Deli
         if row.employee_allocations:
             target = employee_allocations.setdefault(row_product_id, {})
             for employee, allocation in row.employee_allocations.items():
+                emp_key = employee.strip().upper()
                 if isinstance(allocation, dict):
-                    existing = target.setdefault(employee, {})
+                    existing = target.setdefault(emp_key, {})
                     existing["quantity"] = existing.get("quantity", 0) + int(allocation.get("quantity", 0))
                     for key in ("raw", "cartons", "boxes"):
                         if key in allocation:
                             existing[key] = allocation[key]
                 else:
-                    target[employee] = target.get(employee, 0) + int(allocation)
+                    target[emp_key] = target.get(emp_key, 0) + int(allocation)
         if row.borrowed_employee_offsets:
             target = borrowed_employee_offsets.setdefault(row_product_id, {})
             for offset in row.borrowed_employee_offsets:

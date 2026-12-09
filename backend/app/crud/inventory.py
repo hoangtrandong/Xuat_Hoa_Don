@@ -143,6 +143,7 @@ def confirm_location_transfer(db: Session, transfer_id: int) -> InventoryTransfe
         if not destination_lot:
             destination_lot = InventoryLot(
                 warehouse_id=transfer.warehouse_id, product_id=item.product_id,
+                invoice_product_id=source_lot.invoice_product_id,
                 location_id=item.destination_location_id, lot_number=source_lot.lot_number,
                 expiry_date=source_lot.expiry_date, quantity_on_hand=0,
                 unit_cost=source_lot.unit_cost,
@@ -155,6 +156,7 @@ def confirm_location_transfer(db: Session, transfer_id: int) -> InventoryTransfe
             InventoryTransaction(
                 code=f"{transfer_code}-OUT-{item.id}", type="LOCATION_TRANSFER_OUT",
                 warehouse_id=transfer.warehouse_id, product_id=item.product_id,
+                invoice_product_id=source_lot.invoice_product_id,
                 quantity=-item.quantity, ref_type="LOCATION_TRANSFER", ref_code=transfer_code,
                 note=transfer.note, created_by=transfer.created_by, created_at=now,
                 lot_id=source_lot.id, location_id=item.source_location_id,
@@ -163,6 +165,7 @@ def confirm_location_transfer(db: Session, transfer_id: int) -> InventoryTransfe
             InventoryTransaction(
                 code=f"{transfer_code}-IN-{item.id}", type="LOCATION_TRANSFER_IN",
                 warehouse_id=transfer.warehouse_id, product_id=item.product_id,
+                invoice_product_id=source_lot.invoice_product_id,
                 quantity=item.quantity, ref_type="LOCATION_TRANSFER", ref_code=transfer_code,
                 note=transfer.note, created_by=transfer.created_by, created_at=now,
                 lot_id=destination_lot.id, location_id=item.destination_location_id,
@@ -191,6 +194,8 @@ def adjust_stock(db: Session, obj_in: StockAdjust, created_by: str = "system") -
         if obj_in.quantity < 1:
             raise ValueError("Số lượng phải lớn hơn 0.")
         qty = obj_in.quantity if obj_in.type in ("IN", "OPENING") else -obj_in.quantity
+    prod_row = db.get(Product, obj_in.product_id)
+    resolved_inv_prod_id = prod_row.invoice_product_id if prod_row else None
     lot = None
     if obj_in.lot_number is not None or obj_in.location_id is not None or obj_in.expiry_date is not None:
         lot = db.scalar(select(InventoryLot).where(
@@ -203,11 +208,14 @@ def adjust_stock(db: Session, obj_in: StockAdjust, created_by: str = "system") -
         if not lot:
             lot = InventoryLot(
                 warehouse_id=obj_in.warehouse_id, product_id=obj_in.product_id,
+                invoice_product_id=resolved_inv_prod_id,
                 lot_number=obj_in.lot_number, location_id=obj_in.location_id,
                 expiry_date=obj_in.expiry_date, quantity_on_hand=0,
                 unit_cost=obj_in.unit_cost)
             db.add(lot)
             db.flush()
+        elif lot.invoice_product_id is None and resolved_inv_prod_id is not None:
+            lot.invoice_product_id = resolved_inv_prod_id
         if obj_in.expiry_date is not None:
             lot.expiry_date = obj_in.expiry_date
         if qty < 0:
@@ -238,6 +246,7 @@ def adjust_stock(db: Session, obj_in: StockAdjust, created_by: str = "system") -
         type=obj_in.type,
         warehouse_id=obj_in.warehouse_id,
         product_id=obj_in.product_id,
+        invoice_product_id=resolved_inv_prod_id,
         quantity=qty,
         ref_type=ref_type,
         ref_code=obj_in.ref_code,

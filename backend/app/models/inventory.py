@@ -43,6 +43,9 @@ class InventoryTransaction(Base):
     type: Mapped[str] = mapped_column(String(30))  # OPENING | IN | OUT | ADJUST | LOCATION_TRANSFER_*
     warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouses.id"))
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    invoice_product_id: Mapped[int | None] = mapped_column(
+        ForeignKey("invoice_products.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     quantity: Mapped[int] = mapped_column(Integer)  # + nhập / - xuất
     unit_cost: Mapped[float | None] = mapped_column(Float)
     ref_type: Mapped[str | None] = mapped_column(String(30))  # PO | SO | ADJ | OPENING | LOCATION_TRANSFER
@@ -75,6 +78,9 @@ class InventoryLot(Base):
     warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouses.id", ondelete="CASCADE"), index=True)
     location_id: Mapped[int | None] = mapped_column(ForeignKey("warehouse_locations.id"))
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
+    invoice_product_id: Mapped[int | None] = mapped_column(
+        ForeignKey("invoice_products.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     # Stock is identified by product, warehouse location, and expiry date.
     lot_number: Mapped[str | None] = mapped_column(String(80), nullable=True)
     expiry_date: Mapped[datetime | None] = mapped_column(DateTime, index=True)
@@ -301,6 +307,9 @@ class DeliveryRequestItem(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     request_id: Mapped[int] = mapped_column(ForeignKey("delivery_requests.id", ondelete="CASCADE"))
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    invoice_product_id: Mapped[int | None] = mapped_column(
+        ForeignKey("invoice_products.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     quantity: Mapped[int] = mapped_column(Integer)
     requested_quantity_raw: Mapped[str | None] = mapped_column(String(40), nullable=True)
     employee_allocations: Mapped[dict | None] = mapped_column(JSON, nullable=True)

@@ -37,10 +37,9 @@ export const menuItems: MenuItem[] = [
     key: "warehouse-dispatch",
     label: "Kho & Điều phối",
     icon: "Warehouse",
-    href: "/admin/delivery-requests",
+    href: "/warehouse/delivery-orders",
     children: [
       { key: "warehouse-delivery-orders", label: "Lệnh Giao Hàng (DO)", icon: "ClipboardCheck", href: "/warehouse/delivery-orders" },
-      { key: "admin-delivery-requests", label: "Điều phối & Yêu cầu xuất", icon: "ClipboardList", href: "/admin/delivery-requests" },
       { key: "warehouse-delivery-queue", label: "Hàng chờ xuất kho", icon: "PackageMinus", href: "/warehouse/delivery-queue" },
       { key: "warehouse-inventory", label: "Tồn kho & FEFO / Vị trí", icon: "BoxesIcon", href: "/warehouse/inventory" },
       { key: "warehouse-import", label: "Nhập kho (Lô & HSD)", icon: "PackagePlus", href: "/warehouse/import" },
@@ -60,15 +59,13 @@ export const menuItems: MenuItem[] = [
     key: "products",
     label: "Sản phẩm",
     icon: "Package",
-    href: "/products",
+    href: "/products/invoice-products",
     children: [
       { key: "products-invoice", label: "Sản phẩm XHĐ", icon: "FileCheck2", href: "/products/invoice-products" },
       { key: "products-list", label: "Sản phẩm CQT", icon: "List", href: "/products" },
       { key: "products-company-management", label: "Sản phẩm DMS", icon: "Building2", href: "/products/company-management" },
       { key: "products-dms-non-invoice", label: "Sản phẩm DMS không XHĐ", icon: "Ban", href: "/products/dms-non-invoice" },
       { key: "products-suppliers", label: "Từ điển Nhà cung cấp", icon: "Boxes", href: "/products/suppliers" },
-      { key: "products-categories", label: "Danh mục", icon: "FolderOpen", href: "/products/categories" },
-      { key: "products-price", label: "Bảng giá", icon: "Tag", href: "/products/price-lists" },
     ],
   },
   {

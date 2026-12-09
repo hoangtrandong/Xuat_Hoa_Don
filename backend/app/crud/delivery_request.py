@@ -385,7 +385,10 @@ def create(
             canonical_product_id(db, row.product_id): row.requested_quantity_raw for row in payload.items
         }
         for product_id, quantity in merged.items():
-            item = DeliveryRequestItem(request_id=request.id, product_id=product_id, quantity=quantity,
+            prod_obj = db.get(Product, product_id)
+            item = DeliveryRequestItem(request_id=request.id, product_id=product_id,
+                                       invoice_product_id=prod_obj.invoice_product_id if prod_obj else None,
+                                       quantity=quantity,
                                        requested_quantity_raw=raw_quantities.get(product_id),
                                        employee_allocations=employee_allocations.get(product_id),
                                        borrowed_employee_offsets=list(
@@ -534,6 +537,8 @@ def _enrich_requests_with_dms_spec(db: Session, requests: list[DeliveryRequest])
     inv_ids: set[int] = set()
     skus: set[str] = set()
     for it in items:
+        if it.invoice_product_id:
+            inv_ids.add(it.invoice_product_id)
         prod = it.product
         if not prod:
             continue
@@ -584,17 +589,17 @@ def _enrich_requests_with_dms_spec(db: Session, requests: list[DeliveryRequest])
     for it in items:
         prod = it.product
         dp: DistributorProduct | None = None
-        if prod:
-            if prod.invoice_product_id and prod.invoice_product_id in by_inv_id:
-                dp = by_inv_id[prod.invoice_product_id]
-            if dp is None:
-                for code in (prod.npp_code, prod.sku):
-                    c = (code or "").strip().upper()
-                    if not c:
-                        continue
-                    dp = by_sku.get(c) or by_inv_code.get(c)
-                    if dp is not None:
-                        break
+        eff_inv_id = it.invoice_product_id or (prod.invoice_product_id if prod else None)
+        if eff_inv_id and eff_inv_id in by_inv_id:
+            dp = by_inv_id[eff_inv_id]
+        if dp is None and prod:
+            for code in (prod.npp_code, prod.sku):
+                c = (code or "").strip().upper()
+                if not c:
+                    continue
+                dp = by_sku.get(c) or by_inv_code.get(c)
+                if dp is not None:
+                    break
         if dp is not None:
             it._resolved_boxes_per_carton = max(1, int(dp.boxes_per_carton or 1))
             inv_u = (getattr(dp.invoice_product, "unit_name", None) or "").strip() if dp.invoice_product else ""
@@ -745,6 +750,7 @@ def transition(
                     db.add(InventoryTransaction(
                         code=f"ITT-{now:%y%m%d%H%M%S}-{uuid4().hex[:6].upper()}",
                         type="OUT", warehouse_id=request.warehouse_id, product_id=item.product_id,
+                        invoice_product_id=item.invoice_product_id,
                         quantity=-qty, lot_id=allocation.lot_id, location_id=allocation.location_id,
                         expiry_date=allocation.expiry_date, ref_type="DR", ref_code=request.code,
                         note=request.note, created_by=request.created_by))
@@ -870,8 +876,10 @@ def update(db: Session, request_id: int, payload: DeliveryRequestCreate) -> Deli
             canonical_product_id(db, row.product_id): row.requested_quantity_raw for row in payload.items
         }
         for product_id, quantity in merged.items():
+            prod_obj = db.get(Product, product_id)
             request.items.append(DeliveryRequestItem(
                 product_id=product_id,
+                invoice_product_id=prod_obj.invoice_product_id if prod_obj else None,
                 quantity=quantity,
                 requested_quantity_raw=raw_quantities.get(product_id),
                 employee_allocations=employee_allocations.get(product_id),

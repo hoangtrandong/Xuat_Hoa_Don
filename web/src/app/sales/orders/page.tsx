@@ -17,6 +17,7 @@ import {
   XCircle,
   Download,
   Loader2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -617,6 +618,7 @@ export default function SalesOrdersPage() {
   const [remainderDeliveryEmployee, setRemainderDeliveryEmployee] = useState("");
   const [splitCustomerSearches, setSplitCustomerSearches] = useState<string[]>([]);
   const [customerOptions, setCustomerOptions] = useState<CustomerOption[]>([]);
+  const [isLoadingCustomerOptions, setIsLoadingCustomerOptions] = useState(false);
   const [isSubmittingSplit, setIsSubmittingSplit] = useState(false);
   const [splitAsVarianceDirect, setSplitAsVarianceDirect] = useState(true);
   const [splitError, setSplitError] = useState("");
@@ -662,6 +664,7 @@ export default function SalesOrdersPage() {
     currentName: string;
   } | null>(null);
   const [changeCustomerSearch, setChangeCustomerSearch] = useState("");
+  const [changeCustomerDropdownOpen, setChangeCustomerDropdownOpen] = useState(false);
   const [newCustomerCode, setNewCustomerCode] = useState("");
   const [newCustomerName, setNewCustomerName] = useState("");
   const [newCustomerAddress, setNewCustomerAddress] = useState("");
@@ -871,6 +874,7 @@ export default function SalesOrdersPage() {
   }
 
   const loadCustomerOptions = useCallback(async () => {
+    setIsLoadingCustomerOptions(true);
     try {
       const response = await apiFetch(
         `${API_URL}/sync/vinamilk-orders/customer-options?limit=1000`
@@ -882,6 +886,8 @@ export default function SalesOrdersPage() {
       }
     } catch {
       // Bỏ qua lỗi mạng, vẫn dùng danh sách khách hàng gom từ remoteOrders
+    } finally {
+      setIsLoadingCustomerOptions(false);
     }
   }, []);
 
@@ -901,13 +907,13 @@ export default function SalesOrdersPage() {
   }, []);
 
   useEffect(() => {
-    if (isSplitDrawerOpen || isMergeDrawerOpen) {
+    if (isSplitDrawerOpen || isMergeDrawerOpen || changeCustomerOrder) {
       void loadCustomerOptions();
     }
     if (isMergeDrawerOpen) {
       void loadStaffOptions();
     }
-  }, [isSplitDrawerOpen, isMergeDrawerOpen, loadCustomerOptions, loadStaffOptions]);
+  }, [isSplitDrawerOpen, isMergeDrawerOpen, changeCustomerOrder, loadCustomerOptions, loadStaffOptions]);
 
   // Danh sách khách hàng tổng hợp (từ API customer-options + từ các đơn hàng trên màn hình)
   const allCustomerOptions = useMemo<CustomerOption[]>(() => {
@@ -6262,8 +6268,23 @@ return Array.from(map.values());
 
       {/* Modal Đổi mã khách hàng đặt đơn (chuẩn CreateOrderForm) */}
       {changeCustomerOrder && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-3">
-          <div className="w-full max-w-lg overflow-hidden border border-slate-400 bg-white shadow-2xl">
+        <dialog
+          ref={(el) => {
+            if (el && !el.open) el.showModal();
+          }}
+          aria-label={`Đổi Mã Khách Hàng Đặt Đơn · ${changeCustomerOrder.orderNumber}`}
+          onCancel={(e) => {
+            e.preventDefault();
+            if (!savingChangeCustomer) setChangeCustomerOrder(null);
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !savingChangeCustomer) {
+              setChangeCustomerOrder(null);
+            }
+          }}
+          className="fixed inset-0 m-auto w-[calc(100%-1.5rem)] max-w-lg overflow-visible border border-slate-400 bg-white p-0 shadow-2xl backdrop:bg-black/60"
+        >
+          <div className="w-full bg-white">
             <header className="flex items-center justify-between bg-[#14263d] px-3 py-2 text-white">
               <div className="flex items-center gap-2">
                 <Pencil size={17} className="text-red-500" />
@@ -6294,51 +6315,128 @@ return Array.from(map.values());
                 </div>
               )}
 
-              <div>
-                <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                  Tìm nhanh khách hàng trong danh mục
-                </label>
-                <input
-                  type="text"
-                  value={changeCustomerSearch}
-                  onChange={(e) => setChangeCustomerSearch(e.target.value)}
-                  placeholder="Gõ mã KH, tên KH hoặc địa chỉ để chọn nhanh..."
-                  className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
-                />
-                {changeCustomerSearch.trim() && (
-                  <div className="mt-1 max-h-40 overflow-y-auto rounded border border-slate-200 bg-white shadow-sm">
-                    {customerOptions
-                      .filter((c) => {
-                        const q = changeCustomerSearch.trim().toLowerCase();
-                        return [c.customer_code, c.customer_name, c.customer_address]
-                          .join(" ")
-                          .toLowerCase()
-                          .includes(q);
-                      })
-                      .slice(0, 20)
-                      .map((c) => (
-                        <button
-                          key={c.customer_code}
-                          type="button"
-                          onClick={() => {
-                            setNewCustomerCode(c.customer_code);
-                            setNewCustomerName(c.customer_name);
-                            setNewCustomerAddress(c.customer_address || "");
-                            setChangeCustomerSearch("");
-                          }}
-                          className="flex w-full items-start justify-between gap-2 border-b border-slate-100 px-2.5 py-1.5 text-left text-[11px] hover:bg-sky-50"
-                        >
-                          <div className="min-w-0">
-                            <span className="font-mono font-bold text-[#14263d]">{c.customer_code}</span>{" "}
-                            <span className="font-medium text-slate-800">{c.customer_name}</span>
-                            {c.customer_address && (
-                              <div className="truncate text-[10px] text-slate-500">{c.customer_address}</div>
-                            )}
-                          </div>
-                        </button>
-                      ))}
+              <div className="relative">
+                <div className="mb-0.5 flex items-center justify-between">
+                  <label className="block text-[10px] font-semibold text-slate-600">
+                    Tìm & chọn khách hàng trong danh mục{" "}
+                    {isLoadingCustomerOptions ? (
+                      <span className="font-normal text-sky-600">(đang tải...)</span>
+                    ) : (
+                      <span>({allCustomerOptions.length})</span>
+                    )}
+                  </label>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setChangeCustomerDropdownOpen((prev) => !prev);
+                    }}
+                    className="text-[10px] font-semibold text-sky-600 hover:text-sky-700"
+                  >
+                    {changeCustomerDropdownOpen ? "Ẩn danh sách" : "Mở danh sách"}
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={changeCustomerSearch}
+                    onFocus={() => setChangeCustomerDropdownOpen(true)}
+                    onBlur={() => setChangeCustomerDropdownOpen(false)}
+                    onChange={(e) => {
+                      setChangeCustomerSearch(e.target.value);
+                      setChangeCustomerDropdownOpen(true);
+                    }}
+                    placeholder="Nhấn để chọn hoặc gõ mã KH, tên KH, địa chỉ..."
+                    className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 pr-12 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                  />
+                  <div className="absolute inset-y-0 right-0 flex items-center gap-0.5 pr-1.5">
+                    {changeCustomerSearch && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setChangeCustomerSearch("");
+                          setChangeCustomerDropdownOpen(true);
+                        }}
+                        aria-label="Xóa từ khóa tìm kiếm"
+                        className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setChangeCustomerDropdownOpen((prev) => !prev);
+                      }}
+                      aria-label="Mở danh sách khách hàng"
+                      className="rounded p-0.5 text-slate-400 hover:text-slate-600"
+                    >
+                      <ChevronDown size={14} className={changeCustomerDropdownOpen ? "rotate-180 transition-transform" : "transition-transform"} />
+                    </button>
                   </div>
-                )}
+                </div>
+                {changeCustomerDropdownOpen && (() => {
+                  const q = changeCustomerSearch.trim().toLocaleLowerCase("vi");
+                  const filtered = allCustomerOptions
+                    .filter((c) => {
+                      if (!q) return true;
+                      return [c.customer_code, c.customer_name, c.store_name ?? "", c.customer_address ?? ""]
+                        .join(" ")
+                        .toLocaleLowerCase("vi")
+                        .includes(q);
+                    })
+                    .slice(0, 50);
+                  return (
+                    <div className="absolute left-0 right-0 z-20 mt-1 max-h-52 overflow-y-auto rounded border border-slate-300 bg-white shadow-lg">
+                      {isLoadingCustomerOptions && filtered.length === 0 ? (
+                        <div className="flex items-center justify-center gap-1.5 px-2.5 py-3 text-[11px] text-slate-500">
+                          <Loader2 size={13} className="animate-spin text-sky-600" />
+                          Đang tải danh mục khách hàng...
+                        </div>
+                      ) : filtered.length === 0 ? (
+                        <div className="px-2.5 py-2 text-center text-[11px] text-slate-500">
+                          Không tìm thấy khách hàng phù hợp.
+                        </div>
+                      ) : (
+                        filtered.map((c) => {
+                          const isSelected = c.customer_code === newCustomerCode.trim();
+                          return (
+                            <button
+                              key={c.customer_code}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setNewCustomerCode(c.customer_code);
+                                setNewCustomerName(c.customer_name);
+                                setNewCustomerAddress(c.customer_address || "");
+                                setChangeCustomerSearch("");
+                                setChangeCustomerDropdownOpen(false);
+                              }}
+                              className={`flex w-full items-start justify-between gap-2 border-b border-slate-100 px-2.5 py-1.5 text-left text-[11px] hover:bg-sky-50 dark:border-slate-700/60 dark:hover:bg-sky-900/40 ${
+                                isSelected ? "bg-sky-50/80 dark:bg-sky-900/30" : ""
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <span className="font-mono font-bold text-[#14263d] dark:text-sky-300">{c.customer_code}</span>{" "}
+                                <span className="font-medium text-slate-800">{c.customer_name}</span>
+                                {c.store_name && (
+                                  <span className="text-slate-500"> ({c.store_name})</span>
+                                )}
+                                {c.customer_address && (
+                                  <div className="truncate text-[10px] text-slate-500">{c.customer_address}</div>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="grid gap-2 sm:grid-cols-2">
@@ -6380,6 +6478,19 @@ return Array.from(map.values());
                   className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
                 />
               </div>
+
+              {newCustomerCode.trim() &&
+                newCustomerCode.trim() !== changeCustomerOrder.currentCode.trim() && (
+                  <div className="rounded border border-sky-200 bg-sky-50/70 px-2.5 py-1.5 text-[11px] text-sky-900">
+                    Thay đổi:{" "}
+                    <span className="font-mono line-through opacity-70">
+                      {changeCustomerOrder.currentCode || "—"}
+                    </span>{" "}
+                    →{" "}
+                    <strong className="font-mono">{newCustomerCode.trim()}</strong>
+                    {newCustomerName.trim() ? ` — ${newCustomerName.trim()}` : ""}
+                  </div>
+                )}
             </div>
 
             <footer className="flex items-center justify-between gap-3 border-t border-slate-300 bg-slate-100 px-3 py-2">
@@ -6397,7 +6508,11 @@ return Array.from(map.values());
                 </button>
                 <button
                   type="button"
-                  disabled={savingChangeCustomer || !newCustomerCode.trim()}
+                  disabled={
+                    savingChangeCustomer ||
+                    !newCustomerCode.trim() ||
+                    newCustomerCode.trim() === changeCustomerOrder.currentCode.trim()
+                  }
                   onClick={async () => {
                     if (!changeCustomerOrder || !newCustomerCode.trim()) return;
                     setSavingChangeCustomer(true);
@@ -6442,7 +6557,7 @@ return Array.from(map.values());
               </div>
             </footer>
           </div>
-        </div>
+        </dialog>
       )}
 
     </div>

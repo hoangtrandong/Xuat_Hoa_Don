@@ -9,17 +9,20 @@ import {
   BookOpen,
   CheckCircle2,
   Clock3,
+  Landmark,
   Loader2,
   Receipt,
   RefreshCw,
   Search,
   Store,
+  Upload,
   Users,
   Wallet,
 } from "lucide-react";
 import PageHeader from "@/components/ui/PageHeader";
 import StatCard from "@/components/ui/StatCard";
 import Badge from "@/components/ui/Badge";
+import BankStatementUploadModal from "@/components/finance/BankStatementUploadModal";
 import CashReceiptModal, {
   type CashReceiptTarget,
 } from "@/components/finance/CashReceiptModal";
@@ -77,7 +80,26 @@ interface CashReceiptItem {
   created_at: string;
 }
 
-type MainTab = "EMPLOYEES" | "STORES" | "RECEIPTS";
+interface BankReceiptItem {
+  id: number;
+  code: string;
+  bank_name: string | null;
+  account_number: string | null;
+  ref_number: string | null;
+  transaction_date: string;
+  store_id: number | null;
+  store_code: string | null;
+  store_name: string | null;
+  amount: number;
+  allocated_amount: number;
+  unallocated_amount: number;
+  status: string;
+  description: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+type MainTab = "EMPLOYEES" | "STORES" | "RECEIPTS" | "BANK_RECEIPTS";
 type QuickFilter = "ALL" | "IN_DEBT" | "OVER_LIMIT";
 
 export default function FinanceDebtsPage() {
@@ -88,6 +110,7 @@ export default function FinanceDebtsPage() {
   const [employeeDebts, setEmployeeDebts] = useState<EmployeeDebtSummary[]>([]);
   const [storeDebts, setStoreDebts] = useState<StoreDebtSummary[]>([]);
   const [cashReceipts, setCashReceipts] = useState<CashReceiptItem[]>([]);
+  const [bankReceipts, setBankReceipts] = useState<BankReceiptItem[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -95,26 +118,30 @@ export default function FinanceDebtsPage() {
 
   const [ledgerParty, setLedgerParty] = useState<DebtLedgerParty | null>(null);
   const [receiptTarget, setReceiptTarget] = useState<CashReceiptTarget | null>(null);
+  const [showBankUploadModal, setShowBankUploadModal] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const [empRes, storeRes, recRes] = await Promise.all([
+      const [empRes, storeRes, recRes, bankRes] = await Promise.all([
         apiFetch(`${API_URL}/employee-debts`),
         apiFetch(`${API_URL}/store-debts`),
         apiFetch(`${API_URL}/cash-receipts?limit=150`),
+        apiFetch(`${API_URL}/bank-receipts?limit=200`),
       ]);
       if (!empRes.ok) throw new Error("Không thể tải công nợ nhân viên.");
       if (!storeRes.ok) throw new Error("Không thể tải công nợ khách hàng / cửa hàng.");
-      const [empData, storeData, recData] = await Promise.all([
+      const [empData, storeData, recData, bankData] = await Promise.all([
         empRes.json() as Promise<EmployeeDebtSummary[]>,
         storeRes.json() as Promise<StoreDebtSummary[]>,
         recRes.ok ? (recRes.json() as Promise<CashReceiptItem[]>) : Promise.resolve([]),
+        bankRes.ok ? (bankRes.json() as Promise<BankReceiptItem[]>) : Promise.resolve([]),
       ]);
       setEmployeeDebts(empData);
       setStoreDebts(storeData);
       setCashReceipts(recData);
+      setBankReceipts(bankData);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Lỗi tải dữ liệu công nợ.");
     } finally {
@@ -207,6 +234,14 @@ export default function FinanceDebtsPage() {
         subtitle="Theo dõi dư nợ xuất kho giao hàng của NVGH, công nợ cửa hàng/khách hàng, sổ cái Nợ/Có và lập phiếu thu tiền mặt"
         actions={
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowBankUploadModal(true)}
+              className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+            >
+              <Upload size={13} />
+              Up sao kê ngân hàng
+            </button>
             <Link
               href="/admin/debt-transfers"
               className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
@@ -345,9 +380,24 @@ export default function FinanceDebtsPage() {
               <Receipt size={13} />
               Phiếu thu tiền mặt ({cashReceipts.length})
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("BANK_RECEIPTS");
+                setQuickFilter("ALL");
+              }}
+              className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-colors ${
+                activeTab === "BANK_RECEIPTS"
+                  ? "bg-[#14263d] text-white shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <Landmark size={13} />
+              Chuyển khoản NH ({bankReceipts.length})
+            </button>
           </div>
 
-          {activeTab !== "RECEIPTS" && (
+          {activeTab !== "RECEIPTS" && activeTab !== "BANK_RECEIPTS" && (
             <div className="flex items-center gap-1">
               <button
                 type="button"
@@ -722,8 +772,124 @@ export default function FinanceDebtsPage() {
               </tbody>
             </table>
           )}
+
+          {activeTab === "BANK_RECEIPTS" && (
+            <table className="w-full border-collapse text-left">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-100 text-[10px] font-semibold uppercase text-slate-600">
+                  <th className="px-3 py-2">Mã phiếu / Mã GD</th>
+                  <th className="px-3 py-2">Ngân hàng / Số TK</th>
+                  <th className="px-3 py-2">Cửa hàng</th>
+                  <th className="px-3 py-2 text-right">Số tiền</th>
+                  <th className="px-3 py-2 text-right">Chờ phân bổ</th>
+                  <th className="px-3 py-2 text-center">Trạng thái</th>
+                  <th className="px-3 py-2">Nội dung sao kê</th>
+                  <th className="px-3 py-2">Ngày GD</th>
+                </tr>
+              </thead>
+              <tbody>
+                {bankReceipts.filter((b) => {
+                  const q = search.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    (b.code || "").toLowerCase().includes(q) ||
+                    (b.ref_number || "").toLowerCase().includes(q) ||
+                    (b.description || "").toLowerCase().includes(q) ||
+                    (b.store_name || "").toLowerCase().includes(q) ||
+                    (b.account_number || "").toLowerCase().includes(q)
+                  );
+                }).length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="px-4 py-8 text-center text-xs text-slate-500">
+                      Chưa có phiếu thu chuyển khoản nào. Nhấn &ldquo;Up sao kê ngân hàng&rdquo; để nhập từ file Excel/CSV.
+                    </td>
+                  </tr>
+                ) : (
+                  bankReceipts
+                    .filter((b) => {
+                      const q = search.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        (b.code || "").toLowerCase().includes(q) ||
+                        (b.ref_number || "").toLowerCase().includes(q) ||
+                        (b.description || "").toLowerCase().includes(q) ||
+                        (b.store_name || "").toLowerCase().includes(q) ||
+                        (b.account_number || "").toLowerCase().includes(q)
+                      );
+                    })
+                    .map((b) => (
+                      <tr
+                        key={b.id}
+                        className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50"
+                      >
+                        <td className="px-3 py-2">
+                          <div className="font-mono font-bold text-slate-800">{b.code}</div>
+                          {b.ref_number && (
+                            <div className="font-mono text-[10px] text-slate-500">{b.ref_number}</div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-slate-700">
+                          <div className="font-medium">{b.bank_name || "—"}</div>
+                          <div className="text-[10px] text-slate-500">{b.account_number || "—"}</div>
+                        </td>
+                        <td className="px-3 py-2 font-medium text-slate-800">
+                          {b.store_name ? (
+                            <span>
+                              {b.store_code ? `${b.store_code} · ` : ""}
+                              {b.store_name}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">Chưa gán</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right font-bold text-emerald-700">
+                          {formatVNDFull(b.amount)}
+                        </td>
+                        <td className="px-3 py-2 text-right font-semibold text-amber-700">
+                          {formatVNDFull(b.unallocated_amount)}
+                        </td>
+                        <td className="px-3 py-2 text-center">
+                          {b.status === "UNALLOCATED" ? (
+                            <Badge variant="warning">Chờ phân bổ</Badge>
+                          ) : b.status === "PARTIAL" ? (
+                            <Badge variant="info">Phân bổ 1 phần</Badge>
+                          ) : (
+                            <Badge variant="success">Đã phân bổ</Badge>
+                          )}
+                        </td>
+                        <td className="max-w-xs px-3 py-2 text-slate-600">
+                          <div className="line-clamp-2">{b.description || "—"}</div>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-[10px] text-slate-500">
+                          {formatDateTime(b.transaction_date || b.created_at)}
+                        </td>
+                      </tr>
+                    ))
+                )}
+              </tbody>
+            </table>
+          )}
         </div>
       </div>
+
+      {/* Modal Up sao kê ngân hàng */}
+      {showBankUploadModal && (
+        <BankStatementUploadModal
+          stores={storeDebts.map((s) => ({
+            store_id: s.store_id,
+            code: s.code,
+            name: s.name,
+            phone: s.phone,
+          }))}
+          onClose={() => setShowBankUploadModal(false)}
+          onSuccess={(msg) => {
+            setShowBankUploadModal(false);
+            setActiveTab("BANK_RECEIPTS");
+            setToast(msg);
+            void loadAll();
+          }}
+        />
+      )}
 
       {/* Modal Sổ cái công nợ chi tiết */}
       <DebtLedgerModal

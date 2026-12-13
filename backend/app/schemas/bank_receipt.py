@@ -105,3 +105,55 @@ class AllocatableStoreDebtOut(BaseModel):
     store_code: str
     store_name: str
     remaining_store_debt: float
+
+
+class BankStatementPreviewRow(BaseModel):
+    row_index: int
+    transaction_date: Optional[datetime] = None
+    raw_date: str
+    ref_number: str
+    amount: float
+    balance: Optional[float] = None
+    description: str
+    status: str  # READY | DUPLICATE | INVALID
+    error: Optional[str] = None
+    suggested_store_id: Optional[int] = None
+    suggested_store_code: Optional[str] = None
+    suggested_store_name: Optional[str] = None
+    match_reason: Optional[str] = None
+
+
+class BankStatementPreviewOut(BaseModel):
+    bank_name: str
+    account_number: Optional[str] = None
+    account_holder: Optional[str] = None
+    period_text: Optional[str] = None
+    total_rows: int
+    ready_count: int
+    duplicate_count: int
+    invalid_count: int
+    skipped_debit_count: int
+    total_ready_amount: float
+    rows: List[BankStatementPreviewRow]
+
+
+class BankStatementCommitRow(BaseModel):
+    transaction_date: datetime
+    ref_number: str
+    amount: float
+    description: Optional[str] = None
+    store_id: Optional[int] = None
+
+
+class BankStatementCommitRequest(BaseModel):
+    bank_name: str = "VietinBank"
+    account_number: Optional[str] = None
+    rows: List[BankStatementCommitRow]
+
+
+class BankStatementCommitOut(BaseModel):
+    created_count: int
+    skipped_duplicate_count: int
+    failed_count: int
+    errors: List[str] = []
+    created_receipts: List[BankReceiptOut] = []

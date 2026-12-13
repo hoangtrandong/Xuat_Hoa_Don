@@ -8,11 +8,13 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Database,
+  Download,
   FileSpreadsheet,
   Loader2,
   RefreshCw,
   ShieldCheck,
 } from "lucide-react";
+import * as XLSX from "xlsx";
 import { API_URL, apiFetch } from "@/lib/api";
 import { useDistributorContext } from "@/lib/distributor-context";
 
@@ -281,6 +283,56 @@ export default function DailyInvoicingCockpitPage() {
       ? reconcile?.reconciled || []
       : reconcile?.cqt_only || [];
 
+  const step2Done = !!consolidation && consolidation.total_groups > 0 && consolidation.invalid_groups === 0;
+  const step3Done = !!reconcile && reconcile.summary.pending_drafts_count === 0 && reconcile.summary.reconciled_count > 0;
+  const step4Done = !!snapshot?.computed_at && (snapshot.summary?.negative_count ?? 0) === 0;
+
+  const handleExportReconcileExcel = () => {
+    if (!activeReconcileRows.length) return;
+    const rows = activeReconcileRows.map((r, idx) => ({
+      STT: idx + 1,
+      "MST Bán": r.seller_tax_code || "",
+      "Ký hiệu": r.invoice_series || "",
+      "Số HĐ": r.invoice_number || "",
+      "Mã CQT": r.tax_authority_code || "",
+      "Khách hàng": r.buyer_name || "",
+      "MST Mua": r.buyer_tax_code || "",
+      "Đơn DMS nguồn": r.source_order_numbers?.join(", ") || "",
+      "Tổng thanh toán": r.total_payment || 0,
+      "Trạng thái": r.status || "",
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "DoiChieuCQT");
+    XLSX.writeFile(wb, `DoiChieu_CQT_${reconcileTab}_${fromDate}_${toDate}.xlsx`);
+  };
+
+  const handleExportSnapshotExcel = () => {
+    if (!snapshot?.items?.length) return;
+    const rows = snapshot.items.map((it, idx) => ({
+      STT: idx + 1,
+      MST: it.tax_code,
+      "Công ty": it.company_name,
+      "Mã SKU": it.sku,
+      "Tên sản phẩm": it.product_name,
+      ĐVT: it.unit_name,
+      "Tồn đầu": it.opening_qty,
+      "Nhập TM": it.input_qty,
+      "Xuất TM": it.output_qty,
+      "Nhập KM": it.promo_in_qty,
+      "Xuất KM": it.promo_out_qty,
+      "Tồn KM": it.promo_balance_qty,
+      "Giá vốn BQGQ": it.avg_unit_cost,
+      "Giá vốn xuất (TK 632)": it.cogs_amount,
+      "Tồn cuối": it.closing_qty,
+      "Giá trị tồn cuối (TK 156)": it.closing_amount,
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, `Snapshot_${yearMonth}`);
+    XLSX.writeFile(wb, `Snapshot_KhoThue_${yearMonth}.xlsx`);
+  };
+
   return (
     <div className="space-y-3 p-3">
       {/* Khung chính chuẩn Compact Enterprise (CreateOrderForm standard) */}
@@ -339,11 +391,14 @@ export default function DailyInvoicingCockpitPage() {
                 className={inputCls}
               >
                 <option value="">-- Chọn MST CQT --</option>
-                {credentials.map((c) => (
-                  <option key={c.id} value={String(c.id)}>
-                    MST {c.username || `#${c.id}`}
-                  </option>
-                ))}
+                {credentials.map((c) => {
+                  const isReady = Boolean(c.has_token || c.last_synced_at);
+                  return (
+                    <option key={c.id} value={String(c.id)}>
+                      {isReady ? "●" : "○"} MST {c.username || `#${c.id}`} ({isReady ? "Sẵn sàng" : "Chưa đồng bộ"})
+                    </option>
+                  );
+                })}
               </select>
             </div>
             <div>
@@ -404,9 +459,29 @@ export default function DailyInvoicingCockpitPage() {
           </div>
 
           {/* Bước 2 */}
-          <div className="rounded border border-slate-200 bg-slate-50/60 p-2.5">
-            <div className="text-[10px] font-bold uppercase text-sky-700">
-              Bước 2 · Tiền kiểm & Xuất Excel Viettel
+          <div
+            className={`rounded border p-2.5 ${
+              step2Done
+                ? "border-emerald-300 bg-emerald-50/40"
+                : consolidation && consolidation.invalid_groups > 0
+                ? "border-amber-300 bg-amber-50/40"
+                : "border-slate-200 bg-slate-50/60"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <div className="text-[10px] font-bold uppercase text-sky-700">
+                Bước 2 · Tiền kiểm & Xuất Excel Viettel
+              </div>
+              {step2Done && (
+                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">
+                  ✓ Sẵn sàng
+                </span>
+              )}
+              {consolidation && consolidation.invalid_groups > 0 && (
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
+                  ⚠ {consolidation.invalid_groups} lỗi
+                </span>
+              )}
             </div>
             <div className="mt-1 text-xs font-semibold text-slate-800">
               {consolidation
@@ -433,9 +508,29 @@ export default function DailyInvoicingCockpitPage() {
           </div>
 
           {/* Bước 3 */}
-          <div className="rounded border border-slate-200 bg-slate-50/60 p-2.5">
-            <div className="text-[10px] font-bold uppercase text-sky-700">
-              Bước 3 · Đồng bộ ngược HĐ Bán ra CQT
+          <div
+            className={`rounded border p-2.5 ${
+              step3Done
+                ? "border-emerald-300 bg-emerald-50/40"
+                : reconcile && reconcile.summary.pending_drafts_count > 0
+                ? "border-amber-300 bg-amber-50/40"
+                : "border-slate-200 bg-slate-50/60"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <div className="text-[10px] font-bold uppercase text-sky-700">
+                Bước 3 · Đồng bộ ngược HĐ Bán ra CQT
+              </div>
+              {step3Done && (
+                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">
+                  ✓ Đã khớp
+                </span>
+              )}
+              {reconcile && reconcile.summary.pending_drafts_count > 0 && (
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
+                  {reconcile.summary.pending_drafts_count} nháp
+                </span>
+              )}
             </div>
             <div className="mt-1 text-xs font-semibold text-slate-800">
               Đối chiếu 3 chiều (Không cần mua API)
@@ -461,9 +556,29 @@ export default function DailyInvoicingCockpitPage() {
           </div>
 
           {/* Bước 4 */}
-          <div className="rounded border border-slate-200 bg-slate-50/60 p-2.5">
-            <div className="text-[10px] font-bold uppercase text-sky-700">
-              Bước 4 · Snapshot Kho Thuế Tháng
+          <div
+            className={`rounded border p-2.5 ${
+              step4Done
+                ? "border-emerald-300 bg-emerald-50/40"
+                : snapshot?.computed_at && (snapshot.summary?.negative_count ?? 0) > 0
+                ? "border-amber-300 bg-amber-50/40"
+                : "border-slate-200 bg-slate-50/60"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <div className="text-[10px] font-bold uppercase text-sky-700">
+                Bước 4 · Snapshot Kho Thuế Tháng
+              </div>
+              {step4Done && (
+                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">
+                  ✓ Đã chốt
+                </span>
+              )}
+              {snapshot?.computed_at && (snapshot.summary?.negative_count ?? 0) > 0 && (
+                <span className="rounded bg-red-100 px-1.5 py-0.5 text-[9px] font-bold text-red-700">
+                  ⚠ {snapshot.summary.negative_count} âm kho
+                </span>
+              )}
             </div>
             <div className="mt-1 text-xs font-semibold text-slate-800">
               BQGQ chuẩn theo tháng & tách Hàng KM
@@ -529,6 +644,15 @@ export default function DailyInvoicingCockpitPage() {
               }`}
             >
               Lập trực tiếp trên Viettel/CQT ({reconcile?.summary.cqt_only_count ?? 0})
+            </button>
+            <button
+              type="button"
+              onClick={handleExportReconcileExcel}
+              disabled={activeReconcileRows.length === 0}
+              className="ml-1 inline-flex items-center gap-1 rounded border border-emerald-600 bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Download size={11} />
+              Xuất Excel
             </button>
           </div>
         </div>
@@ -599,13 +723,24 @@ export default function DailyInvoicingCockpitPage() {
         </div>
 
         {/* PHẦN SNAPSHOT KHO THUẾ THÁNG (TỐC ĐỘ TỨC THÌ + TÁCH HÀNG KM) */}
-        <div className="flex items-center justify-between border-b border-sky-100 bg-sky-50/60 px-3 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-100 bg-sky-50/60 px-3 py-2">
           <span className="text-[11px] font-bold uppercase text-sky-800">
             Snapshot Kho Thuế Tháng {yearMonth} (TK 156 / Giá vốn BQGQ Tháng TK 632 & Hàng KM TChat=2)
           </span>
-          <span className="text-[10px] text-slate-600">
-            {snapshot?.computed_at ? `Cập nhật lúc: ${snapshot.computed_at.slice(0, 19).replace("T", " ")}` : "Chưa chốt"}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] text-slate-600">
+              {snapshot?.computed_at ? `Cập nhật lúc: ${snapshot.computed_at.slice(0, 19).replace("T", " ")}` : "Chưa chốt"}
+            </span>
+            <button
+              type="button"
+              onClick={handleExportSnapshotExcel}
+              disabled={!snapshot?.items?.length}
+              className="inline-flex items-center gap-1 rounded border border-emerald-600 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Download size={11} />
+              Xuất Excel
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto">

@@ -980,11 +980,16 @@ def consolidate_dms_orders_for_invoicing(
                 )
 
             # Kiểm tra Tồn kho Thuế theo (MST Công ty xuất, Mã SP xuất hóa đơn) theo ĐVT nhỏ nhất đã quy đổi
+            # Chỉ kiểm tra khi dòng đã gán Mã SP xuất HĐ (tránh báo âm kho giả theo mã DMS chưa gán)
+            def _fmt_qty(v: float) -> str:
+                r = round(float(v), 4)
+                return str(int(r)) if r == int(r) else f"{r:g}"
+
             comp_mst = (grp.get("company_tax_code") or "").strip()
             inv_sku_upper = (it["product_code"] or it.get("source_product_code") or "").strip().upper()
             tax_balance_qty: float | None = None
             is_tax_negative = False
-            if comp_mst and inv_sku_upper:
+            if it.get("is_registered", True) and comp_mst and inv_sku_upper:
                 tax_balance_qty = tax_balance_lookup.get((comp_mst, inv_sku_upper), 0.0)
                 projected_bal = round(tax_balance_qty - qty, 4)
                 # Trừ lũy kế để các nhóm hóa đơn tiếp theo trong cùng đợt gom thấy đúng tồn còn lại
@@ -992,13 +997,13 @@ def consolidate_dms_orders_for_invoicing(
                 if projected_bal < -1e-6:
                     is_tax_negative = True
                     others = [
-                        f"{x['tax_code']} (+{x['balance_qty']})"
+                        f"{x['tax_code']} (+{_fmt_qty(x['balance_qty'])})"
                         for x in sku_positive_by_mst.get(inv_sku_upper, [])
                         if x["tax_code"] != comp_mst
                     ]
                     other_hint = f" | MST khác đang tồn: {', '.join(others[:2])}" if others else ""
                     grp["warnings"].add(
-                        f"Âm kho thuế MST {comp_mst} - Mã SP xuất HĐ {inv_sku_upper}: tồn khả dụng {tax_balance_qty}, sắp xuất {qty} {it['unit_name']} (thiếu {round(abs(projected_bal), 4)}){other_hint}."
+                        f"Âm kho thuế MST {comp_mst} - Mã SP xuất HĐ {inv_sku_upper}: tồn khả dụng {_fmt_qty(tax_balance_qty)}, sắp xuất {_fmt_qty(qty)} {it['unit_name']} (thiếu {_fmt_qty(abs(projected_bal))}){other_hint}."
                     )
 
             items_list.append(

@@ -501,7 +501,7 @@ export default function DmsInvoiceConsolidationPanel({
           </div>
         </div>
 
-        <div className="px-3 py-2.5 grid gap-x-3 gap-y-2 sm:grid-cols-2 xl:grid-cols-6 items-end">
+        <div className="px-3 py-2 grid gap-x-2.5 gap-y-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 items-end">
           <div>
             <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
               Từ ngày
@@ -695,117 +695,166 @@ export default function DmsInvoiceConsolidationPanel({
         </div>
       )}
 
-      {/* Cảnh báo bắt buộc đăng ký thông tin trước khi xuất */}
-      {data && data.summary.invalid_groups > 0 && (
-        <div className="rounded border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-2">
-          <div className="flex items-start gap-2">
-            <ShieldAlert size={17} className="text-red-600 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <p className="font-bold text-red-800">
-                Có {data.summary.invalid_groups} nhóm hóa đơn CHƯA ĐỦ ĐIỀU KIỆN XUẤT do thiếu thông tin bắt buộc!
-              </p>
-              <p className="text-[11px] text-amber-900">
-                Hệ thống đã tự động khóa nút chọn xuất đối với các nhóm chưa đăng ký đầy đủ{" "}
-                <strong>Sản phẩm (SKU CQT)</strong>, <strong>Thông tin Khách hàng (MST/CCCD)</strong>, hoặc{" "}
-                <strong>Công ty quản lý</strong>. Vui lòng hoàn tất đăng ký tại các danh mục sau rồi bấm{" "}
-                <em>Tổng hợp dữ liệu</em> lại:
-              </p>
+      {/* Cảnh báo bắt buộc đăng ký thông tin trước khi xuất (compact & actionable) */}
+      {data && data.summary.invalid_groups > 0 && (() => {
+        const issueChips: { key: string; label: string; count: number; href: string }[] = [
+          { key: "CUSTOMER", label: "Chưa ĐK KH", count: missingFlagCounts.CUSTOMER, href: "/customers" },
+          { key: "TAX_OR_CCCD", label: "Thiếu MST/CCCD", count: missingFlagCounts.TAX_OR_CCCD, href: "/customers" },
+          { key: "BOTH_TAX_AND_CCCD", label: "Trùng MST & CCCD", count: missingFlagCounts.BOTH_TAX_AND_CCCD, href: "/customers" },
+          { key: "COMPANY", label: "Thiếu Cty quản lý", count: missingFlagCounts.COMPANY, href: "/customers/companies" },
+          { key: "INVOICE_PRODUCT", label: "Chưa gán SP XHĐ", count: missingFlagCounts.INVOICE_PRODUCT, href: "/products/company-management" },
+          { key: "PRODUCT", label: "SP chưa ĐK DM", count: missingFlagCounts.PRODUCT, href: "/products" },
+        ].filter((item) => item.count > 0);
+
+        return (
+          <div className="rounded border border-amber-300/90 bg-amber-50/80 px-3 py-1.5 text-xs text-amber-950 dark:border-amber-500/35 dark:bg-amber-950/25 dark:text-amber-100">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  <ShieldAlert size={15} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span className="font-bold text-amber-900 dark:text-amber-200">
+                    {data.summary.invalid_groups} nhóm chưa đủ điều kiện xuất
+                  </span>
+                </div>
+                {issueChips.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {issueChips.map((chip) => {
+                      const isActive = validityFilter === "INVALID" && missingFlagFilter === chip.key;
+                      return (
+                        <button
+                          key={chip.key}
+                          type="button"
+                          onClick={() => {
+                            setValidityFilter("INVALID");
+                            setMissingFlagFilter(isActive ? "ALL" : chip.key);
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                            isActive
+                              ? "border-amber-600 bg-amber-600 text-white shadow-sm"
+                              : "border-amber-300/90 bg-white/90 text-amber-900 hover:border-amber-500 hover:bg-amber-100/70 dark:border-amber-500/35 dark:bg-slate-900/70 dark:text-amber-200 dark:hover:bg-amber-900/40"
+                          }`}
+                        >
+                          <span>{chip.label}</span>
+                          <span
+                            className={`rounded-full px-1.5 text-[10px] font-bold ${
+                              isActive
+                                ? "bg-white/20 text-white"
+                                : "bg-amber-200/80 text-amber-950 dark:bg-amber-500/25 dark:text-amber-200"
+                            }`}
+                          >
+                            {chip.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setValidityFilter("INVALID");
+                    setMissingFlagFilter("ALL");
+                  }}
+                  className={`rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                    validityFilter === "INVALID" && missingFlagFilter === "ALL"
+                      ? "border-amber-600 bg-amber-600 text-white"
+                      : "border-amber-400/80 bg-white/80 text-amber-900 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-slate-900/60 dark:text-amber-200 dark:hover:bg-amber-900/40"
+                  }`}
+                >
+                  Lọc tất cả ({data.summary.invalid_groups})
+                </button>
+                <span className="text-amber-400/60">|</span>
+                <Link
+                  href="/customers"
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-amber-900 hover:bg-amber-200/60 dark:text-amber-200 dark:hover:bg-amber-900/40"
+                >
+                  <Users size={11} /> Khách hàng <ExternalLink size={10} />
+                </Link>
+                <Link
+                  href="/customers/companies"
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-amber-900 hover:bg-amber-200/60 dark:text-amber-200 dark:hover:bg-amber-900/40"
+                >
+                  <Building2 size={11} /> Công ty <ExternalLink size={10} />
+                </Link>
+                <Link
+                  href="/products/company-management"
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-amber-900 hover:bg-amber-200/60 dark:text-amber-200 dark:hover:bg-amber-900/40"
+                >
+                  <Package size={11} /> SP DMS <ExternalLink size={10} />
+                </Link>
+                <Link
+                  href="/products/invoice-products"
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-amber-900 hover:bg-amber-200/60 dark:text-amber-200 dark:hover:bg-amber-900/40"
+                >
+                  <Package size={11} /> SP XHĐ <ExternalLink size={10} />
+                </Link>
+              </div>
             </div>
           </div>
-          <div className="flex flex-wrap gap-2 pl-6">
-            <Link
-              href="/customers"
-              className="inline-flex items-center gap-1 rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
-            >
-              <Users size={12} /> Đăng ký Khách hàng (MST/CCCD) <ExternalLink size={11} />
-            </Link>
-            <Link
-              href="/customers/companies"
-              className="inline-flex items-center gap-1 rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
-            >
-              <Building2 size={12} /> Đăng ký Công ty quản lý <ExternalLink size={11} />
-            </Link>
-            <Link
-              href="/products/company-management"
-              className="inline-flex items-center gap-1 rounded border border-red-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-800 hover:bg-red-50"
-            >
-              <Package size={12} /> Sản phẩm DMS (Gán SP XHĐ) <ExternalLink size={11} />
-            </Link>
-            <Link
-              href="/products/invoice-products"
-              className="inline-flex items-center gap-1 rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
-            >
-              <Package size={12} /> Sản phẩm XHĐ <ExternalLink size={11} />
-            </Link>
-            <Link
-              href="/products"
-              className="inline-flex items-center gap-1 rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
-            >
-              <Package size={12} /> Sản phẩm CQT <ExternalLink size={11} />
-            </Link>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* KPI tóm tắt */}
       {data && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded border border-slate-300 bg-white px-3 py-2.5">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+          <div className="rounded border border-slate-300 bg-white px-3 py-1.5">
             <p className="text-[10px] font-semibold uppercase text-slate-500">Hóa đơn dự kiến sau gom</p>
-            <p className="text-lg font-bold text-slate-900 mt-0.5">
+            <p className="text-base font-bold text-slate-900">
               {data.summary.total_groups}{" "}
               <span className="text-xs font-semibold text-emerald-600">
                 ({data.summary.valid_groups} hợp lệ)
               </span>
             </p>
           </div>
-          <div className="rounded border border-slate-300 bg-white px-3 py-2.5">
+          <div className="rounded border border-slate-300 bg-white px-3 py-1.5">
             <p className="text-[10px] font-semibold uppercase text-slate-500">Đơn DMS & Mã KH đã gom</p>
-            <p className="text-lg font-bold text-sky-700 mt-0.5">
+            <p className="text-base font-bold text-sky-700">
               {data.summary.total_orders} đơn{" "}
               <span className="text-xs font-normal text-slate-500">
                 / {data.summary.total_customers} mã KH
               </span>
             </p>
           </div>
-          <div className="rounded border border-slate-300 bg-white px-3 py-2.5">
+          <div className="rounded border border-slate-300 bg-white px-3 py-1.5">
             <p className="text-[10px] font-semibold uppercase text-slate-500">Tiền hàng trước thuế</p>
-            <p className="text-lg font-bold text-slate-800 mt-0.5">
+            <p className="text-base font-bold text-slate-800">
               {formatNumber(data.summary.total_before_tax)}
             </p>
           </div>
-          <div className="rounded border border-slate-300 bg-white px-3 py-2.5">
+          <div className="rounded border border-slate-300 bg-white px-3 py-1.5">
             <p className="text-[10px] font-semibold uppercase text-slate-500">Tổng thanh toán (gồm VAT)</p>
-            <p className="text-lg font-bold text-emerald-700 mt-0.5">
+            <p className="text-base font-bold text-emerald-700">
               {formatNumber(data.summary.total_payment)}
             </p>
           </div>
         </div>
       )}
 
-      {/* Thanh Đối soát DMS <-> HĐĐT (Compact 1-line strip) */}
+      {/* Thanh Đối soát DMS <-> HĐĐT (Compact 1-line subtle strip) */}
       {data?.reconciliation && (
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs shadow-sm ${
+          className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-1.5 text-xs ${
             data.reconciliation.is_matched
-              ? "border-emerald-600 bg-emerald-700 text-white"
-              : "border-red-600 bg-red-700 text-white"
+              ? "border-emerald-300 bg-emerald-50/90 text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-950/35 dark:text-emerald-200"
+              : "border-red-300 bg-red-50/90 text-red-900 dark:border-red-500/40 dark:bg-red-950/35 dark:text-red-200"
           }`}
         >
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
             {data.reconciliation.is_matched ? (
-              <span className="inline-flex items-center gap-1 font-bold text-white">
-                <CheckCircle2 size={14} className="shrink-0 text-emerald-200" />
+              <span className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-300">
+                <CheckCircle2 size={14} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
                 Đối soát DMS ↔ HĐĐT: Khớp 100%
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 font-bold text-white">
-                <AlertTriangle size={14} className="shrink-0 text-amber-200" />
+              <span className="inline-flex items-center gap-1 font-bold text-red-700 dark:text-red-300">
+                <AlertTriangle size={14} className="shrink-0 text-red-600 dark:text-red-400" />
                 Lệch đối soát DMS ↔ HĐĐT (Tiền: {formatNumber(data.reconciliation.diff_before_tax)} · SL bán:{" "}
                 {formatNumber(data.reconciliation.diff_sale_qty)} · SL KM: {formatNumber(data.reconciliation.diff_promo_qty)})
               </span>
             )}
-            <span className="text-[11px] text-white/90">
+            <span className="text-[11px] opacity-90">
               DMS gốc: <strong>{data.reconciliation.dms_total_orders}</strong> đơn ({formatNumber(data.reconciliation.dms_total_before_tax)})
               {" · "}HĐĐT: <strong>{data.reconciliation.invoice_orders}</strong> đơn ({formatNumber(data.reconciliation.invoice_before_tax)})
               {data.reconciliation.excluded_non_invoice_lines > 0 && (
@@ -826,7 +875,11 @@ export default function DmsInvoiceConsolidationPanel({
           <button
             type="button"
             onClick={() => setReconcileModalOpen(true)}
-            className="inline-flex shrink-0 items-center gap-1 rounded border border-white/30 bg-white/15 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-white/25"
+            className={`inline-flex shrink-0 items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+              data.reconciliation.is_matched
+                ? "border-emerald-400/80 bg-white/80 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-900/40 dark:text-emerald-200 dark:hover:bg-emerald-900/70"
+                : "border-red-400/80 bg-white/80 text-red-800 hover:bg-red-100 dark:border-red-500/40 dark:bg-red-900/40 dark:text-red-200 dark:hover:bg-red-900/70"
+            }`}
           >
             Xem bảng đối soát
           </button>
@@ -1078,10 +1131,30 @@ export default function DmsInvoiceConsolidationPanel({
                         <tr className="bg-slate-50/90 border-b border-slate-200">
                           <td colSpan={12} className="px-4 py-3 space-y-2.5">
                             {!grp.is_valid && (
-                              <div className="rounded border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-800 space-y-1">
-                                <p className="font-bold flex items-center gap-1.5">
-                                  <AlertTriangle size={13} /> Lý do chưa cho phép xuất hóa đơn:
-                                </p>
+                              <div className="rounded border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-800 space-y-1.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <p className="font-bold flex items-center gap-1.5">
+                                    <AlertTriangle size={13} /> Lý do chưa cho phép xuất hóa đơn:
+                                  </p>
+                                  <div className="flex items-center gap-1.5">
+                                    <a
+                                      href="/products/dms-non-invoice"
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="rounded border border-red-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-red-700 hover:bg-red-100"
+                                    >
+                                      Gán mã SP DMS →
+                                    </a>
+                                    <a
+                                      href="/products/invoice-products"
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="rounded border border-red-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-red-700 hover:bg-red-100"
+                                    >
+                                      Khai báo VAT SP →
+                                    </a>
+                                  </div>
+                                </div>
                                 <ul className="list-disc pl-5 space-y-0.5">
                                   {grp.validation_errors.map((errText, idx) => (
                                     <li key={idx}>{errText}</li>
@@ -1157,9 +1230,19 @@ export default function DmsInvoiceConsolidationPanel({
                                           </div>
                                         )}
                                         {!it.is_registered && (
-                                          <span className="ml-1.5 rounded bg-red-100 px-1 text-[9px] text-red-700">
-                                            Chưa gán SP xuất HĐ
-                                          </span>
+                                          <>
+                                            <span className="ml-1.5 rounded bg-red-100 px-1 text-[9px] text-red-700">
+                                              Chưa gán SP xuất HĐ
+                                            </span>
+                                            <a
+                                              href="/products/dms-non-invoice"
+                                              target="_blank"
+                                              rel="noreferrer"
+                                              className="ml-1 text-[9px] font-semibold text-sky-700 underline hover:text-sky-900"
+                                            >
+                                              Gán mã →
+                                            </a>
+                                          </>
                                         )}
                                         {it.is_tax_stock_negative && (
                                           <span
@@ -1191,7 +1274,18 @@ export default function DmsInvoiceConsolidationPanel({
                                         {formatNumber(it.amount_before_tax)}
                                       </td>
                                       <td className="px-2 py-1 text-center">
-                                        {it.vat_label || `${it.vat_rate}%`}
+                                        {grp.validation_errors.some(
+                                          (e) =>
+                                            e.includes("chưa khai báo thuế suất VAT") &&
+                                            (e.includes(it.product_code) ||
+                                              (it.source_product_code && e.includes(it.source_product_code)))
+                                        ) ? (
+                                          <span className="rounded bg-red-100 px-1.5 py-0.5 text-[9px] font-bold text-red-700">
+                                            Chưa có VAT
+                                          </span>
+                                        ) : (
+                                          it.vat_label || `${it.vat_rate}%`
+                                        )}
                                       </td>
                                       <td className="px-2 py-1 text-right font-semibold">
                                         {formatNumber(it.total_amount)}

@@ -43,3 +43,16 @@ Thumbs.db
 uvicorn_*.txt
 .gdt_browser_profile/
 backend/.gdt_browser_profile/
+
+# Temp / debug / business data files (never commit sensitive data)
+/$err
+/$out
+/import_error.txt
+/import_output.txt
+/*.xlsx
+/*.xls
+/*.csv
+backend/_bench.py
+backend/_check.py
+backend/_indent_fix.py
+backend/_schema_patch.py

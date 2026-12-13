@@ -47,7 +47,7 @@ class InventoryTransaction(Base):
         ForeignKey("invoice_products.id", ondelete="SET NULL"), nullable=True, index=True
     )
     quantity: Mapped[int] = mapped_column(Integer)  # + nhập / - xuất
-    unit_cost: Mapped[float | None] = mapped_column(Float)
+    unit_cost: Mapped[float | None] = mapped_column(Numeric(14, 2))
     ref_type: Mapped[str | None] = mapped_column(String(30))  # PO | SO | ADJ | OPENING | LOCATION_TRANSFER
     ref_code: Mapped[str | None] = mapped_column(String(40))
     note: Mapped[str | None] = mapped_column(String(255))
@@ -86,7 +86,7 @@ class InventoryLot(Base):
     expiry_date: Mapped[datetime | None] = mapped_column(DateTime, index=True)
     quantity_on_hand: Mapped[int] = mapped_column(Integer, default=0)
     locked_quantity: Mapped[int] = mapped_column(Integer, default=0)
-    unit_cost: Mapped[float | None] = mapped_column(Float)
+    unit_cost: Mapped[float | None] = mapped_column(Numeric(14, 2))
 
     warehouse: Mapped["Warehouse"] = relationship()
     location: Mapped["WarehouseLocation | None"] = relationship(back_populates="lots")

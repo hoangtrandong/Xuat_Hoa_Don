@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import String, Boolean, DateTime, ForeignKey, Integer, Float, Text, Enum, UniqueConstraint
+from sqlalchemy import String, Boolean, DateTime, ForeignKey, Integer, Float, Numeric, Text, Enum, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from typing import List, Optional
 
@@ -37,8 +37,8 @@ class Product(Base):
     unit_id: Mapped[int] = mapped_column(ForeignKey("product_units.id"))
     supplier: Mapped[str | None] = mapped_column(String(120))
     barcode: Mapped[str | None] = mapped_column(String(50))
-    base_price: Mapped[float] = mapped_column(Float, default=0)
-    cost_price: Mapped[float] = mapped_column(Float, default=0)
+    base_price: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
+    cost_price: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
     vat_rate: Mapped[float | None] = mapped_column(Float, nullable=True)  # 0, 5, 8, 10; -1 = KCT; None = default
     vat_rate_source: Mapped[str | None] = mapped_column(String(20), default="MANUAL", nullable=True)  # PURCHASE_INVOICE | MANUAL
     reorder_level: Mapped[int] = mapped_column(Integer, default=20)
@@ -203,7 +203,7 @@ class PriceListItem(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     price_list_id: Mapped[int] = mapped_column(ForeignKey("price_lists.id", ondelete="CASCADE"))
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
-    price: Mapped[float] = mapped_column(Float)
+    price: Mapped[float] = mapped_column(Numeric(14, 2))
 
     price_list: Mapped["PriceList"] = relationship(back_populates="items")
     product: Mapped["Product"] = relationship(back_populates="price_list_items")
@@ -266,7 +266,7 @@ class DistributorProduct(Base):
     conversion_den: Mapped[int] = mapped_column(Integer, default=1)
     supplier: Mapped[str] = mapped_column(String(100), default="")
     unit: Mapped[str | None] = mapped_column(String(30), default="HOP")
-    unit_price: Mapped[float] = mapped_column(Float, default=0.0)
+    unit_price: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
     boxes_per_carton: Mapped[int] = mapped_column(Integer, default=1)
     sales_manager_codes: Mapped[str | None] = mapped_column(Text, nullable=True)
     company_id: Mapped[int | None] = mapped_column(ForeignKey("companies.id", ondelete="SET NULL"), nullable=True)

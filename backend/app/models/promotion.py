@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import String, DateTime, ForeignKey, Integer, Float, Text, Boolean
+from sqlalchemy import String, DateTime, ForeignKey, Integer, Float, Numeric, Text, Boolean
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from typing import List
 
@@ -48,18 +48,18 @@ class PromotionRule(Base):
     promotion_id: Mapped[int] = mapped_column(ForeignKey("promotions.id", ondelete="CASCADE"))
     min_qty: Mapped[int] = mapped_column(Integer, default=1)
     discount_percent: Mapped[float] = mapped_column(Float, default=0)
-    discount_amount: Mapped[float] = mapped_column(Float, default=0)
+    discount_amount: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
     trigger_type: Mapped[str] = mapped_column(String(20), default="CARTON")
     min_cartons: Mapped[int | None] = mapped_column(Integer, nullable=True)
     min_quantity: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_quantity: Mapped[int | None] = mapped_column(Integer, nullable=True)
     quantity_unit: Mapped[str] = mapped_column(String(10), default="CARTON")
-    min_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
-    max_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
+    min_amount: Mapped[float | None] = mapped_column(Numeric(14, 2), nullable=True)
+    max_amount: Mapped[float | None] = mapped_column(Numeric(14, 2), nullable=True)
     free_quantity: Mapped[int] = mapped_column(Integer, default=0)
     reward_unit: Mapped[str] = mapped_column(String(10), default="BOX")
     reward_type: Mapped[str] = mapped_column(String(30), default="FREE_QUANTITY")
-    reward_value: Mapped[float] = mapped_column(Float, default=0)
+    reward_value: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
     reward_product_operator: Mapped[str] = mapped_column(String(3), default="AND")
     reward_product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id"), nullable=True)
     reward_product_links: Mapped[List["PromotionRuleRewardProduct"]] = relationship(

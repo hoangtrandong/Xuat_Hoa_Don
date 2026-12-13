@@ -5,6 +5,7 @@ from uuid import uuid4
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.money import MONEY_ZERO, to_money
 from app.models.customer import Customer, Store
 from app.models.employee import Employee
 from app.models.finance import BankReceipt, DebtLedgerEntry, PaymentAllocation
@@ -36,8 +37,8 @@ def create_bank_receipt(
     payload: BankReceiptCreate,
     created_by: Optional[str] = None,
 ) -> BankReceipt:
-    amount = round(float(payload.amount), 2)
-    if amount <= 0:
+    amount = to_money(payload.amount)
+    if amount <= MONEY_ZERO:
         raise ValueError("Số tiền chuyển khoản phải lớn hơn 0.")
 
     if payload.store_id:
@@ -70,7 +71,7 @@ def create_bank_receipt(
         store_id=payload.store_id,
         customer_id=payload.customer_id,
         amount=amount,
-        allocated_amount=0.0,
+        allocated_amount=MONEY_ZERO,
         unallocated_amount=amount,
         status="UNALLOCATED",
         description=payload.description,

@@ -1,9 +1,10 @@
 import re
 from datetime import date
+import math
 from typing import List, Optional
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.auth import get_current_user
 from app.core.database import get_db
@@ -19,6 +20,7 @@ from app.schemas.bank_receipt import (
     BankReceiptAllocateRequest,
     BankReceiptCreate,
     BankReceiptOut,
+    BankReceiptPageOut,
     BankStatementCommitOut,
     BankStatementCommitRequest,
     BankStatementPreviewOut,
@@ -42,6 +44,58 @@ def create_bank_receipt(
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/paginated", response_model=BankReceiptPageOut)
+def list_bank_receipts_paginated(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=200),
+    status: Optional[str] = None,
+    store_id: Optional[int] = None,
+    search: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Lấy danh sách phiếu thu chuyển khoản có phân trang phía server."""
+    base_stmt = select(BankReceipt)
+    if status and status != "ALL":
+        base_stmt = base_stmt.where(BankReceipt.status == status)
+    if store_id is not None:
+        base_stmt = base_stmt.where(BankReceipt.store_id == store_id)
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        base_stmt = base_stmt.where(
+            or_(
+                BankReceipt.code.ilike(pattern),
+                BankReceipt.ref_number.ilike(pattern),
+                BankReceipt.account_number.ilike(pattern),
+                BankReceipt.description.ilike(pattern),
+                BankReceipt.bank_name.ilike(pattern),
+            )
+        )
+
+    total = db.scalar(select(func.count()).select_from(base_stmt.subquery())) or 0
+    total_pages = max(1, math.ceil(total / page_size))
+    offset = (page - 1) * page_size
+
+    items = db.scalars(
+        base_stmt.options(
+            selectinload(BankReceipt.store),
+            selectinload(BankReceipt.customer),
+            selectinload(BankReceipt.allocations),
+        )
+        .order_by(BankReceipt.transaction_date.desc(), BankReceipt.id.desc())
+        .offset(offset)
+        .limit(page_size)
+    ).all()
+
+    return BankReceiptPageOut(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
 
 
 @router.get("", response_model=List[BankReceiptOut])

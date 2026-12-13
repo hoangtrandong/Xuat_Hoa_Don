@@ -23,6 +23,12 @@ import PageHeader from "@/components/ui/PageHeader";
 import StatCard from "@/components/ui/StatCard";
 import Badge from "@/components/ui/Badge";
 import BankStatementUploadModal from "@/components/finance/BankStatementUploadModal";
+import BankReceiptsTab, {
+  type BankReceiptItem,
+} from "@/components/finance/BankReceiptsTab";
+import CashReceiptsTab, {
+  type CashReceiptItem,
+} from "@/components/finance/CashReceiptsTab";
 import CashReceiptModal, {
   type CashReceiptTarget,
 } from "@/components/finance/CashReceiptModal";
@@ -65,38 +71,12 @@ interface StoreDebtSummary {
   last_active_at: string | null;
 }
 
-interface CashReceiptItem {
-  id: number;
-  code: string;
-  party_type: "EMPLOYEE" | "STORE" | string;
-  party_id: number;
-  party_code: string | null;
-  party_name: string | null;
-  settlement_date: string | null;
-  amount: number;
-  receipt_date: string;
-  note: string | null;
-  created_by: string | null;
-  created_at: string;
-}
-
-interface BankReceiptItem {
-  id: number;
-  code: string;
-  bank_name: string | null;
-  account_number: string | null;
-  ref_number: string | null;
-  transaction_date: string;
-  store_id: number | null;
-  store_code: string | null;
-  store_name: string | null;
-  amount: number;
-  allocated_amount: number;
-  unallocated_amount: number;
-  status: string;
-  description: string | null;
-  created_by: string | null;
-  created_at: string;
+interface PaginatedResult<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
 }
 
 type MainTab = "EMPLOYEES" | "STORES" | "RECEIPTS" | "BANK_RECEIPTS";
@@ -110,7 +90,14 @@ export default function FinanceDebtsPage() {
   const [employeeDebts, setEmployeeDebts] = useState<EmployeeDebtSummary[]>([]);
   const [storeDebts, setStoreDebts] = useState<StoreDebtSummary[]>([]);
   const [cashReceipts, setCashReceipts] = useState<CashReceiptItem[]>([]);
+  const [cashPage, setCashPage] = useState(1);
+  const [cashTotal, setCashTotal] = useState(0);
+  const [cashTotalPages, setCashTotalPages] = useState(1);
+
   const [bankReceipts, setBankReceipts] = useState<BankReceiptItem[]>([]);
+  const [bankPage, setBankPage] = useState(1);
+  const [bankTotal, setBankTotal] = useState(0);
+  const [bankTotalPages, setBankTotalPages] = useState(1);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -124,30 +111,39 @@ export default function FinanceDebtsPage() {
     setLoading(true);
     setError("");
     try {
+      const q = search.trim() ? `&search=${encodeURIComponent(search.trim())}` : "";
       const [empRes, storeRes, recRes, bankRes] = await Promise.all([
         apiFetch(`${API_URL}/employee-debts`),
         apiFetch(`${API_URL}/store-debts`),
-        apiFetch(`${API_URL}/cash-receipts?limit=150`),
-        apiFetch(`${API_URL}/bank-receipts?limit=200`),
+        apiFetch(`${API_URL}/cash-receipts/paginated?page=${cashPage}&page_size=25${q}`),
+        apiFetch(`${API_URL}/bank-receipts/paginated?page=${bankPage}&page_size=25${q}`),
       ]);
       if (!empRes.ok) throw new Error("Không thể tải công nợ nhân viên.");
       if (!storeRes.ok) throw new Error("Không thể tải công nợ khách hàng / cửa hàng.");
       const [empData, storeData, recData, bankData] = await Promise.all([
         empRes.json() as Promise<EmployeeDebtSummary[]>,
         storeRes.json() as Promise<StoreDebtSummary[]>,
-        recRes.ok ? (recRes.json() as Promise<CashReceiptItem[]>) : Promise.resolve([]),
-        bankRes.ok ? (bankRes.json() as Promise<BankReceiptItem[]>) : Promise.resolve([]),
+        recRes.ok
+          ? (recRes.json() as Promise<PaginatedResult<CashReceiptItem>>)
+          : Promise.resolve({ items: [], total: 0, page: 1, page_size: 25, total_pages: 1 }),
+        bankRes.ok
+          ? (bankRes.json() as Promise<PaginatedResult<BankReceiptItem>>)
+          : Promise.resolve({ items: [], total: 0, page: 1, page_size: 25, total_pages: 1 }),
       ]);
       setEmployeeDebts(empData);
       setStoreDebts(storeData);
-      setCashReceipts(recData);
-      setBankReceipts(bankData);
+      setCashReceipts(recData.items);
+      setCashTotal(recData.total);
+      setCashTotalPages(recData.total_pages);
+      setBankReceipts(bankData.items);
+      setBankTotal(bankData.total);
+      setBankTotalPages(bankData.total_pages);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Lỗi tải dữ liệu công nợ.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [cashPage, bankPage, search]);
 
   useEffect(() => {
     void loadAll();
@@ -378,7 +374,7 @@ export default function FinanceDebtsPage() {
               }`}
             >
               <Receipt size={13} />
-              Phiếu thu tiền mặt ({cashReceipts.length})
+              Phiếu thu tiền mặt ({cashTotal})
             </button>
             <button
               type="button"
@@ -393,7 +389,7 @@ export default function FinanceDebtsPage() {
               }`}
             >
               <Landmark size={13} />
-              Chuyển khoản NH ({bankReceipts.length})
+              Chuyển khoản NH ({bankTotal})
             </button>
           </div>
 
@@ -712,162 +708,23 @@ export default function FinanceDebtsPage() {
           )}
 
           {activeTab === "RECEIPTS" && (
-            <table className="w-full border-collapse text-left">
-              <thead className="bg-slate-100 text-[10px] font-semibold uppercase text-slate-600">
-                <tr>
-                  <th className="px-3 py-2">Mã phiếu thu</th>
-                  <th className="px-3 py-2">Phân loại</th>
-                  <th className="px-3 py-2">Đối tượng nộp</th>
-                  <th className="px-3 py-2 text-right">Số tiền thu</th>
-                  <th className="px-3 py-2">Ghi chú</th>
-                  <th className="px-3 py-2">Người thu</th>
-                  <th className="px-3 py-2">Thời điểm</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loading ? (
-                  <tr>
-                    <td colSpan={7} className="py-10 text-center text-xs text-slate-500">
-                      <Loader2 size={16} className="mr-1.5 inline animate-spin text-sky-600" />
-                      Đang tải danh sách phiếu thu...
-                    </td>
-                  </tr>
-                ) : filteredReceipts.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-10 text-center text-xs text-slate-400">
-                      Chưa có phiếu thu tiền mặt nào.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredReceipts.map((r) => (
-                    <tr
-                      key={r.id}
-                      className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50"
-                    >
-                      <td className="px-3 py-2 font-mono font-bold text-slate-800">{r.code}</td>
-                      <td className="px-3 py-2">
-                        {r.party_type === "EMPLOYEE" ? (
-                          <Badge variant="info">Nhân viên</Badge>
-                        ) : (
-                          <Badge variant="success">Cửa hàng</Badge>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 font-medium text-slate-800">
-                        {r.party_code ? `${r.party_code} · ` : ""}
-                        {r.party_name || `#${r.party_id}`}
-                      </td>
-                      <td className="px-3 py-2 text-right font-bold text-emerald-700">
-                        {formatVNDFull(r.amount)}
-                      </td>
-                      <td className="px-3 py-2 text-slate-600">{r.note || "—"}</td>
-                      <td className="px-3 py-2 text-[10px] text-slate-500">
-                        {r.created_by || "—"}
-                      </td>
-                      <td className="px-3 py-2 text-[10px] text-slate-500">
-                        {formatDateTime(r.receipt_date || r.created_at)}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+            <CashReceiptsTab
+              items={cashReceipts}
+              page={cashPage}
+              totalPages={cashTotalPages}
+              total={cashTotal}
+              onPageChange={(nextPage) => setCashPage(nextPage)}
+            />
           )}
 
           {activeTab === "BANK_RECEIPTS" && (
-            <table className="w-full border-collapse text-left">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-100 text-[10px] font-semibold uppercase text-slate-600">
-                  <th className="px-3 py-2">Mã phiếu / Mã GD</th>
-                  <th className="px-3 py-2">Ngân hàng / Số TK</th>
-                  <th className="px-3 py-2">Cửa hàng</th>
-                  <th className="px-3 py-2 text-right">Số tiền</th>
-                  <th className="px-3 py-2 text-right">Chờ phân bổ</th>
-                  <th className="px-3 py-2 text-center">Trạng thái</th>
-                  <th className="px-3 py-2">Nội dung sao kê</th>
-                  <th className="px-3 py-2">Ngày GD</th>
-                </tr>
-              </thead>
-              <tbody>
-                {bankReceipts.filter((b) => {
-                  const q = search.trim().toLowerCase();
-                  if (!q) return true;
-                  return (
-                    (b.code || "").toLowerCase().includes(q) ||
-                    (b.ref_number || "").toLowerCase().includes(q) ||
-                    (b.description || "").toLowerCase().includes(q) ||
-                    (b.store_name || "").toLowerCase().includes(q) ||
-                    (b.account_number || "").toLowerCase().includes(q)
-                  );
-                }).length === 0 ? (
-                  <tr>
-                    <td colSpan={8} className="px-4 py-8 text-center text-xs text-slate-500">
-                      Chưa có phiếu thu chuyển khoản nào. Nhấn &ldquo;Up sao kê ngân hàng&rdquo; để nhập từ file Excel/CSV.
-                    </td>
-                  </tr>
-                ) : (
-                  bankReceipts
-                    .filter((b) => {
-                      const q = search.trim().toLowerCase();
-                      if (!q) return true;
-                      return (
-                        (b.code || "").toLowerCase().includes(q) ||
-                        (b.ref_number || "").toLowerCase().includes(q) ||
-                        (b.description || "").toLowerCase().includes(q) ||
-                        (b.store_name || "").toLowerCase().includes(q) ||
-                        (b.account_number || "").toLowerCase().includes(q)
-                      );
-                    })
-                    .map((b) => (
-                      <tr
-                        key={b.id}
-                        className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50"
-                      >
-                        <td className="px-3 py-2">
-                          <div className="font-mono font-bold text-slate-800">{b.code}</div>
-                          {b.ref_number && (
-                            <div className="font-mono text-[10px] text-slate-500">{b.ref_number}</div>
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-slate-700">
-                          <div className="font-medium">{b.bank_name || "—"}</div>
-                          <div className="text-[10px] text-slate-500">{b.account_number || "—"}</div>
-                        </td>
-                        <td className="px-3 py-2 font-medium text-slate-800">
-                          {b.store_name ? (
-                            <span>
-                              {b.store_code ? `${b.store_code} · ` : ""}
-                              {b.store_name}
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">Chưa gán</span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-right font-bold text-emerald-700">
-                          {formatVNDFull(b.amount)}
-                        </td>
-                        <td className="px-3 py-2 text-right font-semibold text-amber-700">
-                          {formatVNDFull(b.unallocated_amount)}
-                        </td>
-                        <td className="px-3 py-2 text-center">
-                          {b.status === "UNALLOCATED" ? (
-                            <Badge variant="warning">Chờ phân bổ</Badge>
-                          ) : b.status === "PARTIAL" ? (
-                            <Badge variant="info">Phân bổ 1 phần</Badge>
-                          ) : (
-                            <Badge variant="success">Đã phân bổ</Badge>
-                          )}
-                        </td>
-                        <td className="max-w-xs px-3 py-2 text-slate-600">
-                          <div className="line-clamp-2">{b.description || "—"}</div>
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-[10px] text-slate-500">
-                          {formatDateTime(b.transaction_date || b.created_at)}
-                        </td>
-                      </tr>
-                    ))
-                )}
-              </tbody>
-            </table>
+            <BankReceiptsTab
+              items={bankReceipts}
+              page={bankPage}
+              totalPages={bankTotalPages}
+              total={bankTotal}
+              onPageChange={(nextPage) => setBankPage(nextPage)}
+            />
           )}
         </div>
       </div>

@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import String, Boolean, DateTime, ForeignKey, Float, Index, Text, UniqueConstraint
+from sqlalchemy import String, Boolean, DateTime, ForeignKey, Float, Index, Numeric, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from typing import List
 
@@ -26,8 +26,8 @@ class Customer(Base):
     email: Mapped[str | None] = mapped_column(String(120))
     citizen_id: Mapped[str | None] = mapped_column(String(20))
     tax_code: Mapped[str | None] = mapped_column(String(30))
-    credit_limit: Mapped[float] = mapped_column(Float, default=0)
-    current_debt: Mapped[float] = mapped_column(Float, default=0)
+    credit_limit: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
+    current_debt: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
     status: Mapped[str] = mapped_column(String(15), default="active")
     territory_id: Mapped[int | None] = mapped_column(ForeignKey("sales_territories.id"))
     staff_code: Mapped[str | None] = mapped_column(String(50), index=True)
@@ -161,7 +161,7 @@ class Store(Base):
     district: Mapped[str | None] = mapped_column(String(80))
     city: Mapped[str | None] = mapped_column(String(80))
     route: Mapped[str | None] = mapped_column(String(120))
-    credit_limit: Mapped[float | None] = mapped_column(Float, nullable=True)
+    credit_limit: Mapped[float | None] = mapped_column(Numeric(14, 2), nullable=True)
     status: Mapped[str] = mapped_column(String(15), default="active")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 

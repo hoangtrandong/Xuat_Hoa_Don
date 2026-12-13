@@ -157,3 +157,11 @@ class BankStatementCommitOut(BaseModel):
     failed_count: int
     errors: List[str] = []
     created_receipts: List[BankReceiptOut] = []
+
+
+class BankReceiptPageOut(BaseModel):
+    items: List[BankReceiptOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int

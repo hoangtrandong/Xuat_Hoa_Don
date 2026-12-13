@@ -578,22 +578,6 @@ export default function DmsInvoiceConsolidationPanel({
             </select>
           </div>
 
-          <div>
-            <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
-              Thuế suất GTGT mặc định
-            </label>
-            <select
-              value={vatRate}
-              onChange={(e) => setVatRate(Number(e.target.value))}
-              className={inputCls}
-            >
-              <option value={0}>0%</option>
-              <option value={5}>5%</option>
-              <option value={8}>8% (Nghị định giảm thuế)</option>
-              <option value={10}>10%</option>
-            </select>
-          </div>
-
           <div className="flex items-center gap-2">
             <button
               type="button"

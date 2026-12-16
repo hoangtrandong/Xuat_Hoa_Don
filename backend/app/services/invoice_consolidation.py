@@ -842,12 +842,15 @@ def consolidate_dms_orders_for_invoicing(
                 grp["missing_vat_rates"].add(cqt_sku or raw_prod_code or "(Trống)")
             is_vat_exempt = sku_vat is not None and float(sku_vat) < 0
             line_vat_rate = 0.0 if is_vat_exempt else (float(sku_vat) if sku_vat is not None else float(default_vat_rate))
-            # Giá bán trên DMS Gấu Đỏ (AsiaFoods) đã bao gồm VAT -> quy đổi về tiền trước thuế để cộng VAT ra đúng Tổng thanh toán
+            # Giá bán trên DMS Gấu Đỏ (AsiaFoods) đã bao gồm VAT -> quy đổi cả Thành tiền & Chiết khấu về trước thuế
             is_vat_inclusive_supplier = sup_code in ("GAUDO", "GAU_DO", "ASIAFOODS")
             if is_vat_inclusive_supplier and line_vat_rate > 0:
-                net_before_tax = round(net_amount / (1.0 + line_vat_rate / 100.0), 2)
+                vat_divisor = 1.0 + line_vat_rate / 100.0
+                net_before_tax = round(net_amount / vat_divisor, 2)
+                discount_before_tax = round(discount / vat_divisor, 2)
             else:
                 net_before_tax = net_amount
+                discount_before_tax = discount
             item_key = f"{cqt_sku}::{cqt_unit}::{line_vat_rate}::SALE"
             if item_key not in grp["items_acc"]:
                 grp["items_acc"][item_key] = {
@@ -874,7 +877,7 @@ def consolidate_dms_orders_for_invoicing(
             it = grp["items_acc"][item_key]
             it["source_quantity"] += qty
             it["quantity"] += (qty * conv_num) / conv_den
-            it["discount_amount"] += discount
+            it["discount_amount"] += discount_before_tax
             it["amount_before_tax"] += net_before_tax
             if promo_code:
                 it["promo_codes"].add(promo_code)

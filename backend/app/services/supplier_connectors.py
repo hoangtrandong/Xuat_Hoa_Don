@@ -2363,6 +2363,7 @@ def fetch_asiafoods_orders(
             cust_addr = str(customer_obj.get("address") or "").strip()
 
         lines_out: list[dict[str, Any]] = []
+        seen_free_keys: set[tuple[str, str, float]] = set()
         sale_lots = det.get("sale_order_lot") if isinstance(det.get("sale_order_lot"), list) else []
         promo_details = det.get("order_detail_promotion") if isinstance(det.get("order_detail_promotion"), list) else []
 
@@ -2379,7 +2380,17 @@ def fetch_asiafoods_orders(
             unit_price = float(line.get("price") or line.get("priceView") or 0)
             gross_amount = float(line.get("amount") or (raw_qty * unit_price))
             disc_amount = float(line.get("discountAmount") or 0)
+            promo_code = str(
+                line.get("promotionZV")
+                or line.get("programCode")
+                or line.get("promotionOntop")
+                or ""
+            ).strip()
             if is_free:
+                free_key = (p_code.upper(), promo_code.upper(), round(raw_qty, 4))
+                if free_key in seen_free_keys:
+                    return
+                seen_free_keys.add(free_key)
                 qty_val = 0.0
                 promo_qty_val = raw_qty
                 line_total_val = 0.0
@@ -2390,12 +2401,6 @@ def fetch_asiafoods_orders(
                 line_total_val = max(0.0, gross_amount - disc_amount)
             vat_raw = line.get("vat")
             vat_rate = float(vat_raw) if vat_raw not in (None, "") else 8.0
-            promo_code = str(
-                line.get("promotionZV")
-                or line.get("programCode")
-                or line.get("promotionOntop")
-                or ""
-            ).strip()
 
             lines_out.append({
                 "orderNumber": ord_num,

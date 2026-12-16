@@ -430,9 +430,21 @@ def consolidate_dms_orders_for_invoicing(
             continue
 
         raw = snap.raw_payload if isinstance(snap.raw_payload, dict) else {}
-        sup = str(raw.get("Nhà cung cấp") or snap.sync_source or "VINAMILK").strip().upper()
-        if supplier_code and sup != supplier_code.strip().upper():
-            continue
+        ps_raw = (snap.processing_status or "").strip().upper()
+        ps_sup = ps_raw.split(":", 1)[1].strip() if ps_raw.startswith("NCC:") else ""
+        sup_code = str(
+            snap.sync_source
+            or raw.get("Nguồn đồng bộ")
+            or ps_sup
+            or raw.get("Nhà cung cấp")
+            or "VINAMILK"
+        ).strip().upper()
+        sup_name = str(raw.get("Nhà cung cấp") or "").strip().upper()
+        sup = sup_code
+        if supplier_code:
+            target_sup = supplier_code.strip().upper()
+            if sup_code != target_sup and sup_name != target_sup:
+                continue
 
         snap_dist_code = (snap.distributor_code or "").strip().upper()
         row_dist_code = snap_dist_code or (

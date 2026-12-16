@@ -486,3 +486,80 @@ def test_fetch_asiafoods_orders_filters_non_in_prefix_and_returned_status():
     assert posted_data["approved"] == "1"
     assert posted_data["approvedStep"] == "3"
 
+
+def test_reconcile_cancelled_asiafoods_snapshots_deletes_unshipped_and_protects_delivered():
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+    from app.models.inventory import DeliveryOrder, DeliveryOrderSource
+    from app.models.vinamilk import VinamilkOrderSnapshot
+    from app.services.supplier_connectors import reconcile_cancelled_asiafoods_snapshots
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine)
+    db = SessionLocal()
+    try:
+        target_day = date(2026, 12, 16)
+        db.add_all([
+            VinamilkOrderSnapshot(
+                remote_key="gaudo-in149701-1",
+                order_number="IN149701",
+                order_created_date=target_day,
+                synced_from=target_day,
+                synced_to=target_day,
+                processing_status="NCC:GAUDO",
+                distributor_code="NPP01",
+                is_synthetic=False,
+                raw_payload={"orderNumber": "IN149701"},
+            ),
+            VinamilkOrderSnapshot(
+                remote_key="gaudo-in149658-1",
+                order_number="IN149658",
+                order_created_date=target_day,
+                synced_from=target_day,
+                synced_to=target_day,
+                processing_status="NCC:GAUDO",
+                distributor_code="NPP01",
+                is_synthetic=False,
+                raw_payload={"orderNumber": "IN149658"},
+            ),
+            VinamilkOrderSnapshot(
+                remote_key="gaudo-in149600-1",
+                order_number="IN149600",
+                order_created_date=target_day,
+                synced_from=target_day,
+                synced_to=target_day,
+                processing_status="NCC:GAUDO",
+                distributor_code="NPP01",
+                is_synthetic=False,
+                raw_payload={"orderNumber": "IN149600"},
+            ),
+        ])
+        do_delivered = DeliveryOrder(code="DO-TEST-DELIV", status="DELIVERED")
+        db.add(do_delivered)
+        db.flush()
+        db.add(DeliveryOrderSource(delivery_order_id=do_delivered.id, order_number="IN149600"))
+        db.commit()
+
+        res = reconcile_cancelled_asiafoods_snapshots(
+            db,
+            supplier_code="GAUDO",
+            distributor_code="NPP01",
+            from_date=target_day,
+            to_date=target_day,
+            valid_remote_order_numbers={"IN149701"},
+        )
+        assert res["deleted_orders"] == 1
+        assert res["deleted_lines"] == 1
+        assert res["protected_orders"] == ["IN149600"]
+
+        remaining = {
+            row[0] for row in db.execute(select(VinamilkOrderSnapshot.order_number)).all()
+        }
+        assert remaining == {"IN149701", "IN149600"}
+    finally:
+        db.close()
+        engine.dispose()
+
+

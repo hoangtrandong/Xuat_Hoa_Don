@@ -1707,6 +1707,11 @@ def _run_sync_supplier_configs_worker(
                         fp_map.pop(bad_code, None)
                     existing_order_fingerprints = fp_map
 
+                is_asiafoods_cfg = (
+                    (cfg.supplier_code or "").strip().upper() in ("GAUDO", "GAU_DO", "ASIAFOODS")
+                    or "asiafoods.vn" in (cfg.api_endpoint_url or "").lower()
+                )
+                valid_remote_order_numbers: set[str] | None = set() if is_asiafoods_cfg else None
                 raw_rows = connector.fetch_raw_orders(
                     cfg,
                     target_from,
@@ -1714,6 +1719,7 @@ def _run_sync_supplier_configs_worker(
                     allow_sample_fallback=False,
                     progress_cb=_on_source_progress,
                     existing_order_fingerprints=existing_order_fingerprints,
+                    valid_order_numbers_out=valid_remote_order_numbers,
                 )
                 job_manager.update_item(
                     job_id,
@@ -1732,12 +1738,38 @@ def _run_sync_supplier_configs_worker(
                     field_mapping=cfg.field_mapping or {},
                     distributor_code=dist_code,
                 )
+                def _on_persist_progress(stage_msg: str) -> None:
+                    job_manager.update_item(
+                        job_id,
+                        cfg.id,
+                        stage=stage_msg,
+                    )
+                    job_manager.update_progress(
+                        job_id,
+                        current_step=base_step + 2,
+                        message=f"[{idx}/{total_configs}] {source_name}: {stage_msg}",
+                    )
+
                 stats = persist_canonical_orders_to_snapshots(
                     db=db,
                     canonical_orders=canonical_orders,
                     distributor_code=dist_code,
                     return_stats=True,
+                    progress_cb=_on_persist_progress,
                 )
+                reconcile_deleted_orders = 0
+                if is_asiafoods_cfg and valid_remote_order_numbers is not None:
+                    from app.services.supplier_connectors import reconcile_cancelled_asiafoods_snapshots
+
+                    rec_res = reconcile_cancelled_asiafoods_snapshots(
+                        db,
+                        supplier_code=cfg.supplier_code,
+                        distributor_code=dist_code,
+                        from_date=target_from,
+                        to_date=target_to,
+                        valid_remote_order_numbers=valid_remote_order_numbers,
+                    )
+                    reconcile_deleted_orders = int(rec_res.get("deleted_orders") or 0)
                 cfg.last_synced_at = datetime.utcnow()
                 db.commit()
                 n_ord = int(stats["new_orders"])
@@ -1754,6 +1786,8 @@ def _run_sync_supplier_configs_worker(
                     parts.append(f"+{n_ord} đơn mới ({n_ln} dòng)")
                 if u_ord > 0:
                     parts.append(f"{u_ord} đơn cập nhật ({u_ln} dòng)")
+                if reconcile_deleted_orders > 0:
+                    parts.append(f"đã xóa {reconcile_deleted_orders} đơn hủy/trả")
                 src_msg = (
                     f"{source_name}: {', '.join(parts)}"
                     if parts

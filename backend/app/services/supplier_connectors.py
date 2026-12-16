@@ -2007,6 +2007,114 @@ def _is_valid_asiafoods_order_record(record: dict[str, Any], *, require_in_prefi
     return True
 
 
+def reconcile_cancelled_asiafoods_snapshots(
+    db: Session,
+    *,
+    supplier_code: str,
+    distributor_code: str | None,
+    from_date: date,
+    to_date: date,
+    valid_remote_order_numbers: set[str],
+) -> dict[str, Any]:
+    """Đối soát các đơn Gấu Đỏ trong khoảng ngày [from_date..to_date]:
+    - Nếu đơn có trong DB nhưng KHÔNG còn trong danh sách hợp lệ trả về từ API
+      (VD: đơn đã bị hủy / trả hàng sau khi đồng bộ, hoặc đơn không bắt đầu bằng IN):
+      + Nếu đơn đã có Lệnh giao hàng (DO) đã xuất kho / giao hàng (status khác DRAFT, CANCELLED)
+        thì GIỮ LẠI để bảo toàn chứng từ (trả về trong `protected_orders`).
+      + Ngược lại, tự động XÓA snapshot và đồng bộ lại DO nháp.
+    """
+    from sqlalchemy import delete as sa_delete, func as sa_func, or_
+    from app.models.inventory import DeliveryOrder, DeliveryOrderSource
+
+    sup_code = (supplier_code or "").strip().upper()
+    if sup_code not in ("GAUDO", "GAU_DO", "ASIAFOODS"):
+        return {"deleted_orders": 0, "deleted_lines": 0, "protected_orders": []}
+
+    valid_upper = {s.strip().upper() for s in valid_remote_order_numbers if s and s.strip()}
+    norm_dist = (distributor_code or "").strip().upper() or None
+    proc_status = f"NCC:{sup_code}"
+
+    stmt = select(
+        VinamilkOrderSnapshot.id,
+        VinamilkOrderSnapshot.order_number,
+    ).where(
+        sa_func.upper(VinamilkOrderSnapshot.processing_status) == proc_status,
+        VinamilkOrderSnapshot.is_synthetic.is_(False),
+        VinamilkOrderSnapshot.order_created_date >= from_date,
+        VinamilkOrderSnapshot.order_created_date <= to_date,
+    )
+    if norm_dist:
+        stmt = stmt.where(
+            or_(
+                VinamilkOrderSnapshot.distributor_code == norm_dist,
+                VinamilkOrderSnapshot.performed_by == distributor_code,
+                (
+                    VinamilkOrderSnapshot.distributor_code.is_(None)
+                    & VinamilkOrderSnapshot.performed_by.is_(None)
+                ),
+            )
+        )
+
+    missing_by_order: dict[str, list[int]] = {}
+    for snap_id, ord_num in db.execute(stmt).all():
+        key = (ord_num or "").strip().upper()
+        if not key or key not in valid_upper:
+            missing_by_order.setdefault(ord_num or "", []).append(snap_id)
+
+    if not missing_by_order:
+        return {"deleted_orders": 0, "deleted_lines": 0, "protected_orders": []}
+
+    missing_order_nums_upper = {k.strip().upper() for k in missing_by_order.keys() if k and k.strip()}
+    protected_upper: set[str] = set()
+    if missing_order_nums_upper:
+        do_stmt = (
+            select(DeliveryOrderSource.order_number, DeliveryOrder.status)
+            .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderSource.delivery_order_id)
+            .where(sa_func.upper(DeliveryOrderSource.order_number).in_(missing_order_nums_upper))
+        )
+        for src_ord_num, do_status in db.execute(do_stmt).all():
+            if (do_status or "").upper() not in ("DRAFT", "CANCELLED"):
+                protected_upper.add((src_ord_num or "").strip().upper())
+
+    ids_to_delete: list[int] = []
+    deleted_order_nums: list[str] = []
+    protected_orders: list[str] = []
+    for ord_num, snap_ids in missing_by_order.items():
+        if ord_num.strip().upper() in protected_upper:
+            protected_orders.append(ord_num)
+        else:
+            ids_to_delete.extend(snap_ids)
+            if ord_num:
+                deleted_order_nums.append(ord_num)
+
+    deleted_lines = 0
+    if ids_to_delete:
+        for start in range(0, len(ids_to_delete), 1000):
+            chunk = ids_to_delete[start : start + 1000]
+            res = db.execute(sa_delete(VinamilkOrderSnapshot).where(VinamilkOrderSnapshot.id.in_(chunk)))
+            deleted_lines += res.rowcount or len(chunk)
+        db.flush()
+        db.commit()
+        if deleted_order_nums:
+            try:
+                from app.services.delivery_order_service import sync_draft_dos_from_snapshots
+
+                sync_draft_dos_from_snapshots(
+                    db,
+                    sorted(set(deleted_order_nums)),
+                    performed_by="Hệ thống",
+                    commit=True,
+                )
+            except Exception:
+                pass
+
+    return {
+        "deleted_orders": len(set(deleted_order_nums)),
+        "deleted_lines": deleted_lines,
+        "protected_orders": sorted(set(protected_orders)),
+    }
+
+
 def fetch_asiafoods_orders(
     config: DistributorSupplierConfig,
     from_date: date,
@@ -2016,6 +2124,7 @@ def fetch_asiafoods_orders(
     progress_cb: Any = None,
     skip_existing_order_numbers: set[str] | None = None,
     existing_order_fingerprints: dict[str, dict[str, Any]] | None = None,
+    valid_order_numbers_out: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Đồng bộ đơn hàng từ DMS Gấu Đỏ (AsiaFoods - https://sales.asiafoods.vn) bằng HTTP thuần (httpx).
 
@@ -2178,6 +2287,12 @@ def fetch_asiafoods_orders(
             if seen_new_in_page == 0 or (current_page * page_size) >= total_records or len(rows) < page_size:
                 break
             current_page += 1
+
+    if valid_order_numbers_out is not None:
+        for ord_sum in all_summaries:
+            ord_num_key = str(ord_sum.get("orderNumber") or "").strip().upper()
+            if ord_num_key:
+                valid_order_numbers_out.add(ord_num_key)
 
     if not all_summaries:
         _report("Gấu Đỏ trả về 0 đơn hàng trong khoảng ngày đã chọn.", 0)
@@ -2604,6 +2719,7 @@ class RestApiSupplierConnector(BaseSupplierConnector):
         progress_cb: Any = None,
         skip_existing_order_numbers: set[str] | None = None,
         existing_order_fingerprints: dict[str, dict[str, Any]] | None = None,
+        valid_order_numbers_out: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         is_vinamilk = (
             config.supplier_code.upper() == "VINAMILK"
@@ -2626,6 +2742,7 @@ class RestApiSupplierConnector(BaseSupplierConnector):
                 progress_cb=progress_cb,
                 skip_existing_order_numbers=skip_existing_order_numbers,
                 existing_order_fingerprints=existing_order_fingerprints,
+                valid_order_numbers_out=valid_order_numbers_out,
             )
 
         # Tự động ưu tiên xử lý chuyên biệt cho Nazzy DMS (NPP Mai Gold)

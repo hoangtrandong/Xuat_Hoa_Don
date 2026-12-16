@@ -1263,7 +1263,9 @@ export default function DmsInvoiceConsolidationPanel({
                                       </td>
                                       <td className="px-2 py-1 text-center">{it.unit_name}</td>
                                       <td className="px-2 py-1 text-center font-semibold">{it.quantity}</td>
-                                      <td className="px-2 py-1 text-right">{formatNumber(it.unit_price)}</td>
+                                      <td className="px-2 py-1 text-right">
+                                        {Number(it.unit_price || 0).toLocaleString("vi-VN", { maximumFractionDigits: 4 })}
+                                      </td>
                                       <td className="px-2 py-1 text-right font-medium">
                                         {formatNumber(it.amount_before_tax)}
                                       </td>

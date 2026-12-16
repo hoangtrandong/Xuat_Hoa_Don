@@ -1006,7 +1006,7 @@ def consolidate_dms_orders_for_invoicing(
             qty = round(float(it["quantity"]), 4)
             src_qty = round(float(it.get("source_quantity", qty)), 4)
             amt = round(float(it["amount_before_tax"]), 2)
-            unit_price = round(amt / qty, 2) if qty > 0 else 0.0
+            unit_price = round(amt / qty, 4) if qty > 0 else 0.0
             vat_rate = float(it["vat_rate"])
             vat_amt = round(amt * vat_rate / 100.0, 2)
             total_amt = round(amt + vat_amt, 2)

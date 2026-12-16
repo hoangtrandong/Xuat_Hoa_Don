@@ -5,7 +5,6 @@ import { usePathname } from "next/navigation";
 import { CheckCircle2, Loader2, LockKeyhole, Moon, Smartphone, Sun } from "lucide-react";
 import Sidebar from "@/components/layout/Sidebar";
 import Header from "@/components/layout/Header";
-import GlobalTaskProgressBar from "@/components/layout/GlobalTaskProgressBar";
 import { DistributorProvider } from "@/lib/distributor-context";
 import { useTheme } from "@/lib/theme";
 import { API_URL, apiFetch, resolveApiRequestUrl } from "@/lib/api";
@@ -415,7 +414,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             isSuperAdmin={session.isSuperAdmin}
             mustChangePassword={session.mustChangePassword}
           />
-          <GlobalTaskProgressBar />
           <main className="flex-1 overflow-y-auto p-4 lg:p-6">{children}</main>
         </div>
       </div>

@@ -890,7 +890,7 @@ export default function DmsInvoiceConsolidationPanel({
                 setExportError("");
                 setExportModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-300"
+              className="inline-flex items-center gap-1.5 rounded bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
             >
               <FileSpreadsheet size={14} /> Xuất file theo mẫu HĐĐT ({selectedGroups.length})
             </button>
@@ -1128,7 +1128,15 @@ export default function DmsInvoiceConsolidationPanel({
                                       <p className="font-bold flex items-center gap-1.5">
                                         <AlertTriangle size={13} /> Lý do chưa cho phép xuất hóa đơn:
                                       </p>
-                                      <div className="flex items-center gap-1.5">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <a
+                                          href="/customers"
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="rounded border border-red-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-red-700 hover:bg-red-100"
+                                        >
+                                          Đăng ký / Sửa KH →
+                                        </a>
                                         <a
                                           href="/products/dms-non-invoice"
                                           target="_blank"
@@ -1202,6 +1210,7 @@ export default function DmsInvoiceConsolidationPanel({
                                     <th className="px-2 py-1.5 text-center">ĐVT</th>
                                     <th className="px-2 py-1.5 text-center">SL</th>
                                     <th className="px-2 py-1.5 text-right">Đơn giá</th>
+                                    <th className="px-2 py-1.5 text-right">CK trước VAT</th>
                                     <th className="px-2 py-1.5 text-right">Thành tiền</th>
                                     <th className="px-2 py-1.5 text-center">VAT</th>
                                     <th className="px-2 py-1.5 text-right">Tổng tiền</th>
@@ -1265,6 +1274,9 @@ export default function DmsInvoiceConsolidationPanel({
                                       <td className="px-2 py-1 text-center font-semibold">{it.quantity}</td>
                                       <td className="px-2 py-1 text-right">
                                         {Number(it.unit_price || 0).toLocaleString("vi-VN", { maximumFractionDigits: 4 })}
+                                      </td>
+                                      <td className="px-2 py-1 text-right text-amber-600">
+                                        {it.discount_amount > 0 ? formatNumber(it.discount_amount) : "—"}
                                       </td>
                                       <td className="px-2 py-1 text-right font-medium">
                                         {formatNumber(it.amount_before_tax)}
@@ -1411,7 +1423,7 @@ export default function DmsInvoiceConsolidationPanel({
                   type="button"
                   disabled={exporting || selectedGroups.length === 0}
                   onClick={() => void handleExportFile()}
-                  className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-300"
+                  className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
                 >
                   {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
                   {exporting ? "Đang tạo file..." : `Tải file mẫu ${provider}`}

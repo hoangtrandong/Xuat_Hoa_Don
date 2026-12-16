@@ -583,7 +583,7 @@ export default function DmsInvoiceConsolidationPanel({
               type="button"
               onClick={() => void fetchConsolidation()}
               disabled={loading}
-              className="w-full inline-flex items-center justify-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:bg-slate-300"
+              className="w-full inline-flex items-center justify-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:bg-sky-800/70 disabled:text-sky-100 disabled:cursor-wait"
             >
               {loading ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
               Tổng hợp dữ liệu

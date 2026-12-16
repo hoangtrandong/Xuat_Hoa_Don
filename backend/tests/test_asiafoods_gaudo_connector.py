@@ -384,3 +384,105 @@ def test_deleted_supplier_orders_are_hidden_and_cleaned_up():
     finally:
         db.close()
         engine.dispose()
+
+
+def test_fetch_asiafoods_orders_filters_non_in_prefix_and_returned_status():
+    """Chỉ lấy đơn Gấu Đỏ bắt đầu bằng IN và có trạng thái Đã cập nhật kho (loại bỏ V... và Đã trả)."""
+    search_response = MagicMock(
+        status_code=200,
+        headers={"content-type": "application/json;charset=UTF-8"},
+    )
+    search_response.json.return_value = {
+        "total": 4,
+        "page": 1,
+        "rows": [
+            {
+                "id": 1,
+                "orderNumber": "IN149701",
+                "statusName": "Đã cập nhật kho",
+                "orderDate": "2026-12-16T07:00:00",
+                "customerCode": "10072519",
+                "customerName": "Chung Linh",
+                "shopCode": "12528",
+                "totalValue": 500000,
+            },
+            {
+                "id": 2,
+                "orderNumber": "V1261639188123",
+                "statusName": "Đã cập nhật kho",
+                "orderDate": "2026-12-16T07:00:00",
+                "customerCode": "10072519",
+                "customerName": "Chung Linh",
+                "shopCode": "12528",
+                "totalValue": 500000,
+            },
+            {
+                "id": 3,
+                "orderNumber": "IN149658",
+                "statusName": "Đã trả",
+                "orderDate": "2026-12-16T07:00:00",
+                "customerCode": "10072519",
+                "customerName": "Chung Linh",
+                "shopCode": "12528",
+                "totalValue": 300000,
+            },
+            {
+                "id": 4,
+                "orderNumber": "IN149659",
+                "isReturn": 1,
+                "orderDate": "2026-12-16T07:00:00",
+                "customerCode": "10072519",
+                "customerName": "Chung Linh",
+                "shopCode": "12528",
+                "totalValue": 200000,
+            },
+        ],
+    }
+
+    detail_response = MagicMock(
+        status_code=200,
+        headers={"content-type": "application/json;charset=UTF-8"},
+    )
+    detail_response.json.return_value = {
+        "saleOrder": {"orderNumber": "IN149701", "statusName": "Đã cập nhật kho"},
+        "sale_order_lot": [
+            {
+                "productCode": "900001013",
+                "productName": "Mì Gấu Đỏ",
+                "uom1": "GOI",
+                "quantity": 30,
+                "price": 3000,
+                "amount": 90000,
+                "isFreeItem": 0,
+            }
+        ],
+        "order_detail_promotion": [],
+    }
+
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.__exit__.return_value = None
+    mock_client.post.return_value = search_response
+    mock_client.get.return_value = detail_response
+
+    cfg = SimpleNamespace(
+        supplier_code="GAUDO",
+        supplier_name="Gấu Đỏ (AsiaFoods DMS)",
+        api_endpoint_url="https://sales.asiafoods.vn/sale-product/search-sale/search",
+        encrypted_secret="",
+        session_cookie="JSESSIONID=TEST-SESSION",
+        request_config={"lstShopId": "3001"},
+        field_mapping=SUPPLIER_PRESETS["GAUDO"]["field_mapping"],
+    )
+
+    with patch("app.services.supplier_connectors.httpx.Client", return_value=mock_client):
+        raw_rows = fetch_asiafoods_orders(cfg, date(2026, 12, 16), date(2026, 12, 16), strict=True)
+
+    assert len(raw_rows) == 1
+    assert raw_rows[0]["orderNumber"] == "IN149701"
+    posted_data = mock_client.post.call_args.kwargs["data"]
+    assert posted_data["orderType"] == "IN"
+    assert posted_data["lstSaleOrderType"] == "1,2"
+    assert posted_data["approved"] == "1"
+    assert posted_data["approvedStep"] == "3"
+

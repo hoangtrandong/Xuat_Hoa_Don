@@ -5,6 +5,7 @@ import hashlib
 from io import BytesIO
 import json
 import time
+import unicodedata
 from typing import Any
 import httpx
 from openpyxl import load_workbook
@@ -854,6 +855,7 @@ def persist_canonical_orders_to_snapshots(
     canonical_orders: list[CanonicalOrder],
     distributor_code: str | None = None,
     return_stats: bool = False,
+    progress_cb: Any = None,
 ) -> int | dict[str, Any]:
     """Lưu danh sách CanonicalOrder vào bảng VinamilkOrderSnapshot với cấu trúc chuẩn hóa
     để toàn bộ màn hình Đơn Hàng DMS, Tách/Gộp đơn và Xuất Hóa Đơn hoạt động đồng nhất.
@@ -1050,13 +1052,13 @@ def persist_canonical_orders_to_snapshots(
         db.flush()
         db.commit()
         try:
-            from app.crud.product import sync_products_from_system_data
             from app.services.delivery_order_service import (
                 auto_create_dos_for_orders,
                 sync_draft_dos_from_snapshots,
             )
-            sync_products_from_system_data(db, commit=True)
             if updated_orders:
+                if callable(progress_cb):
+                    progress_cb(f"Đang cập nhật {len(updated_orders)} phiếu giao hàng nháp...")
                 sync_draft_dos_from_snapshots(
                     db,
                     sorted(updated_orders),
@@ -1064,6 +1066,8 @@ def persist_canonical_orders_to_snapshots(
                     commit=True,
                 )
             if new_orders:
+                if callable(progress_cb):
+                    progress_cb(f"Đang khởi tạo phiếu giao hàng cho {len(new_orders)} đơn mới...")
                 auto_create_dos_for_orders(
                     db,
                     sorted(new_orders),
@@ -1071,7 +1075,9 @@ def persist_canonical_orders_to_snapshots(
                     performed_by="Hệ thống",
                     commit=True,
                 )
-        except Exception:
+        except Exception as post_err:
+            import logging
+            logging.getLogger(__name__).warning("Post-sync DO update failed: %s", post_err)
             db.rollback()
 
     if return_stats:
@@ -1882,6 +1888,92 @@ def _resolve_asiafoods_shop_id(
     return clean_cfg or clean_user or "3001"
 
 
+def _strip_vietnamese_accents(text: str) -> str:
+    """Chuẩn hóa chuỗi tiếng Việt về dạng không dấu, chữ thường để so khớp trạng thái."""
+    normalized = unicodedata.normalize("NFD", str(text or "").replace("đ", "d").replace("Đ", "D"))
+    return "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn").lower().strip()
+
+
+def _is_valid_asiafoods_order_record(record: dict[str, Any], *, require_in_prefix: bool = True) -> bool:
+    """Kiểm tra đơn Gấu Đỏ (AsiaFoods) có hợp lệ để đồng bộ hay không:
+    1. Số đơn hàng (`orderNumber`) bắt đầu bằng `IN` (loại bỏ đơn `V...`, `RT...`, v.v.).
+    2. Không phải đơn trả hàng / hủy / nháp; nếu có thông tin trạng thái dạng chữ thì bắt buộc là 'Đã cập nhật kho'.
+    """
+    if not isinstance(record, dict):
+        return False
+
+    ord_num = str(record.get("orderNumber") or "").strip().upper()
+    if require_in_prefix and not ord_num.startswith("IN"):
+        return False
+
+    # Chặn các cờ trả hàng / chưa duyệt
+    is_return = record.get("isReturn")
+    if is_return not in (None, "", 0, "0", False, "false", "False", "N", "n"):
+        return False
+
+    approved = record.get("approved")
+    if approved is not None and str(approved).strip().lower() in ("0", "false", "n", "no"):
+        return False
+
+    order_type_val = str(record.get("orderType") or "").strip().upper()
+    if order_type_val and order_type_val != "IN":
+        return False
+
+    try:
+        total_val = record.get("totalValue")
+        if total_val not in (None, "") and float(total_val) < 0:
+            return False
+    except (TypeError, ValueError):
+        pass
+
+    # Kiểm tra các trường trạng thái dạng text (statusName, stateName, status, state, ...)
+    status_keys = (
+        "statusName",
+        "stateName",
+        "orderStatusName",
+        "orderStateName",
+        "stockStatusName",
+        "warehouseStatusName",
+        "status",
+        "state",
+        "orderStatus",
+        "orderState",
+        "stockStatus",
+        "warehouseStatus",
+    )
+    text_statuses: list[str] = []
+    for k in status_keys:
+        v = record.get(k)
+        if isinstance(v, str):
+            cleaned = _strip_vietnamese_accents(v)
+            # Chỉ xét chuỗi có chữ cái (bỏ qua mã số thuần như "1", "2")
+            if cleaned and any(ch.isalpha() for ch in cleaned):
+                text_statuses.append(cleaned)
+
+    if text_statuses:
+        rejected_keywords = (
+            "da tra",
+            "tra hang",
+            "return",
+            "huy",
+            "cancel",
+            "tu choi",
+            "reject",
+            "nhap",
+            "draft",
+            "cho duyet",
+            "chua cap nhat",
+        )
+        for st in text_statuses:
+            if any(kw in st for kw in rejected_keywords):
+                return False
+        # Bắt buộc có trạng thái "đã cập nhật kho"
+        if not any("cap nhat kho" in st for st in text_statuses):
+            return False
+
+    return True
+
+
 def fetch_asiafoods_orders(
     config: DistributorSupplierConfig,
     from_date: date,
@@ -1940,10 +2032,13 @@ def fetch_asiafoods_orders(
         or req_cfg.get("shop_id")
         or ""
     ).strip()
-    order_type = str(req_cfg.get("orderType") or "IN").strip() or "IN"
+    order_type = "IN"
     order_source = str(req_cfg.get("orderSource") or "0").strip() or "0"
     priority_code = str(req_cfg.get("priorityCode") or "-1").strip() or "-1"
-    sale_order_type = str(req_cfg.get("lstSaleOrderType") or "-1").strip() or "-1"
+    raw_sale_order_type = str(req_cfg.get("lstSaleOrderType") or "").strip()
+    sale_order_type = raw_sale_order_type if raw_sale_order_type and raw_sale_order_type != "-1" else "1,2"
+    approved = str(req_cfg.get("approved") or "1").strip() or "1"
+    approved_step = str(req_cfg.get("approvedStep") or "3").strip() or "3"
 
     base_headers = {
         "Accept": "application/json, text/javascript, */*; q=0.01",
@@ -1985,6 +2080,8 @@ def fetch_asiafoods_orders(
                 "lstShopId": shop_id,
                 "orderType": order_type,
                 "lstSaleOrderType": sale_order_type,
+                "approved": approved,
+                "approvedStep": approved_step,
                 "page": str(current_page),
                 "rows": str(page_size),
             }
@@ -2023,7 +2120,7 @@ def fetch_asiafoods_orders(
             if not rows:
                 break
 
-            added_in_page = 0
+            seen_new_in_page = 0
             for r in rows:
                 if not isinstance(r, dict):
                     continue
@@ -2036,14 +2133,16 @@ def fetch_asiafoods_orders(
                 seen_order_ids.add(oid)
                 if ord_num_key:
                     seen_order_numbers.add(ord_num_key)
+                seen_new_in_page += 1
+                if not _is_valid_asiafoods_order_record(r, require_in_prefix=True):
+                    continue
                 all_summaries.append(r)
-                added_in_page += 1
 
             _report(
-                f"Đã tải danh sách {len(all_summaries)}/{total_records or len(all_summaries)} đơn Gấu Đỏ...",
+                f"Đã tải danh sách {len(all_summaries)} đơn Gấu Đỏ hợp lệ (trang {current_page})...",
                 len(all_summaries),
             )
-            if added_in_page == 0 or len(all_summaries) >= total_records or len(rows) < page_size:
+            if seen_new_in_page == 0 or (current_page * page_size) >= total_records or len(rows) < page_size:
                 break
             current_page += 1
 
@@ -2103,6 +2202,8 @@ def fetch_asiafoods_orders(
 
         det = r_det.json()
         sale_order = det.get("saleOrder") if isinstance(det.get("saleOrder"), dict) else {}
+        if sale_order and not _is_valid_asiafoods_order_record(sale_order, require_in_prefix=False):
+            return []
         customer_obj = sale_order.get("customer") if isinstance(sale_order.get("customer"), dict) else {}
         cust_tax = str(
             customer_obj.get("taxCode")

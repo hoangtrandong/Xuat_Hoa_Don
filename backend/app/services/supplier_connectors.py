@@ -1048,6 +1048,39 @@ def persist_canonical_orders_to_snapshots(
                 )
                 deleted_stale_lines += res_del.rowcount or len(id_chunk)
 
+        # Dọn dẹp các đơn Gấu Đỏ cũ đã lỡ đồng bộ sai (mã đơn không bắt đầu bằng IN, VD: V126...)
+        gaudo_proc_statuses = {
+            f"NCC:{(o.supplier_code or '').strip().upper()}"
+            for o in canonical_orders
+            if (o.supplier_code or "").strip().upper() in ("GAUDO", "GAU_DO", "ASIAFOODS")
+        }
+        if gaudo_proc_statuses:
+            from sqlalchemy import func as sa_func
+
+            invalid_gaudo_stmt = select(VinamilkOrderSnapshot.id).where(
+                sa_func.upper(VinamilkOrderSnapshot.processing_status).in_(gaudo_proc_statuses),
+                VinamilkOrderSnapshot.is_synthetic.is_(False),
+                ~sa_func.upper(sa_func.coalesce(VinamilkOrderSnapshot.order_number, "")).like("IN%"),
+            )
+            if norm_dist:
+                invalid_gaudo_stmt = invalid_gaudo_stmt.where(
+                    or_(
+                        VinamilkOrderSnapshot.distributor_code == norm_dist,
+                        VinamilkOrderSnapshot.performed_by == distributor_code,
+                        (
+                            VinamilkOrderSnapshot.distributor_code.is_(None)
+                            & VinamilkOrderSnapshot.performed_by.is_(None)
+                        ),
+                    )
+                )
+            invalid_gaudo_ids = [row[0] for row in db.execute(invalid_gaudo_stmt).all()]
+            for start in range(0, len(invalid_gaudo_ids), 1000):
+                id_chunk = invalid_gaudo_ids[start : start + 1000]
+                res_del = db.execute(
+                    sa_delete(VinamilkOrderSnapshot).where(VinamilkOrderSnapshot.id.in_(id_chunk))
+                )
+                deleted_stale_lines += res_del.rowcount or len(id_chunk)
+
     if new_lines > 0 or updated_lines > 0 or deleted_stale_lines > 0:
         db.flush()
         db.commit()

@@ -2427,12 +2427,17 @@ def fetch_asiafoods_orders(
                 "convfact": int(line.get("convfact") or 1),
             })
 
+        has_free_in_lots = any(
+            isinstance(ln, dict) and bool(ln.get("isFreeItem"))
+            for ln in sale_lots
+        )
         for ln in sale_lots:
             if isinstance(ln, dict):
                 _append_line(ln, force_free=False)
-        for pln in promo_details:
-            if isinstance(pln, dict):
-                _append_line(pln, force_free=True)
+        if not has_free_in_lots:
+            for pln in promo_details:
+                if isinstance(pln, dict):
+                    _append_line(pln, force_free=True)
 
         return lines_out
 

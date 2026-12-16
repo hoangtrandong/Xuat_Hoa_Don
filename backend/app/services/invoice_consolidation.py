@@ -405,6 +405,24 @@ def consolidate_dms_orders_for_invoicing(
     rec_excl_other_comp_promo_qty = 0.0
     rec_excl_other_comp_amount = 0.0
 
+    def _compute_line_net_amount(raw_dict: dict[str, Any], q: float, pr: float, dc: float) -> float:
+        net_field = _to_float(raw_dict.get("Thành tiền"), 0.0)
+        gross_field = _to_float(
+            raw_dict.get("Giá trị") or raw_dict.get("amount") or raw_dict.get("totalValue"),
+            0.0,
+        )
+        if net_field > 0:
+            # "Thành tiền" do connector lưu đã là số sau khi trừ "Số tiền CK" -> tránh trừ chiết khấu 2 lần
+            if dc > 0 and gross_field > 0 and abs((gross_field - dc) - net_field) <= 2.0:
+                return round(net_field, 2)
+            if dc > 0 and gross_field <= 0 and q > 0 and pr > 0 and abs((q * pr - dc) - net_field) <= 2.0:
+                return round(net_field, 2)
+            if dc > 0 and gross_field > 0 and abs(gross_field - net_field) <= 2.0:
+                return max(0.0, round(gross_field - dc, 2))
+            return round(net_field, 2)
+        line_amt = gross_field if gross_field > 0 else round(q * pr, 2)
+        return max(0.0, round(line_amt - dc, 2))
+
     def _extract_line_metrics(raw_dict: dict[str, Any]) -> tuple[float, float, float]:
         q = _to_float(raw_dict.get("Số lượng") or raw_dict.get("quantity"), 0.0)
         pq = _to_float(raw_dict.get("Số lượng KM") or raw_dict.get("promotionQuantity"), 0.0)
@@ -416,8 +434,7 @@ def consolidate_dms_orders_for_invoicing(
         dc = _to_float(raw_dict.get("Số tiền CK") or raw_dict.get("discountAmount"), 0.0)
         amt = 0.0
         if q > 0 or rv > 0:
-            line_amt = rv if rv > 0 else round(q * pr, 2)
-            amt = max(0.0, round(line_amt - dc, 2))
+            amt = _compute_line_net_amount(raw_dict, q, pr, dc)
         return q, pq, amt
 
     # 4. Gom nhóm theo (company_id, identity_type, identity_value)
@@ -814,8 +831,7 @@ def consolidate_dms_orders_for_invoicing(
         promo_name = str(raw.get("Tên CTKM") or raw.get("promotionName") or "").strip()
 
         if qty > 0 or raw_val > 0:
-            line_amount = raw_val if raw_val > 0 else round(qty * price, 2)
-            net_before_tax = max(0.0, round(line_amount - discount, 2))
+            net_amount = _compute_line_net_amount(raw, qty, price, discount)
             # Lấy thuế suất VAT: ưu tiên trên SP xuất hóa đơn -> SKU CQT -> mặc định
             sku_vat = (
                 resolved_ip.vat_rate
@@ -826,6 +842,12 @@ def consolidate_dms_orders_for_invoicing(
                 grp["missing_vat_rates"].add(cqt_sku or raw_prod_code or "(Trống)")
             is_vat_exempt = sku_vat is not None and float(sku_vat) < 0
             line_vat_rate = 0.0 if is_vat_exempt else (float(sku_vat) if sku_vat is not None else float(default_vat_rate))
+            # Giá bán trên DMS Gấu Đỏ (AsiaFoods) đã bao gồm VAT -> quy đổi về tiền trước thuế để cộng VAT ra đúng Tổng thanh toán
+            is_vat_inclusive_supplier = sup_code in ("GAUDO", "GAU_DO", "ASIAFOODS")
+            if is_vat_inclusive_supplier and line_vat_rate > 0:
+                net_before_tax = round(net_amount / (1.0 + line_vat_rate / 100.0), 2)
+            else:
+                net_before_tax = net_amount
             item_key = f"{cqt_sku}::{cqt_unit}::{line_vat_rate}::SALE"
             if item_key not in grp["items_acc"]:
                 grp["items_acc"][item_key] = {

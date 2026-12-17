@@ -1142,10 +1142,6 @@ def consolidate_dms_orders_for_invoicing(
         grand_payment += grp_payment
 
         require_bank_transfer = round(grp_payment, 2) >= 20_000_000.0
-        if require_bank_transfer:
-            grp["warnings"].add(
-                "Tổng thanh toán >= 20.000.000đ: Bắt buộc thanh toán không dùng tiền mặt (CK) để đủ điều kiện khấu trừ thuế GTGT."
-            )
 
         result_groups.append(
             {

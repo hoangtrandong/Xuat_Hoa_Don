@@ -339,3 +339,46 @@ def test_migrate_legacy_vinamilk_customer_codes_merges_and_renames(seeded_db):
     assert grp_hang is not None
     assert grp_hang["is_valid"] is True
     assert grp_hang["customer_codes"] == ["0CR"]
+
+
+def test_reconciliation_matches_for_vat_inclusive_gaudo_orders(seeded_db):
+    """Đơn Gấu Đỏ (AsiaFoods) có giá DMS đã gồm VAT phải được quy về trước thuế đồng nhất ở cả 2 vế đối soát."""
+    db, dist, d = seeded_db
+    db.add(
+        VinamilkOrderSnapshot(
+            remote_key="k_gaudo_vat_1",
+            order_number="IN900001",
+            customer_code="KH01",
+            customer_name="Tạp hóa Minh",
+            product_code="SKU001",
+            product_name="Mì Gấu Đỏ",
+            sync_source="GAUDO",
+            processing_status="NCC:GAUDO",
+            order_created_date=d,
+            delivery_date=d,
+            synced_from=d,
+            synced_to=d,
+            raw_payload={
+                "Nguồn đồng bộ": "GAUDO",
+                "Nhà cung cấp": "GAUDO",
+                "Số lượng": 10,
+                "Giá bán": 10800,
+                "Thành tiền": 108000,
+            },
+        )
+    )
+    db.commit()
+
+    res = consolidate_dms_orders_for_invoicing(
+        db,
+        from_date=d,
+        to_date=d,
+        distributor_id=dist.id,
+        default_vat_rate=8.0,
+    )
+    rec = res["reconciliation"]
+    assert rec["is_matched"] is True
+    assert rec["diff_sale_qty"] == 0
+    assert rec["diff_promo_qty"] == 0
+    assert rec["diff_before_tax"] == 0
+    assert rec["dms_total_before_tax"] == rec["invoice_before_tax"]

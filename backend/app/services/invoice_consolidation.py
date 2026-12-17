@@ -437,6 +437,20 @@ def consolidate_dms_orders_for_invoicing(
             amt = _compute_line_net_amount(raw_dict, q, pr, dc)
         return q, pq, amt
 
+    def _convert_amount_to_before_tax(
+        amount: float,
+        supplier_code_upper: str,
+        sku_vat_val: float | None,
+    ) -> float:
+        """Quy đổi thành tiền về trước thuế cho các NCC có giá DMS đã bao gồm VAT (VD: Gấu Đỏ / AsiaFoods)."""
+        if amount == 0.0 or supplier_code_upper not in ("GAUDO", "GAU_DO", "ASIAFOODS"):
+            return amount
+        is_exempt = sku_vat_val is not None and float(sku_vat_val) < 0
+        vat_r = 0.0 if is_exempt else (float(sku_vat_val) if sku_vat_val is not None else float(default_vat_rate))
+        if vat_r > 0:
+            return round(amount / (1.0 + vat_r / 100.0), 2)
+        return amount
+
     # 4. Gom nhóm theo (company_id, identity_type, identity_value)
     groups_acc: dict[str, dict[str, Any]] = {}
     companies_seen: dict[int, dict[str, Any]] = {}
@@ -471,17 +485,44 @@ def consolidate_dms_orders_for_invoicing(
             continue
 
         m_qty, m_promo_qty, m_net_amt = _extract_line_metrics(raw)
+        raw_prod_code_pre = (snap.product_code or "").strip().upper()
+        pre_prod_for_vat = prod_map.get(raw_prod_code_pre)
+        pre_npp_sku_for_vat = (
+            ((pre_prod_for_vat._npp_code or pre_prod_for_vat.sku) if pre_prod_for_vat else raw_prod_code_pre)
+            .strip()
+            .upper()
+        )
+        pre_dp_for_vat = (
+            dms_product_map.get((raw_prod_code_pre, company_id))
+            or dms_product_map.get((raw_prod_code_pre, None))
+            or dms_product_map.get((pre_npp_sku_for_vat, None))
+        )
+        pre_ip_for_vat: InvoiceProduct | None = None
+        if pre_dp_for_vat is not None:
+            if pre_dp_for_vat.invoice_product is not None:
+                pre_ip_for_vat = pre_dp_for_vat.invoice_product
+            elif (pre_dp_for_vat.invoice_product_code or "").strip():
+                pre_ip_for_vat = invoice_product_by_code.get(pre_dp_for_vat.invoice_product_code.strip().upper())
+        if pre_ip_for_vat is None and pre_prod_for_vat is not None and pre_prod_for_vat.invoice_product is not None:
+            pre_ip_for_vat = pre_prod_for_vat.invoice_product
+        est_sku_vat = (
+            pre_ip_for_vat.vat_rate
+            if (pre_ip_for_vat is not None and pre_ip_for_vat.vat_rate is not None)
+            else (pre_prod_for_vat.vat_rate if (pre_prod_for_vat is not None and pre_prod_for_vat.vat_rate is not None) else None)
+        )
+        m_net_amt_before_tax = _convert_amount_to_before_tax(m_net_amt, sup_code, est_sku_vat)
+
         rec_dms_orders.add(order_num)
         rec_dms_sale_qty += m_qty
         rec_dms_promo_qty += m_promo_qty
-        rec_dms_before_tax += m_net_amt
+        rec_dms_before_tax += m_net_amt_before_tax
 
         if exclude_invoiced and order_num in invoiced_orders:
             rec_excl_invoiced_orders.add(order_num)
             rec_excl_invoiced_lines += 1
             rec_excl_invoiced_sale_qty += m_qty
             rec_excl_invoiced_promo_qty += m_promo_qty
-            rec_excl_invoiced_amount += m_net_amt
+            rec_excl_invoiced_amount += m_net_amt_before_tax
             continue
 
         cust_code_raw = (snap.customer_code or "").strip()
@@ -535,7 +576,7 @@ def consolidate_dms_orders_for_invoicing(
             rec_excl_non_inv_orders.add(order_num)
             rec_excl_non_inv_sale_qty += m_qty
             rec_excl_non_inv_promo_qty += m_promo_qty
-            rec_excl_non_inv_amount += m_net_amt
+            rec_excl_non_inv_amount += m_net_amt_before_tax
             if len(rec_excl_non_inv_details) < 200:
                 rec_excl_non_inv_details.append(
                     {
@@ -544,7 +585,7 @@ def consolidate_dms_orders_for_invoicing(
                         "product_name": snap.product_name or str(raw.get("Tên sản phẩm") or raw.get("Sản phẩm") or ""),
                         "sale_qty": round(m_qty, 4),
                         "promo_qty": round(m_promo_qty, 4),
-                        "amount": round(m_net_amt, 2),
+                        "amount": round(m_net_amt_before_tax, 2),
                     }
                 )
             continue
@@ -624,7 +665,7 @@ def consolidate_dms_orders_for_invoicing(
             rec_excl_other_comp_lines += 1
             rec_excl_other_comp_sale_qty += m_qty
             rec_excl_other_comp_promo_qty += m_promo_qty
-            rec_excl_other_comp_amount += m_net_amt
+            rec_excl_other_comp_amount += m_net_amt_before_tax
             continue
 
         if comp is not None:
@@ -851,6 +892,8 @@ def consolidate_dms_orders_for_invoicing(
             else:
                 net_before_tax = net_amount
                 discount_before_tax = discount
+            if abs(net_before_tax - m_net_amt_before_tax) > 1e-6:
+                rec_dms_before_tax += net_before_tax - m_net_amt_before_tax
             item_key = f"{cqt_sku}::{cqt_unit}::{line_vat_rate}::SALE"
             if item_key not in grp["items_acc"]:
                 grp["items_acc"][item_key] = {

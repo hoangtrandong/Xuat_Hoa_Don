@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
-import { formatDateTime, formatNumber } from "@/lib/format";
+import { formatDateTime, formatNumber, splitCartons } from "@/lib/format";
 import { useDistributorContext } from "@/lib/distributor-context";
 
 const DO_STATUS_LABELS: Record<string, string> = {
@@ -442,8 +442,9 @@ export default function DeliveryOrderDetailModal({
     const rowsHtml = aggregatedSkuRows
       .map((r, i) => {
         const isCartonUnit = /thùng|thung|carton|ctn/i.test(r.unit_name || "");
-        const cartons = r.boxes_per_carton > 1 ? Math.floor(r.quantity / r.boxes_per_carton) : isCartonUnit ? r.quantity : 0;
-        const loose = r.boxes_per_carton > 1 ? r.quantity % r.boxes_per_carton : isCartonUnit ? 0 : r.quantity;
+        const { cartons: calcCartons, loose: calcLoose } = splitCartons(r.quantity, r.boxes_per_carton);
+        const cartons = r.boxes_per_carton > 1 ? calcCartons : isCartonUnit ? r.quantity : 0;
+        const loose = r.boxes_per_carton > 1 ? calcLoose : isCartonUnit ? 0 : r.quantity;
         const promoTag =
           r.sale_qty === 0 && r.promo_qty > 0
             ? ' <span style="background:#dcfce7;color:#166534;padding:1px 4px;border-radius:3px;font-size:10px;font-weight:bold">Hàng KM</span>'
@@ -642,7 +643,7 @@ export default function DeliveryOrderDetailModal({
                 className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-700"
               >
                 <Scissors size={11} />
-                {splitMode ? "Hủy tách DO" : "Tách DO"}
+                {splitMode ? "Đóng tách DO" : "Tách DO"}
               </button>
             )}
           </div>
@@ -656,38 +657,96 @@ export default function DeliveryOrderDetailModal({
                       <th className="px-2 py-1">Đơn gốc</th>
                       <th className="px-2 py-1">Mã NPP</th>
                       <th className="px-2 py-1">Sản phẩm</th>
-                      <th className="px-2 py-1 text-center">SL Hiện có</th>
+                      <th className="px-2 py-1 text-center">SL Hiện có (Thùng/Lẻ)</th>
+                      <th className="px-2 py-1 text-right">Thực thu</th>
                       <th className="px-2 py-1 text-center">SL Tách sang DO mới</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {record.items.map((it) => (
-                      <tr
-                        key={it.id}
-                        className="border-b border-slate-100 text-[11px] even:bg-amber-50/40"
-                      >
-                        <td className="px-2 py-1 font-mono text-[10px] text-slate-500">
-                          {it.source_order_number || "—"}
-                        </td>
-                        <td className="px-2 py-1 font-mono font-semibold text-slate-700">{it.sku}</td>
-                        <td className="px-2 py-1 text-slate-800">{it.product_name}</td>
-                        <td className="px-2 py-1 text-center font-semibold">{it.quantity}</td>
-                        <td className="px-2 py-1 text-center">
-                          <input
-                            type="number"
-                            min={0}
-                            max={it.quantity}
-                            value={splitQtyMap[it.id] ?? 0}
-                            onChange={(e) => {
-                              const v = Math.max(0, Math.min(it.quantity, Number(e.target.value) || 0));
-                              setSplitQtyMap((prev) => ({ ...prev, [it.id]: v }));
-                            }}
-                            className="w-20 rounded border border-slate-300 px-1.5 py-0.5 text-center text-xs font-bold"
-                          />
-                        </td>
-                      </tr>
-                    ))}
+                    {record.items.map((it) => {
+                      const isPromoRow =
+                        (Number(it.sale_qty || 0) === 0 && Number(it.promo_qty || 0) > 0) ||
+                        (Number(it.amount || 0) === 0 && Number(it.unit_price || 0) === 0);
+                      const bpc = Number(it.boxes_per_carton || 0);
+                      const { cartons: cQty, loose: lQty } = splitCartons(it.quantity, bpc);
+                      return (
+                        <tr
+                          key={it.id}
+                          className="border-b border-slate-100 text-[11px] even:bg-amber-50/40"
+                        >
+                          <td className="px-2 py-1 font-mono text-[10px] text-slate-500">
+                            {it.source_order_number || "—"}
+                          </td>
+                          <td className="px-2 py-1 font-mono font-semibold text-slate-700">{it.sku}</td>
+                          <td className="px-2 py-1 text-slate-800">
+                            <span>{it.product_name}</span>
+                            {isPromoRow && (
+                              <span className="ml-1.5 inline-block rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">
+                                Hàng KM
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-2 py-1 text-center font-semibold">
+                            <div>{formatNumber(it.quantity)}</div>
+                            {bpc > 1 && (
+                              <div className="text-[9px] font-normal text-slate-500">
+                                {cQty}T {lQty > 0 ? `${lQty} lẻ` : ""} (1T={bpc})
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-2 py-1 text-right font-medium text-slate-700">
+                            {formatNumber(it.amount)}
+                          </td>
+                          <td className="px-2 py-1 text-center">
+                            <input
+                              type="number"
+                              min={0}
+                              max={it.quantity}
+                              value={splitQtyMap[it.id] ?? 0}
+                              onChange={(e) => {
+                                const v = Math.max(0, Math.min(it.quantity, Number(e.target.value) || 0));
+                                setSplitQtyMap((prev) => ({ ...prev, [it.id]: v }));
+                              }}
+                              className="w-20 rounded border border-slate-300 px-1.5 py-0.5 text-center text-xs font-bold"
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
+                  {(() => {
+                    let moveQtyTotal = 0;
+                    let moveAmtTotal = 0;
+                    for (const it of record.items) {
+                      const mq = Number(splitQtyMap[it.id] ?? 0);
+                      if (mq > 0 && it.quantity > 0) {
+                        moveQtyTotal += mq;
+                        moveAmtTotal += mq === it.quantity
+                          ? Number(it.amount || 0)
+                          : Math.round((Number(it.amount || 0) * mq / it.quantity) * 100) / 100;
+                      }
+                    }
+                    const remQtyTotal = Math.max(0, Number(record.total_qty || 0) - moveQtyTotal);
+                    const remAmtTotal = Math.max(0, Math.round((Number(record.total_amount || 0) - moveAmtTotal) * 100) / 100);
+                    return (
+                      <tfoot className="border-t border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-700">
+                        <tr>
+                          <td colSpan={3} className="px-2 py-1.5">
+                            Xem trước: Còn lại DO gốc{" "}
+                            <span className="font-bold text-slate-900">
+                              {formatNumber(remQtyTotal)} SP · {formatNumber(remAmtTotal)} đ
+                            </span>
+                          </td>
+                          <td colSpan={3} className="px-2 py-1.5 text-right text-amber-800">
+                            Tách sang DO mới:{" "}
+                            <span className="font-bold">
+                              {formatNumber(moveQtyTotal)} SP · {formatNumber(moveAmtTotal)} đ
+                            </span>
+                          </td>
+                        </tr>
+                      </tfoot>
+                    );
+                  })()}
                 </table>
                 <div className="rounded border border-amber-200 bg-amber-50/70 px-2.5 py-1.5">
                   <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-amber-900">
@@ -743,8 +802,9 @@ export default function DeliveryOrderDetailModal({
                 <tbody>
                   {aggregatedSkuRows.map((r) => {
                     const isCartonUnit = /thùng|thung|carton|ctn/i.test(r.unit_name || "");
-                    const cartons = r.boxes_per_carton > 1 ? Math.floor(r.quantity / r.boxes_per_carton) : isCartonUnit ? r.quantity : 0;
-                    const loose = r.boxes_per_carton > 1 ? r.quantity % r.boxes_per_carton : isCartonUnit ? 0 : r.quantity;
+                    const { cartons: calcCartons, loose: calcLoose } = splitCartons(r.quantity, r.boxes_per_carton);
+                    const cartons = r.boxes_per_carton > 1 ? calcCartons : isCartonUnit ? r.quantity : 0;
+                    const loose = r.boxes_per_carton > 1 ? calcLoose : isCartonUnit ? 0 : r.quantity;
                     const isPromoOnly = r.sale_qty === 0 && r.promo_qty > 0;
                     return (
                       <tr

@@ -939,10 +939,39 @@ def split_delivery_order(
     new_total_qty = 0
     new_total_amt = 0.0
     for it, mq in move_plan:
+        orig_qty = int(it.quantity or 0)
+        orig_sale = int(it.sale_qty or 0)
+        orig_promo = int(it.promo_qty or 0)
+        orig_disc = round(float(it.discount_amount or 0), 2)
+        orig_amt = round(float(it.amount or 0), 2)
         unit_p = float(it.unit_price or 0)
-        if unit_p <= 0 and it.quantity > 0:
-            unit_p = float(it.amount or 0) / it.quantity
-        move_amt = round(unit_p * mq, 2)
+        if unit_p <= 0 and orig_qty > 0 and orig_amt > 0:
+            unit_p = (orig_amt + orig_disc) / orig_qty
+
+        if mq == orig_qty:
+            move_sale = orig_sale
+            move_promo = orig_promo
+            move_disc = orig_disc
+            move_amt = orig_amt
+        else:
+            ratio = mq / orig_qty if orig_qty > 0 else 0.0
+            if orig_sale == 0 and orig_promo > 0:
+                move_sale = 0
+                move_promo = mq
+            elif orig_promo == 0 and orig_sale > 0:
+                move_sale = mq
+                move_promo = 0
+            elif orig_sale + orig_promo > 0:
+                move_sale = min(orig_sale, max(0, int(round(orig_sale * ratio))))
+                move_promo = min(orig_promo, max(0, mq - move_sale))
+                if move_sale + move_promo < mq:
+                    move_sale += mq - (move_sale + move_promo)
+            else:
+                move_sale = mq
+                move_promo = 0
+            move_disc = round(orig_disc * ratio, 2)
+            move_amt = round(orig_amt * ratio, 2)
+
         db.add(DeliveryOrderItem(
             delivery_order_id=new_do.id,
             source_order_number=it.source_order_number,
@@ -950,8 +979,11 @@ def split_delivery_order(
             sku=it.sku,
             product_name=it.product_name,
             boxes_per_carton=it.boxes_per_carton,
+            sale_qty=move_sale,
+            promo_qty=move_promo,
             quantity=mq,
             unit_price=round(unit_p, 2),
+            discount_amount=move_disc,
             amount=move_amt,
         ))
         new_total_qty += mq
@@ -962,12 +994,15 @@ def split_delivery_order(
         mo["qty"] += mq
         mo["amt"] = round(mo["amt"] + move_amt, 2)
 
-        rem_qty = it.quantity - mq
+        rem_qty = orig_qty - mq
         if rem_qty == 0:
             db.delete(it)
         else:
             it.quantity = rem_qty
-            it.amount = max(0.0, round(float(it.amount or 0) - move_amt, 2))
+            it.sale_qty = max(0, orig_sale - move_sale)
+            it.promo_qty = max(0, orig_promo - move_promo)
+            it.discount_amount = max(0.0, round(orig_disc - move_disc, 2))
+            it.amount = max(0.0, round(orig_amt - move_amt, 2))
 
     orig_src_by_num = {s.order_number: s for s in orig.sources}
     for ord_num, stat in moved_orders.items():

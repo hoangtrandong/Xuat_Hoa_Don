@@ -3268,6 +3268,74 @@ class GdtInteractiveLoginSyncRequest(BaseModel):
     password: str | None = None
 
 
+def _inspect_gdt_bearer_token(
+    bearer_token: str | None,
+    token_updated_at: datetime | None,
+) -> dict[str, Any]:
+    """Giải mã hạn sử dụng (exp) từ JWT Bearer Token Cổng Thuế GDT (fallback token_updated_at + 24h)."""
+    import base64
+    import json as _json
+    from datetime import timedelta, timezone
+
+    raw = (bearer_token or "").strip()
+    if not raw:
+        return {
+            "token_status": "MISSING",
+            "token_is_expired": False,
+            "token_expires_at": None,
+            "token_remaining_seconds": None,
+        }
+
+    jwt_str = raw[7:].strip() if raw.lower().startswith("bearer ") else raw
+    expires_dt: datetime | None = None
+    parts = jwt_str.split(".")
+    if len(parts) == 3 and parts[1]:
+        try:
+            padded = parts[1] + "=" * ((4 - len(parts[1]) % 4) % 4)
+            payload_bytes = base64.urlsafe_b64decode(padded.encode("ascii"))
+            payload_obj = _json.loads(payload_bytes.decode("utf-8"))
+            exp_val = payload_obj.get("exp") if isinstance(payload_obj, dict) else None
+            if isinstance(exp_val, (int, float)) and exp_val > 0:
+                expires_dt = datetime.fromtimestamp(float(exp_val), tz=timezone.utc)
+        except Exception:
+            expires_dt = None
+
+    if expires_dt is None and token_updated_at is not None:
+        base_dt = (
+            token_updated_at
+            if token_updated_at.tzinfo is not None
+            else token_updated_at.replace(tzinfo=timezone.utc)
+        )
+        expires_dt = base_dt + timedelta(hours=24)
+
+    if expires_dt is None:
+        return {
+            "token_status": "VALID",
+            "token_is_expired": False,
+            "token_expires_at": None,
+            "token_remaining_seconds": None,
+        }
+
+    now_utc = datetime.now(timezone.utc)
+    remaining_seconds = int((expires_dt - now_utc).total_seconds())
+    if remaining_seconds <= 0:
+        status_code = "EXPIRED"
+        is_expired = True
+    elif remaining_seconds <= 7200:
+        status_code = "EXPIRING_SOON"
+        is_expired = False
+    else:
+        status_code = "VALID"
+        is_expired = False
+
+    return {
+        "token_status": status_code,
+        "token_is_expired": is_expired,
+        "token_expires_at": expires_dt.isoformat(),
+        "token_remaining_seconds": remaining_seconds,
+    }
+
+
 @router.get("/purchase-invoices/credentials")
 def get_gdt_credentials_status(
     distributor_id: int = Query(...),
@@ -3287,35 +3355,44 @@ def get_gdt_credentials_status(
             .order_by(TaxAuthorityCredential.id)
         )
     )
-    accounts = [
-        {
-            "id": cred.id,
-            "username": cred.username or "",
-            "has_password": bool(cred.encrypted_password),
-            "has_bearer_token": bool(cred.bearer_token and cred.bearer_token.strip()),
-            "token_preview": (
-                f"{cred.bearer_token[:28]}..."
-                if cred.bearer_token and len(cred.bearer_token) > 28
-                else (cred.bearer_token or "")
-            ),
-            "token_updated_at": (
-                cred.token_updated_at.isoformat() if cred.token_updated_at else None
-            ),
-            "last_synced_at": cred.last_synced_at.isoformat() if cred.last_synced_at else None,
-            "invoice_count": db.scalar(
-                select(func.count(PurchaseInvoice.id)).where(
-                    PurchaseInvoice.tax_credential_id == cred.id
+    accounts = []
+    for cred in credentials:
+        token_info = _inspect_gdt_bearer_token(cred.bearer_token, cred.token_updated_at)
+        accounts.append(
+            {
+                "id": cred.id,
+                "username": cred.username or "",
+                "has_password": bool(cred.encrypted_password),
+                "has_bearer_token": bool(cred.bearer_token and cred.bearer_token.strip()),
+                "token_preview": (
+                    f"{cred.bearer_token[:28]}..."
+                    if cred.bearer_token and len(cred.bearer_token) > 28
+                    else (cred.bearer_token or "")
+                ),
+                "token_updated_at": (
+                    cred.token_updated_at.isoformat() if cred.token_updated_at else None
+                ),
+                "last_synced_at": cred.last_synced_at.isoformat() if cred.last_synced_at else None,
+                "invoice_count": db.scalar(
+                    select(func.count(PurchaseInvoice.id)).where(
+                        PurchaseInvoice.tax_credential_id == cred.id
+                    )
                 )
-            )
-            or 0,
-        }
-        for cred in credentials
+                or 0,
+                **token_info,
+            }
+        )
+    expired_usernames = [
+        account["username"]
+        for account in accounts
+        if account.get("token_is_expired") and account.get("username")
     ]
     return {
         "distributor_id": effective_dist_id,
         "distributor_name": dist.name,
         "username": accounts[0]["username"] if accounts else (dist.tax_code or ""),
         "accounts": accounts,
+        "expired_usernames": expired_usernames,
         "has_bearer_token": any(account["has_bearer_token"] for account in accounts),
         "last_synced_at": max(
             (account["last_synced_at"] for account in accounts if account["last_synced_at"]),

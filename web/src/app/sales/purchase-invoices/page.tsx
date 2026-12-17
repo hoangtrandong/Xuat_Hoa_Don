@@ -51,6 +51,7 @@ interface CredentialStatus {
   has_bearer_token: boolean;
   last_synced_at: string | null;
   accounts: TaxAccount[];
+  expired_usernames?: string[];
 }
 
 interface TaxAccount {
@@ -62,6 +63,19 @@ interface TaxAccount {
   token_updated_at: string | null;
   last_synced_at: string | null;
   invoice_count: number;
+  token_status?: "VALID" | "EXPIRING_SOON" | "EXPIRED" | "MISSING";
+  token_is_expired?: boolean;
+  token_expires_at?: string | null;
+  token_remaining_seconds?: number | null;
+}
+
+function formatTokenRemaining(seconds?: number | null): string {
+  if (seconds == null || seconds <= 0) return "";
+  const totalMinutes = Math.floor(seconds / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours > 0) return `${hours}g ${minutes}p`;
+  return `${Math.max(1, minutes)}p`;
 }
 
 interface SyncErrorItem {
@@ -531,6 +545,7 @@ export default function PurchaseInvoicesPage() {
   const openAuthModal = useCallback((accountId?: number) => {
     const account =
       credStatus?.accounts.find((item) => item.id === accountId) ??
+      credStatus?.accounts.find((item) => item.token_is_expired) ??
       credStatus?.accounts[0];
     setActiveTaxCredentialId(account?.id ?? null);
     setAuthUsername(account?.username ?? "");
@@ -1405,10 +1420,24 @@ export default function PurchaseInvoicesPage() {
             <button
               type="button"
               onClick={() => openAuthModal()}
-              className="inline-flex items-center gap-1 rounded bg-white/10 hover:bg-white/20 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold text-white transition-colors ${
+                (credStatus?.expired_usernames?.length ?? 0) > 0
+                  ? "bg-red-600 hover:bg-red-700 ring-1 ring-red-300"
+                  : "bg-white/10 hover:bg-white/20"
+              }`}
+              title={
+                (credStatus?.expired_usernames?.length ?? 0) > 0
+                  ? `Token CQT đã hết hạn: ${credStatus?.expired_usernames?.join(", ")} — bấm để đăng nhập lại`
+                  : "Mở xác thực Cổng Thuế / Token CQT"
+              }
             >
               <KeyRound size={12} />
               Mở Web Thuế / Token CQT
+              {(credStatus?.expired_usernames?.length ?? 0) > 0 && (
+                <span className="ml-0.5 rounded bg-white px-1.5 py-0.2 text-[10px] font-bold text-red-700">
+                  {credStatus?.expired_usernames?.length} hết hạn
+                </span>
+              )}
             </button>
 
             {syncing && !syncProgress.open && (
@@ -2597,12 +2626,21 @@ export default function PurchaseInvoicesPage() {
                       const accountErr = bannerMsg?.errors?.find(
                         (e) => e.credential_id === account.id || e.username === account.username
                       );
+                      const isExpired = Boolean(account.token_is_expired || account.token_status === "EXPIRED");
+                      const isExpiringSoon = account.token_status === "EXPIRING_SOON";
+                      const remainingLabel = formatTokenRemaining(account.token_remaining_seconds);
                       return (
                         <div
                           key={account.id}
                           className={`flex items-center justify-between gap-2 rounded border px-2 py-1.5 ${
-                            accountErr
-                              ? "border-red-300 bg-red-50/70"
+                            accountErr || isExpired
+                              ? account.id === activeTaxCredentialId
+                                ? "border-red-500 bg-red-50 ring-1 ring-red-400"
+                                : "border-red-300 bg-red-50/70"
+                              : isExpiringSoon
+                              ? account.id === activeTaxCredentialId
+                                ? "border-amber-500 bg-amber-50 ring-1 ring-amber-400"
+                                : "border-amber-300 bg-amber-50/70"
                               : account.id === activeTaxCredentialId
                               ? "border-sky-500 bg-sky-50"
                               : "border-slate-200 bg-slate-50"
@@ -2618,26 +2656,48 @@ export default function PurchaseInvoicesPage() {
                             }}
                             className="min-w-0 flex-1 text-left"
                           >
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-mono text-[11px] font-bold text-slate-800">
                                 {account.username}
                               </span>
-                              {accountErr && (
+                              {accountErr ? (
                                 <span className="rounded bg-red-100 px-1 py-0.5 text-[9px] font-bold text-red-700 border border-red-300">
                                   Lỗi đồng bộ
                                 </span>
-                              )}
+                              ) : isExpired ? (
+                                <span className="rounded bg-red-100 px-1 py-0.5 text-[9px] font-bold text-red-700 border border-red-300">
+                                  Hết hạn token
+                                </span>
+                              ) : isExpiringSoon ? (
+                                <span className="rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold text-amber-800 border border-amber-300">
+                                  Sắp hết hạn
+                                </span>
+                              ) : !account.has_bearer_token ? (
+                                <span className="rounded bg-slate-200 px-1 py-0.5 text-[9px] font-semibold text-slate-700">
+                                  Chưa đăng nhập
+                                </span>
+                              ) : null}
                             </div>
                             <div className="text-[10px] text-slate-500 truncate">
                               {accountErr ? (
                                 <span className="text-red-600 font-medium">
                                   {accountErr.reason || accountErr.detail}
                                 </span>
-                              ) : (
+                              ) : isExpired ? (
+                                <span className="text-red-600 font-medium">
+                                  {account.invoice_count} hóa đơn · Token đã hết hạn — cần đăng nhập lại
+                                </span>
+                              ) : isExpiringSoon ? (
+                                <span className="text-amber-700 font-medium">
+                                  {account.invoice_count} hóa đơn · Còn {remainingLabel}
+                                </span>
+                              ) : account.has_bearer_token ? (
                                 <>
                                   {account.invoice_count} hóa đơn ·{" "}
-                                  {account.has_bearer_token ? "Đã có token" : "Chưa có token"}
+                                  {remainingLabel ? `Còn hạn (${remainingLabel})` : "Đã có token"}
                                 </>
+                              ) : (
+                                <>{account.invoice_count} hóa đơn · Chưa có token</>
                               )}
                             </div>
                           </button>
@@ -2672,9 +2732,22 @@ export default function PurchaseInvoicesPage() {
                     Cách 1: Dán Bearer Token hoặc Lệnh cURL từ Cổng Thuế (Khuyến nghị)
                   </label>
                   {activeTaxAccount?.has_bearer_token && (
-                    <span className="text-[10px] text-emerald-700 font-semibold bg-emerald-100 px-2 py-0.5 rounded">
-                      Đã có Token ({activeTaxAccount.token_preview})
-                    </span>
+                    activeTaxAccount.token_is_expired || activeTaxAccount.token_status === "EXPIRED" ? (
+                      <span className="text-[10px] text-red-700 font-bold bg-red-100 border border-red-300 px-2 py-0.5 rounded">
+                        Token đã hết hạn — cần đăng nhập lại
+                      </span>
+                    ) : activeTaxAccount.token_status === "EXPIRING_SOON" ? (
+                      <span className="text-[10px] text-amber-800 font-semibold bg-amber-100 border border-amber-300 px-2 py-0.5 rounded">
+                        Sắp hết hạn ({formatTokenRemaining(activeTaxAccount.token_remaining_seconds)})
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-emerald-700 font-semibold bg-emerald-100 px-2 py-0.5 rounded">
+                        {formatTokenRemaining(activeTaxAccount.token_remaining_seconds)
+                          ? `Còn hạn ${formatTokenRemaining(activeTaxAccount.token_remaining_seconds)}`
+                          : "Đã có Token"}{" "}
+                        ({activeTaxAccount.token_preview})
+                      </span>
+                    )
                   )}
                 </summary>
 

@@ -20,7 +20,6 @@ import {
   Search,
   ShieldAlert,
   Trash2,
-  TrendingDown,
   Upload,
   X,
 } from "lucide-react";
@@ -892,8 +891,8 @@ export default function TaxInventoryByMstPanel({ distributorId }: { distributorI
         </div>
       )}
 
-      {/* Thống kê tổng quan (6 thẻ KPI click được) */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2 border-b border-slate-200 px-3 py-2.5 bg-slate-50/70">
+      {/* Thống kê tổng quan (5 thẻ KPI click được) */}
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2 border-b border-slate-200 px-3 py-2.5 bg-slate-50/70">
         <button
           type="button"
           onClick={() => {
@@ -949,25 +948,6 @@ export default function TaxInventoryByMstPanel({ distributorId }: { distributorI
             {formatNumber(summary?.chrono_negative_count ?? 0)}
           </div>
           <div className="text-[10px] text-orange-700">Xuất trước ngày nhập</div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setStatusFilter(statusFilter === "BELOW_COST" ? "" : "BELOW_COST");
-            setPage(1);
-          }}
-          className={`text-left rounded border px-2.5 py-2 transition-all ${
-            statusFilter === "BELOW_COST"
-              ? "border-rose-600 bg-rose-50 ring-1 ring-rose-500"
-              : "border-rose-200 bg-rose-50/60 hover:border-rose-300"
-          }`}
-        >
-          <div className="text-[10px] font-semibold uppercase text-rose-800 flex items-center gap-1">
-            <TrendingDown size={11} /> Bán dưới giá vốn
-          </div>
-          <div className="text-base font-bold text-rose-800">{formatNumber(summary?.below_cost_count ?? 0)}</div>
-          <div className="text-[10px] text-rose-700">Rủi ro ấn định TNDN</div>
         </button>
 
         <button
@@ -1334,16 +1314,6 @@ export default function TaxInventoryByMstPanel({ distributorId }: { distributorI
                         <div>
                           <span className="inline-flex items-center gap-1 rounded bg-amber-100 border border-amber-300 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
                             <AlertTriangle size={10} /> Khác ĐVT chưa quy đổi
-                          </span>
-                        </div>
-                      )}
-                      {r.is_below_cost && (
-                        <div>
-                          <span
-                            className="inline-flex items-center gap-1 rounded bg-rose-100 border border-rose-300 px-1.5 py-0.5 text-[9px] font-bold text-rose-800"
-                            title={`Đơn giá bán BQ (${formatVND(r.avg_sale_price)}) thấp hơn giá vốn BQ (${formatVND(r.avg_unit_cost)})`}
-                          >
-                            <TrendingDown size={10} /> Bán dưới giá vốn
                           </span>
                         </div>
                       )}

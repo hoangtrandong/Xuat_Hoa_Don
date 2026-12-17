@@ -67,6 +67,7 @@ class DistributorCreateRequest(BaseModel):
     address: str | None = None
     representative_name: str | None = None
     company_allocation_mode: str = "BY_CUSTOMER"  # BY_CUSTOMER | BY_PRODUCT | HYBRID_CUSTOMER_FIRST | HYBRID_PRODUCT_FIRST
+    invoice_source_mode: str = "DMS_ORDER"  # DMS_ORDER | ACTUAL_DELIVERY
     status: str = "active"
     login_username: str | None = None
     login_password: str | None = None
@@ -510,6 +511,7 @@ def list_distributors(
             "address": d.address or "",
             "representative_name": d.representative_name or "",
             "company_allocation_mode": d.company_allocation_mode or "BY_CUSTOMER",
+            "invoice_source_mode": (getattr(d, "invoice_source_mode", None) or "DMS_ORDER").upper(),
             "status": d.status,
             "login_username": user_by_dist[d.id].username if d.id in user_by_dist else d.code.lower().replace("-", "_"),
             "supplier_config_count": supplier_counts.get(d.id, 0),
@@ -546,6 +548,11 @@ def create_distributor(
         address=(payload.address or "").strip() or None,
         representative_name=(payload.representative_name or "").strip() or None,
         company_allocation_mode=(payload.company_allocation_mode or "BY_CUSTOMER").strip().upper(),
+        invoice_source_mode=(
+            "ACTUAL_DELIVERY"
+            if (payload.invoice_source_mode or "").strip().upper() == "ACTUAL_DELIVERY"
+            else "DMS_ORDER"
+        ),
         status=payload.status or "active",
     )
     db.add(dist)
@@ -638,6 +645,11 @@ def update_distributor(
     dist.address = (payload.address or "").strip() or None
     dist.representative_name = (payload.representative_name or "").strip() or None
     dist.company_allocation_mode = (payload.company_allocation_mode or "BY_CUSTOMER").strip().upper()
+    dist.invoice_source_mode = (
+        "ACTUAL_DELIVERY"
+        if (payload.invoice_source_mode or "").strip().upper() == "ACTUAL_DELIVERY"
+        else "DMS_ORDER"
+    )
     dist.status = payload.status or "active"
     dist_user = _ensure_distributor_account(
         db,

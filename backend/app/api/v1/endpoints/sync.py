@@ -83,6 +83,14 @@ def _is_admin_user(user: User | None) -> bool:
     return any((getattr(r, "name", None) or "").strip().lower() == "admin" for r in roles)
 
 
+def _is_approver_user(user: User | None) -> bool:
+    if _is_admin_user(user):
+        return True
+    roles = getattr(user, "roles", None) or []
+    allowed = {"admin", "superadmin", "accountant", "ketoan", "ke_toan", "manager"}
+    return any((getattr(r, "name", None) or "").strip().lower() in allowed for r in roles)
+
+
 def _enforce_today_only_for_non_admin(
     rows: list[VinamilkOrderSnapshot],
     is_admin: bool = True,
@@ -3447,6 +3455,7 @@ def get_vinamilk_order_variance_summary(
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Tổng hợp tích lũy Đơn Âm_Dương theo Nhân viên bán hàng (người thực hiện tách đơn) & Sản phẩm."""
     stmt = (
@@ -3483,7 +3492,9 @@ def get_vinamilk_order_variance_summary(
     for row in rows:
         raw = row.raw_payload if isinstance(row.raw_payload, dict) else {}
         raw_actor = (row.performed_by or raw.get("performedBy") or raw.get("Người thực hiện") or "Chưa xác định").strip()
-        actor = username_to_emp_label.get(raw_actor.lower(), raw_actor)
+        # Chuẩn hóa bỏ hậu tố "(KT duyệt: ...)" để cùng 1 NVBH không bị tách thành nhiều dòng
+        base_actor = re.sub(r"\s*\(KT duyệt:.*\)\s*$", "", raw_actor, flags=re.IGNORECASE).strip() or raw_actor
+        actor = username_to_emp_label.get(base_actor.lower(), base_actor)
         sale_qty = float(raw.get("_variance_qty") if raw.get("_variance_qty") is not None else _float_from_payload(raw, ("Lượng Âm_Dương", "Số lượng", "quantity", "qty")))
         promo_qty = float(raw.get("_variance_promo_qty") if raw.get("_variance_promo_qty") is not None else _float_from_payload(raw, ("Số lượng KM", "promotionQuantity")))
         qty = round(sale_qty + promo_qty, 4)
@@ -3608,6 +3619,11 @@ def approve_vinamilk_split_order_request(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    if not _is_approver_user(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ tài khoản Admin hoặc Kế toán mới được duyệt yêu cầu tách đơn.",
+        )
     return _approve_split_order_request(
         db,
         request_id,
@@ -3623,6 +3639,11 @@ def reject_vinamilk_split_order_request(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    if not _is_approver_user(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ tài khoản Admin hoặc Kế toán mới được từ chối yêu cầu tách đơn.",
+        )
     return _reject_split_order_request(
         db,
         request_id,

@@ -44,6 +44,7 @@ interface DistributorItem {
   address: string;
   representative_name: string;
   company_allocation_mode?: string;
+  invoice_source_mode?: string;
   status: string;
   login_username?: string;
   supplier_config_count: number;
@@ -449,6 +450,7 @@ export default function MultiTenantSupplierConfigsPage() {
     address: "",
     representative_name: "",
     company_allocation_mode: "BY_CUSTOMER",
+    invoice_source_mode: "DMS_ORDER",
     status: "active",
     login_username: "",
     login_password: "",
@@ -1286,6 +1288,7 @@ export default function MultiTenantSupplierConfigsPage() {
                     address: "",
                     representative_name: "",
                     company_allocation_mode: "BY_CUSTOMER",
+                    invoice_source_mode: "DMS_ORDER",
                     status: "active",
                     login_username: "",
                     login_password: "",
@@ -1835,6 +1838,7 @@ export default function MultiTenantSupplierConfigsPage() {
                           address: d.address,
                           representative_name: d.representative_name,
                           company_allocation_mode: d.company_allocation_mode || "BY_CUSTOMER",
+                          invoice_source_mode: d.invoice_source_mode || "DMS_ORDER",
                           status: d.status,
                           login_username: d.login_username || "",
                           login_password: "",
@@ -3029,6 +3033,19 @@ export default function MultiTenantSupplierConfigsPage() {
               <option value="BY_PRODUCT">Theo Mã Sản phẩm (tự tách đơn theo Cty quản lý của từng SKU)</option>
               <option value="HYBRID_CUSTOMER_FIRST">Kết hợp: Ưu tiên Mã Khách hàng → Fallback theo Mã Sản phẩm</option>
               <option value="HYBRID_PRODUCT_FIRST">Kết hợp: Ưu tiên Mã Sản phẩm → Fallback theo Mã Khách hàng</option>
+            </select>
+            <label className="block text-[11px] font-bold text-slate-700 mt-3 mb-1">
+              Nguồn dữ liệu lập Hóa đơn điện tử (HĐĐT)
+            </label>
+            <select
+              value={distForm.invoice_source_mode}
+              onChange={(e) =>
+                setDistForm({ ...distForm, invoice_source_mode: e.target.value })
+              }
+              className="w-full rounded-lg border border-sky-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500"
+            >
+              <option value="DMS_ORDER">Theo đơn hàng DMS (cân đối Tồn kho thuế — không phụ thuộc giao hàng)</option>
+              <option value="ACTUAL_DELIVERY">Theo lượng giao hàng thực tế (chỉ xuất HĐĐT cho DO đã xuất/giao, bỏ qua DO Bù Dương kho)</option>
             </select>
             <p className="text-[11px] text-amber-800">
               Quy định cách hệ thống tự động chọn pháp nhân xuất hóa đơn &amp; tách đơn trong màn Tổng hợp DMS.

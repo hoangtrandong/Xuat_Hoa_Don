@@ -22,6 +22,9 @@ class Distributor(Base):
     company_allocation_mode: Mapped[str] = mapped_column(
         String(30), default="BY_CUSTOMER"
     )  # BY_CUSTOMER | BY_PRODUCT | HYBRID_CUSTOMER_FIRST | HYBRID_PRODUCT_FIRST
+    invoice_source_mode: Mapped[str] = mapped_column(
+        String(30), default="DMS_ORDER"
+    )  # DMS_ORDER (theo đơn DMS & tồn kho thuế) | ACTUAL_DELIVERY (theo lượng giao hàng thực tế DO/PXK)
     status: Mapped[str] = mapped_column(String(20), default="active")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

@@ -468,3 +468,89 @@ def test_vinamilk_vat_inclusive_prices_convert_cleanly_to_pre_tax(seeded_db):
     assert item["total_amount"] == 7645752.0
     assert res2["reconciliation"]["is_matched"] is True
     assert res2["reconciliation"]["diff_before_tax"] == 0
+
+
+def test_variance_orders_excluded_and_actual_delivery_mode_filters_by_shipped_do(seeded_db):
+    """Đơn Âm_Dương luôn bị loại khỏi HĐĐT; chế độ ACTUAL_DELIVERY chỉ lấy DO đã xuất/giao và bỏ qua DO OFFSET."""
+    from app.models.inventory import DeliveryOrder, DeliveryOrderSource
+
+    db, dist, _d = seeded_db
+    d3 = date(2026, 12, 18)
+
+    # 1. Đơn Âm_Dương (SL dương) -> luôn bị chặn khỏi HĐĐT ở cả 2 chế độ
+    db.add(
+        VinamilkOrderSnapshot(
+            remote_key="k_var_block",
+            order_number="TD-VAR-01",
+            customer_code="AMDUONG-NV01",
+            customer_name="Âm Dương NV01",
+            product_code="SKU001",
+            product_name="Sữa tươi",
+            status="Đơn Âm_Dương",
+            processing_status="Đơn Âm_Dương",
+            is_synthetic=True,
+            order_created_date=d3,
+            delivery_date=d3,
+            synced_from=d3,
+            synced_to=d3,
+            raw_payload={"Số lượng": 5, "Giá bán": 108000, "Thành tiền": 540000, "_is_variance_order": True},
+        )
+    )
+    # 2. Đơn DMS đã giao thực tế (DO DELIVERED)
+    db.add(
+        VinamilkOrderSnapshot(
+            remote_key="k_real_delivered",
+            order_number="ORD-DELIV-01",
+            customer_code="KH01",
+            customer_name="Tạp hóa Minh",
+            product_code="SKU001",
+            product_name="Sữa tươi",
+            sync_source="VINAMILK",
+            order_created_date=d3,
+            delivery_date=d3,
+            synced_from=d3,
+            synced_to=d3,
+            raw_payload={"Số lượng": 2, "Giá bán": 108000, "Thành tiền": 216000},
+        )
+    )
+    # 3. Đơn DMS đã Bù Dương kho (DO OFFSET) -> không xuất HĐĐT lần 2 khi ở ACTUAL_DELIVERY
+    db.add(
+        VinamilkOrderSnapshot(
+            remote_key="k_real_offset",
+            order_number="ORD-OFFSET-01",
+            customer_code="KH01",
+            customer_name="Tạp hóa Minh",
+            product_code="SKU001",
+            product_name="Sữa tươi",
+            sync_source="VINAMILK",
+            order_created_date=d3,
+            delivery_date=d3,
+            synced_from=d3,
+            synced_to=d3,
+            raw_payload={"Số lượng": 3, "Giá bán": 108000, "Thành tiền": 324000},
+        )
+    )
+    do_deliv = DeliveryOrder(code="DO-DELIV-01", status="DELIVERED", variance_type="NORMAL")
+    do_offset = DeliveryOrder(code="DO-OFFSET-01", status="OFFSET", variance_type="POSITIVE_OFFSET")
+    db.add_all([do_deliv, do_offset])
+    db.flush()
+    db.add_all([
+        DeliveryOrderSource(delivery_order_id=do_deliv.id, order_number="ORD-DELIV-01"),
+        DeliveryOrderSource(delivery_order_id=do_offset.id, order_number="ORD-OFFSET-01"),
+    ])
+    db.commit()
+
+    # Chế độ DMS_ORDER (mặc định): chặn Đơn Âm_Dương, lấy cả ORD-DELIV-01 & ORD-OFFSET-01
+    res_dms = consolidate_dms_orders_for_invoicing(db, from_date=d3, to_date=d3, distributor_id=dist.id)
+    assert res_dms["invoice_source_mode"] == "DMS_ORDER"
+    all_orders_dms = [o for g in res_dms["groups"] for o in g["order_numbers"]]
+    assert "TD-VAR-01" not in all_orders_dms
+    assert set(all_orders_dms) == {"ORD-DELIV-01", "ORD-OFFSET-01"}
+
+    # Chế độ ACTUAL_DELIVERY: chỉ lấy ORD-DELIV-01 (loại bỏ cả Đơn Âm_Dương lẫn DO OFFSET)
+    dist.invoice_source_mode = "ACTUAL_DELIVERY"
+    db.commit()
+    res_actual = consolidate_dms_orders_for_invoicing(db, from_date=d3, to_date=d3, distributor_id=dist.id)
+    assert res_actual["invoice_source_mode"] == "ACTUAL_DELIVERY"
+    all_orders_actual = [o for g in res_actual["groups"] for o in g["order_numbers"]]
+    assert all_orders_actual == ["ORD-DELIV-01"]

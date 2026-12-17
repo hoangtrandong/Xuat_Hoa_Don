@@ -413,6 +413,28 @@ export default function DeliveryOrderDetailModal({
     }
   }
 
+  async function handleRevertOffset() {
+    if (!record) return;
+    if (!window.confirm(`Xác nhận hoàn tác Bù Dương kho cho lệnh ${record.code} về trạng thái Mới tạo (Chờ xếp xe)?`)) {
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const res = await apiFetch(`${API_URL}/delivery-orders/${record.id}/revert-offset`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail ?? "Không thể hoàn tác Bù Dương kho.");
+      onUpdated(`Đã hoàn tác Bù Dương kho cho Lệnh ${record.code} về trạng thái Chờ xếp xe.`);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Lỗi hoàn tác Bù Dương kho.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function handlePrintDO() {
     if (!record) return;
     const win = window.open("", "_blank", "width=960,height=720");
@@ -946,6 +968,16 @@ export default function DeliveryOrderDetailModal({
                   Bù Dương kho
                 </button>
               )
+            )}
+            {record.status === "OFFSET" && record.variance_type === "POSITIVE_OFFSET" && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleRevertOffset()}
+                className="rounded border border-amber-400 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:bg-slate-200"
+              >
+                Hủy Bù Dương kho (Hoàn tác)
+              </button>
             )}
             {record.variance_type === "NEGATIVE_HOLD" && record.status === "DRAFT" && (
               <button

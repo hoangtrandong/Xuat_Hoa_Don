@@ -42,6 +42,7 @@ VALID_DO_STATUSES = {
     "PARTIAL_DELIVERED",
     "FAILED",
     "CANCELLED",
+    "OFFSET",
 }
 
 
@@ -323,6 +324,8 @@ def list_pending_orders_for_do(
         .where(
             VinamilkOrderSnapshot.order_number.is_not(None),
             or_(VinamilkOrderSnapshot.returned.is_(None), VinamilkOrderSnapshot.returned.is_(False)),
+            or_(VinamilkOrderSnapshot.status.is_(None), VinamilkOrderSnapshot.status != "Đơn Âm_Dương"),
+            or_(VinamilkOrderSnapshot.processing_status.is_(None), VinamilkOrderSnapshot.processing_status != "Đơn Âm_Dương"),
         )
         .order_by(VinamilkOrderSnapshot.order_created_date.desc(), VinamilkOrderSnapshot.id.desc())
     )
@@ -425,6 +428,20 @@ def create_dos_from_orders(
     missing = [n for n in clean_nums if n.upper() not in snaps_by_order]
     if missing:
         raise ValueError(f"Không tìm thấy dữ liệu đơn hàng: {', '.join(missing)}.")
+
+    variance_orders = [
+        n
+        for n in clean_nums
+        if any(
+            (s.status or "").strip() == "Đơn Âm_Dương"
+            or (s.processing_status or "").strip() == "Đơn Âm_Dương"
+            for s in snaps_by_order.get(n.upper(), [])
+        )
+    ]
+    if variance_orders:
+        raise ValueError(
+            f"Không thể tạo Lệnh Giao Hàng cho Đơn Âm_Dương (dòng ghi sổ theo dõi): {', '.join(variance_orders)}."
+        )
 
     cust_store_map = _build_customer_store_map(db)
     product_lookup = _build_product_lookup(db)
@@ -1382,19 +1399,56 @@ def dispatch_dos_to_delivery_request(
         for it in d.items:
             items_by_src[(it.source_order_number or "").strip()].append(it)
 
-        for src in d.sources:
-            src_items = items_by_src.get(src.order_number.strip(), [])
-            order_amt = round(sum(float(i.amount or 0) for i in src_items), 2) if src_items else float(src.amount or 0)
+        if d.sources:
+            for src in d.sources:
+                src_items = items_by_src.get(src.order_number.strip(), [])
+                order_amt = round(sum(float(i.amount or 0) for i in src_items), 2) if src_items else float(src.amount or 0)
+                req_orders.append(DeliveryRequestOrderCreate(
+                    source_type="VINAMILK",
+                    store_id=d.store_id,
+                    order_date=src.order_date or d.planned_date or date.today(),
+                    order_number=src.order_number,
+                    employee_id=do_emp_id,
+                    employee_code=do_emp_code,
+                    employee_name=do_emp_name,
+                    customer_code=src.customer_code or d.customer_code,
+                    customer_name=src.customer_name or d.customer_name,
+                    amount=order_amt,
+                    order_items=[
+                        DeliveryRequestOrderItemCreate(
+                            product_id=i.product_id,
+                            ordered_qty=int(i.quantity),
+                            unit_price=float(i.unit_price or 0),
+                            line_total=float(i.amount or 0),
+                        )
+                        for i in src_items
+                    ],
+                ))
+                es = emp_summary_map.setdefault(
+                    do_emp_code,
+                    {
+                        "employee_id": do_emp_id,
+                        "employee_code": do_emp_code,
+                        "employee_name": do_emp_name,
+                        "order_count": 0,
+                        "amount": 0.0,
+                    },
+                )
+                es["order_count"] += 1
+                es["amount"] = round(es["amount"] + order_amt, 2)
+        else:
+            # DO Xuất Dương kho (POSITIVE_ADVANCE) chưa có đơn DMS nguồn -> vẫn ghi nhận vào quyết toán chuyến theo mã DO
+            order_amt = round(sum(float(i.amount or 0) for i in d.items), 2) or float(d.total_amount or 0)
             req_orders.append(DeliveryRequestOrderCreate(
-                source_type="VINAMILK",
+                source_type="POSITIVE_ADVANCE",
                 store_id=d.store_id,
-                order_date=src.order_date or d.planned_date or date.today(),
-                order_number=src.order_number,
+                order_date=d.planned_date or date.today(),
+                order_number=d.code,
                 employee_id=do_emp_id,
                 employee_code=do_emp_code,
                 employee_name=do_emp_name,
-                customer_code=src.customer_code or d.customer_code,
-                customer_name=src.customer_name or d.customer_name,
+                customer_code=d.customer_code or d.sales_employee_code,
+                customer_name=d.customer_name or f"Xuất Dương kho ({d.sales_employee_name or do_emp_name})",
                 amount=order_amt,
                 order_items=[
                     DeliveryRequestOrderItemCreate(
@@ -1403,7 +1457,7 @@ def dispatch_dos_to_delivery_request(
                         unit_price=float(i.unit_price or 0),
                         line_total=float(i.amount or 0),
                     )
-                    for i in src_items
+                    for i in d.items
                 ],
             ))
             es = emp_summary_map.setdefault(
@@ -1489,11 +1543,12 @@ def dispatch_dos_to_delivery_request(
 
 
 ALLOWED_DO_TRANSITIONS: dict[str, set[str]] = {
-    "DRAFT": {"ASSIGNED", "CANCELLED"},
+    "DRAFT": {"ASSIGNED", "CANCELLED", "OFFSET"},
     "ASSIGNED": {"IN_TRANSIT", "DELIVERED", "PARTIAL_DELIVERED", "FAILED", "DRAFT", "CANCELLED"},
     "IN_TRANSIT": {"ASSIGNED", "DELIVERED", "PARTIAL_DELIVERED", "FAILED"},
     "PARTIAL_DELIVERED": {"DELIVERED"},
     "FAILED": {"DRAFT", "CANCELLED"},
+    "OFFSET": {"DRAFT"},
     "DELIVERED": set(),
     "CANCELLED": set(),
 }
@@ -1688,6 +1743,12 @@ def auto_create_dos_for_orders(
         if any(s.returned is True for s in order_snaps):
             continue
         if any((s.status or "").strip().lower() in ("đã hủy", "hủy", "cancelled", "canceled") for s in order_snaps):
+            continue
+        if any(
+            (s.status or "").strip() == "Đơn Âm_Dương"
+            or (s.processing_status or "").strip() == "Đơn Âm_Dương"
+            for s in order_snaps
+        ):
             continue
         if cutoff_date is not None:
             created_d = order_snaps[0].order_created_date
@@ -2194,7 +2255,8 @@ def offset_positive_advance_do(
     note: str | None = None,
     performed_by: str | None = None,
 ) -> DeliveryOrder:
-    """Bù Dương kho: đánh dấu 1 DO đơn bù mới sync (DRAFT) là Đã bù Dương kho (không xuất kho nữa)."""
+    """Bù Dương kho: đánh dấu 1 DO đơn bù mới sync (DRAFT) là Đã bù Dương kho (không xuất kho nữa).
+    Kiểm tra: DO đích đã được duyệt & chưa hủy, có khớp mã sản phẩm (SKU), và không bù vượt quá số lượng còn treo."""
     if do_id == advance_do_id:
         raise ValueError("Không thể tự cấn trừ chính Lệnh Giao Hàng đó.")
 
@@ -2203,18 +2265,82 @@ def offset_positive_advance_do(
         raise ValueError("Không tìm thấy Lệnh Giao Hàng cần cấn trừ.")
     if comp_do.status != "DRAFT" or comp_do.delivery_request_id is not None:
         raise ValueError("Chỉ có thể cấn trừ Lệnh Giao Hàng đang ở trạng thái Mới tạo (chưa xếp xe).")
+    if (comp_do.variance_type or "NORMAL") != "NORMAL":
+        raise ValueError("Chỉ có thể dùng Lệnh Giao Hàng thường (NORMAL) để Bù Dương kho.")
 
     adv_do = db.scalar(_eager_do_query().where(DeliveryOrder.id == advance_do_id).with_for_update())
     if not adv_do:
         raise ValueError("Không tìm thấy Lệnh Xuất Dương kho đích.")
     if (adv_do.variance_type or "NORMAL") != "POSITIVE_ADVANCE":
         raise ValueError("Lệnh đích không phải là Lệnh Xuất Dương kho.")
+    if adv_do.status == "CANCELLED":
+        raise ValueError("Lệnh Xuất Dương kho đích đã bị hủy, không thể cấn trừ.")
+    if (adv_do.approval_status or "APPROVED") != "APPROVED":
+        raise ValueError("Lệnh Xuất Dương kho đích chưa được duyệt, không thể cấn trừ.")
+
+    # Kiểm tra khớp SKU và không bù vượt số lượng còn treo của DO Xuất Dương kho
+    adv_sku_qty: dict[str, int] = defaultdict(int)
+    for it in adv_do.items:
+        sku = (it.product_sku or "").strip().upper()
+        if sku:
+            adv_sku_qty[sku] += int(it.quantity or 0)
+
+    existing_offsets = db.scalars(
+        _eager_do_query().where(
+            DeliveryOrder.variance_type == "POSITIVE_OFFSET",
+            DeliveryOrder.offset_target_do_id == adv_do.id,
+            DeliveryOrder.status != "CANCELLED",
+        )
+    ).all()
+    already_offset_total = sum(int(o.total_qty or 0) for o in existing_offsets)
+    remaining_adv_total = int(adv_do.total_qty or 0) - already_offset_total
+    if remaining_adv_total <= 0:
+        raise ValueError(f"Lệnh Xuất Dương kho {adv_do.code} đã được bù đủ số lượng trước đó.")
+
+    comp_sku_qty: dict[str, int] = defaultdict(int)
+    for it in comp_do.items:
+        sku = (it.product_sku or "").strip().upper()
+        if sku:
+            comp_sku_qty[sku] += int(it.quantity or 0)
+
+    if adv_sku_qty and comp_sku_qty and not (set(adv_sku_qty.keys()) & set(comp_sku_qty.keys())):
+        raise ValueError(
+            f"Lệnh bù {comp_do.code} không có mã sản phẩm nào trùng với Lệnh Xuất Dương kho {adv_do.code}."
+        )
+    if int(comp_do.total_qty or 0) > remaining_adv_total:
+        raise ValueError(
+            f"Số lượng lệnh bù ({int(comp_do.total_qty or 0)}) vượt quá số lượng còn treo của {adv_do.code} "
+            f"(còn {remaining_adv_total}). Vui lòng tách DO trước khi Bù Dương kho."
+        )
 
     comp_do.variance_type = "POSITIVE_OFFSET"
     comp_do.status = "OFFSET"
     comp_do.offset_target_do_id = adv_do.id
     offset_note = note or f"Bù Dương kho cho {adv_do.code} bởi {performed_by or 'admin'}"
     comp_do.note = f"{comp_do.note} | {offset_note}" if comp_do.note else offset_note
+    comp_do.updated_at = datetime.utcnow()
+
+    db.commit()
+    return _get_do(db, comp_do.id)
+
+
+def revert_offset_positive_do(
+    db: Session,
+    do_id: int,
+    performed_by: str | None = None,
+) -> DeliveryOrder:
+    """Hoàn tác Bù Dương kho: đưa DO từ trạng thái OFFSET (POSITIVE_OFFSET) về lại DRAFT (NORMAL)."""
+    comp_do = db.scalar(_eager_do_query().where(DeliveryOrder.id == do_id).with_for_update())
+    if not comp_do:
+        raise ValueError("Không tìm thấy Lệnh Giao Hàng.")
+    if comp_do.status != "OFFSET" or (comp_do.variance_type or "") != "POSITIVE_OFFSET":
+        raise ValueError("Chỉ có thể hoàn tác đối với Lệnh Giao Hàng đang ở trạng thái Đã bù Dương kho (OFFSET).")
+
+    comp_do.variance_type = "NORMAL"
+    comp_do.status = "DRAFT"
+    comp_do.offset_target_do_id = None
+    revert_note = f"Hoàn tác Bù Dương kho bởi {performed_by or 'admin'}"
+    comp_do.note = f"{comp_do.note} | {revert_note}" if comp_do.note else revert_note
     comp_do.updated_at = datetime.utcnow()
 
     db.commit()

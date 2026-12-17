@@ -192,9 +192,21 @@ def report_negative_by_order(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+def _is_do_approver(user: User | None) -> bool:
+    if user is None:
+        return False
+    username = (getattr(user, "username", None) or "").strip().lower()
+    if username == "admin":
+        return True
+    allowed = {"admin", "superadmin", "accountant", "ketoan", "ke_toan", "manager"}
+    roles = getattr(user, "roles", None) or []
+    return any((getattr(r, "name", None) or "").strip().lower() in allowed for r in roles)
+
+
 @router.get("/stock-variance-summary", response_model=StockVarianceSummaryOut)
 def get_stock_variance_summary(
     employee_id: Optional[int] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     return service.get_stock_variance_summary(db, employee_id=employee_id)
@@ -207,7 +219,7 @@ def create_positive_advance_do(
     db: Session = Depends(get_db),
 ):
     try:
-        is_admin = (getattr(current_user, "role", "") or "").lower() in ("admin", "superadmin", "manager")
+        is_admin = _is_do_approver(current_user)
         return service.create_positive_advance_do(
             db,
             employee_id=payload.employee_id,
@@ -232,6 +244,11 @@ def release_negative_hold_do(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if not _is_do_approver(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Admin hoặc Kế toán mới được phép mở giao Lệnh Âm kho.",
+        )
     try:
         return service.release_negative_hold_do(
             db,
@@ -255,6 +272,11 @@ def approve_variance_do(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if not _is_do_approver(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Admin hoặc Kế toán mới được duyệt/từ chối Lệnh Xuất Dương kho.",
+        )
     try:
         return service.approve_variance_do(
             db,
@@ -274,12 +296,38 @@ def offset_positive_advance_do(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if not _is_do_approver(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Admin hoặc Kế toán mới được thực hiện Bù Dương kho.",
+        )
     try:
         return service.offset_positive_advance_do(
             db,
             do_id=do_id,
             advance_do_id=payload.advance_do_id,
             note=payload.note,
+            performed_by=current_user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/{do_id}/revert-offset", response_model=DeliveryOrderOut)
+def revert_offset_positive_do(
+    do_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not _is_do_approver(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Admin hoặc Kế toán mới được hoàn tác Bù Dương kho.",
+        )
+    try:
+        return service.revert_offset_positive_do(
+            db,
+            do_id=do_id,
             performed_by=current_user.username,
         )
     except ValueError as exc:

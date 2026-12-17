@@ -9,7 +9,7 @@ import zipfile
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 import xlrd
 from xlutils.copy import copy as xl_copy
@@ -181,11 +181,14 @@ def consolidate_dms_orders_for_invoicing(
     """
     target_dist_code: str | None = None
     allocation_mode = "BY_CUSTOMER"
+    invoice_source_mode = "DMS_ORDER"
     if distributor_id is not None:
         dist_obj = db.get(Distributor, distributor_id)
         if dist_obj:
             target_dist_code = (dist_obj.code or "").strip().upper()
             allocation_mode = (dist_obj.company_allocation_mode or "BY_CUSTOMER").upper()
+            raw_src_mode = (getattr(dist_obj, "invoice_source_mode", None) or "DMS_ORDER").strip().upper()
+            invoice_source_mode = "ACTUAL_DELIVERY" if raw_src_mode == "ACTUAL_DELIVERY" else "DMS_ORDER"
 
     # 1. Truy vấn đơn hàng DMS trong khoảng ngày đã chọn
     date_expr = (
@@ -206,12 +209,65 @@ def consolidate_dms_orders_for_invoicing(
         .where(
             VinamilkOrderSnapshot.order_number.is_not(None),
             VinamilkOrderSnapshot.product_code.is_not(None),
+            or_(VinamilkOrderSnapshot.status.is_(None), VinamilkOrderSnapshot.status != "Đơn Âm_Dương"),
+            or_(
+                VinamilkOrderSnapshot.processing_status.is_(None),
+                VinamilkOrderSnapshot.processing_status != "Đơn Âm_Dương",
+            ),
             date_expr >= from_date,
             date_expr <= to_date,
         )
         .order_by(VinamilkOrderSnapshot.order_number.asc(), VinamilkOrderSnapshot.id.asc())
     )
     snapshots = list(db.scalars(stmt).all())
+
+    # Lọc bỏ các dòng Đơn Âm_Dương (chỉ dùng theo dõi sổ NVBH, tuyệt đối không gom lên HĐĐT)
+    if snapshots:
+        snapshots = [
+            s
+            for s in snapshots
+            if not (
+                (s.customer_code or "").strip().upper().startswith("AMDUONG-")
+                or (isinstance(s.raw_payload, dict) and s.raw_payload.get("_is_variance_order"))
+            )
+        ]
+
+    # Nếu NPP chọn chế độ xuất HĐ theo giao hàng thực tế (ACTUAL_DELIVERY):
+    # Chỉ giữ các đơn DMS thuộc Lệnh giao hàng (DO) đã xuất kho/đã giao thực tế
+    # và tự động loại bỏ các DO ở trạng thái OFFSET (Bù Dương kho) để không xuất HĐĐT lần 2.
+    if invoice_source_mode == "ACTUAL_DELIVERY" and snapshots:
+        from app.models.inventory import DeliveryOrder, DeliveryOrderSource
+
+        cand_orders_upper = {
+            (s.order_number or "").strip().upper()
+            for s in snapshots
+            if (s.order_number or "").strip()
+        }
+        shipped_statuses = ("ASSIGNED", "IN_TRANSIT", "DELIVERED", "PARTIAL_DELIVERED")
+        delivered_orders_upper: set[str] = set()
+        if cand_orders_upper:
+            do_rows = db.execute(
+                select(
+                    DeliveryOrderSource.order_number,
+                    DeliveryOrder.status,
+                    DeliveryOrder.variance_type,
+                )
+                .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderSource.delivery_order_id)
+                .where(
+                    func.upper(DeliveryOrderSource.order_number).in_(list(cand_orders_upper)),
+                    DeliveryOrder.status.in_(shipped_statuses),
+                )
+            ).all()
+            for o_num, do_st, do_vt in do_rows:
+                if (do_vt or "NORMAL") == "POSITIVE_OFFSET" or (do_st or "") == "OFFSET":
+                    continue
+                if o_num:
+                    delivered_orders_upper.add(o_num.strip().upper())
+        snapshots = [
+            s
+            for s in snapshots
+            if (s.order_number or "").strip().upper() in delivered_orders_upper
+        ]
 
     # Lọc bỏ các đơn đồng bộ từ nguồn NCC đã bị xóa cấu hình khỏi NPP (VD: NCC:NAZZY sau khi xóa Nazzy)
     from app.models.multi_tenant_invoice import DistributorSupplierConfig
@@ -1231,6 +1287,7 @@ def consolidate_dms_orders_for_invoicing(
         "date_field": date_field,
         "distributor_id": distributor_id,
         "company_allocation_mode": allocation_mode,
+        "invoice_source_mode": invoice_source_mode,
         "default_vat_rate": float(default_vat_rate),
         "summary": {
             "total_groups": len(result_groups),

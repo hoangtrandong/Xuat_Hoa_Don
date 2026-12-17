@@ -17,6 +17,12 @@ from app.models.multi_tenant_invoice import (
 )
 from app.models.product import Product, ProductGroup, ProductGroupItem
 from app.models.vinamilk import VinamilkOrderSnapshot
+from app.services.intrust_einvoice_client import (
+    IntrustEInvoiceClient,
+    IntrustEInvoiceError,
+    map_intrust_status_to_internal,
+)
+from app.services.supplier_secrets import decrypt_supplier_secret
 from app.services.vinamilk_customer_code import normalize_vinamilk_customer_code
 
 
@@ -435,12 +441,206 @@ class EasyInvoiceProvider(BaseEInvoiceProvider):
         }
 
 
+class IntrustEInvoiceProvider(BaseEInvoiceProvider):
+    """Provider kết nối API trực tiếp IntrustDSS E-Invoice (/v1/exportInvoice & /v1/exportInvoiceDraft)."""
+
+    provider_code = "INTRUST"
+
+    @staticmethod
+    def _map_payment_method(raw_method: str | None) -> tuple[str, str]:
+        val = (raw_method or "TM/CK").strip().upper()
+        if val in {"TM", "TIỀN MẶT", "TIEN MAT"}:
+            return "TM", "Tiền mặt"
+        if val in {"CK", "CHUYỂN KHOẢN", "CHUYEN KHOAN"}:
+            return "CK", "Chuyển khoản"
+        if val in {"TMCK", "TM/CK"}:
+            return "TMCK", "TM/CK"
+        clean = (raw_method or "TM/CK").strip()
+        return clean[:50], clean[:300]
+
+    @staticmethod
+    def _map_item_nature(item_type: str | None) -> int:
+        t = (item_type or "NORMAL").strip().upper()
+        if t == "PROMOTION":
+            return 2
+        if t == "DISCOUNT":
+            return 3
+        if t == "NOTE":
+            return 4
+        return 1
+
+    def build_provider_payload(
+        self,
+        doc: PreviewInvoiceDocument,
+        config: DistributorInvoiceConfig,
+    ) -> dict[str, Any]:
+        seed = f"{doc.distributor_id}|{doc.invoice_series}|{','.join(doc.source_order_numbers)}|{datetime.utcnow().isoformat()}"
+        digest = hashlib.sha256(seed.encode("utf-8")).hexdigest().upper()
+        other_id = f"DMS-{doc.distributor_id}-{digest[:16]}"[:50]
+
+        pm_code, pm_view = self._map_payment_method(doc.payment_method)
+        has_tax_code = bool((doc.buyer_tax_code or "").strip())
+        customer_object_code = "DOANH_NGHIEP" if has_tax_code else "CA_NHAN"
+
+        # Gom tổng tiền hàng / tiền thuế / tiền sau thuế theo từng mức VAT
+        vat_buckets: dict[str, dict[str, float]] = {
+            "0": {"prod": 0.0, "vat": 0.0, "after": 0.0},
+            "5": {"prod": 0.0, "vat": 0.0, "after": 0.0},
+            "8": {"prod": 0.0, "vat": 0.0, "after": 0.0},
+            "10": {"prod": 0.0, "vat": 0.0, "after": 0.0},
+            "x": {"prod": 0.0, "vat": 0.0, "after": 0.0},
+            "kkknt": {"prod": 0.0, "vat": 0.0, "after": 0.0},
+        }
+
+        invoice_products: list[dict[str, Any]] = []
+        for idx, item in enumerate(doc.items, start=1):
+            nature = self._map_item_nature(item.item_type)
+            vat_int = int(round(item.vat_rate)) if item.vat_rate is not None else 8
+            amount_before = round(float(item.amount_before_tax or 0.0), 2)
+            amount_vat = round(float(item.vat_amount or 0.0), 2)
+            amount_after = round(float(item.total_amount or (amount_before + amount_vat)), 2)
+
+            if nature != 4:
+                bucket_key = None
+                if vat_int == 0:
+                    bucket_key = "0"
+                elif vat_int == 5:
+                    bucket_key = "5"
+                elif vat_int == 8:
+                    bucket_key = "8"
+                elif vat_int == 10:
+                    bucket_key = "10"
+                elif vat_int == -1:
+                    bucket_key = "x"
+                elif vat_int == -2:
+                    bucket_key = "kkknt"
+
+                if bucket_key is not None:
+                    sign = -1.0 if nature == 3 and amount_before > 0 else 1.0
+                    vat_buckets[bucket_key]["prod"] = round(vat_buckets[bucket_key]["prod"] + sign * amount_before, 2)
+                    vat_buckets[bucket_key]["vat"] = round(vat_buckets[bucket_key]["vat"] + sign * amount_vat, 2)
+                    vat_buckets[bucket_key]["after"] = round(vat_buckets[bucket_key]["after"] + sign * amount_after, 2)
+
+            line_dict: dict[str, Any] = {
+                "product_code": (item.product_code or "")[:100],
+                "product_name": (item.product_name or "Hàng hóa")[:1000],
+                "unit_code": (item.unit_name or "")[:50],
+                "unit_name": (item.unit_name or "")[:300],
+                "quantity": float(item.quantity or 0.0),
+                "price": round(float(item.unit_price or 0.0), 2),
+                "vat": vat_int,
+                "discount": float(item.discount_rate or 0.0),
+                "amount_discount": round(float(item.discount_amount or 0.0), 2),
+                "amount": amount_before,
+                "amount_vat": amount_vat,
+                "amount_after_vat": amount_after,
+                "view_order": item.line_number or idx,
+                "item_nature": nature,
+            }
+            invoice_products.append(line_dict)
+
+        invoice_obj: dict[str, Any] = {
+            "other_id": other_id,
+            "template_code": doc.invoice_template_code or config.invoice_template_code,
+            "invoice_series": doc.invoice_series or config.invoice_series,
+            "adjustment_type": 1,
+            "customer_object_code": customer_object_code,
+            "customer_name": (doc.buyer_legal_name or doc.buyer_name or "")[:500],
+            "buyer_tax_code": (doc.buyer_tax_code or "")[:50],
+            "buyer_name": (doc.buyer_name or doc.buyer_legal_name or "Khách lẻ")[:500],
+            "buyer_email": (doc.buyer_email or ""),
+            "buyer_address": ((doc.buyer_address or "").strip() or "Việt Nam")[:500],
+            "payment_method_name": pm_code,
+            "payment_method_view_name": pm_view,
+            "note": (doc.note or "")[:4000],
+            "amount": round(float(doc.subtotal_before_tax or 0.0), 2),
+            "amount_discount": round(float(doc.discount_amount or 0.0), 2),
+            "amount_vat0": vat_buckets["0"]["vat"],
+            "amount_vat5": vat_buckets["5"]["vat"],
+            "amount_vat8": vat_buckets["8"]["vat"],
+            "amount_vat10": vat_buckets["10"]["vat"],
+            "amount_vatx": vat_buckets["x"]["vat"],
+            "total_amount_product_vat0": vat_buckets["0"]["prod"],
+            "total_amount_product_vat5": vat_buckets["5"]["prod"],
+            "total_amount_product_vat8": vat_buckets["8"]["prod"],
+            "total_amount_product_vat10": vat_buckets["10"]["prod"],
+            "total_amount_product_vatx": vat_buckets["x"]["prod"],
+            "total_amount_product_vat_kkknt": vat_buckets["kkknt"]["prod"],
+            "amount_after_vat0": vat_buckets["0"]["after"],
+            "amount_after_vat5": vat_buckets["5"]["after"],
+            "amount_after_vat8": vat_buckets["8"]["after"],
+            "amount_after_vat10": vat_buckets["10"]["after"],
+            "amount_after_vatx": vat_buckets["x"]["after"],
+            "amount_after_vat_kkknt": vat_buckets["kkknt"]["after"],
+            "total_amount_vat": round(float(doc.vat_amount or 0.0), 2),
+            "amount_after_vat": round(float(doc.total_payment or 0.0), 2),
+            "total_payment": round(float(doc.total_payment or 0.0), 2),
+            "currency_code": "VND",
+            "currency_rate": 1,
+            "the_order": ", ".join(doc.source_order_numbers)[:100],
+            "invoice_products": invoice_products,
+        }
+        return {"invoice": invoice_obj}
+
+    def issue_invoice(
+        self,
+        doc: PreviewInvoiceDocument,
+        config: DistributorInvoiceConfig,
+        publish_immediately: bool = True,
+    ) -> dict[str, Any]:
+        payload = self.build_provider_payload(doc, config)
+        other_id = payload["invoice"]["other_id"]
+
+        password = decrypt_supplier_secret(config.encrypted_secret) or ""
+        taxcode = (doc.seller_tax_code or "").strip()
+        client = IntrustEInvoiceClient(
+            taxcode=taxcode,
+            username=(config.username or "").strip(),
+            password=password,
+            base_url=config.api_url,
+        )
+
+        raw_res = (
+            client.export_invoice(payload)
+            if publish_immediately
+            else client.export_invoice_draft(payload)
+        )
+        data = raw_res.get("data") or {}
+        provider_status = str(data.get("status") or ("DA_GUI_CQT" if publish_immediately else "GHI_TAM"))
+        internal_status = map_intrust_status_to_internal(
+            provider_status,
+            default_status="ISSUED" if publish_immediately else "DRAFT",
+        )
+
+        return {
+            "success": True,
+            "is_simulated": False,
+            "provider": self.provider_code,
+            "status": internal_status,
+            "provider_status": provider_status,
+            "other_id": str(data.get("other_id") or other_id),
+            "external_invoice_id": str(data.get("id") or "") or None,
+            "invoice_number": str(data.get("invoice_number") or "") or None,
+            "invoice_series": str(data.get("invoice_series") or config.invoice_series),
+            "invoice_template_code": str(data.get("template_code") or config.invoice_template_code),
+            "tax_authority_code": str(data.get("tax_authority_code") or "") or None,
+            "verify_code": str(data.get("verify_code") or "") or None,
+            "link_pdf_file": str(data.get("link_pdf_file") or "") or None,
+            "transaction_id": str(data.get("id") or other_id),
+            "issued_at": data.get("invoice_date") or (datetime.utcnow().isoformat() if publish_immediately else None),
+            "lookup_url": data.get("link_pdf_file"),
+            "provider_payload": payload,
+            "raw_response": raw_res,
+        }
+
+
 PROVIDER_REGISTRY: dict[str, BaseEInvoiceProvider] = {
     "MISA": MisaMeInvoiceProvider(),
     "VIETTEL": ViettelSInvoiceProvider(),
     "VNPT": VnptInvoiceProvider(),
     "EASYINVOICE": EasyInvoiceProvider(),
     "BKAV": EasyInvoiceProvider(),
+    "INTRUST": IntrustEInvoiceProvider(),
 }
 
 

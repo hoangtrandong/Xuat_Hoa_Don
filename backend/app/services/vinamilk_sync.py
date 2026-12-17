@@ -181,7 +181,7 @@ def download_and_sync_vinamilk_orders(db: Session, from_date: str, to_date: str)
         context = browser.new_context()
         context.add_cookies(_browser_cookies(cookie_header))
         
-        # 1. Gọi API export-excel
+        # 1. Gọi API export-excel (chỉ lấy đơn trạng thái "Đã cập nhật": approved=1, approvedStep=3)
         form_data = {
             "orderNumber": "",
             "refOrderNumber": "",
@@ -197,7 +197,8 @@ def download_and_sync_vinamilk_orders(db: Session, from_date: str, to_date: str)
             "saleStaff": "",
             "deliveryStaff": "",
             "orderType": "IN",
-            "saleOrderType": "-1",
+            "approved": "1",
+            "approvedStep": "3",
             "reportCode": "1790085269000",
             "reportFormId": ""
         }

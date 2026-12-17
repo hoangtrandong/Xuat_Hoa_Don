@@ -136,6 +136,12 @@ class IssuedInvoice(Base):
     invoice_number: Mapped[str | None] = mapped_column(String(40), index=True)
     tax_authority_code: Mapped[str | None] = mapped_column(String(100))
     transaction_id: Mapped[str | None] = mapped_column(String(120))
+    other_id: Mapped[str | None] = mapped_column(String(50), index=True, nullable=True)
+    external_invoice_id: Mapped[str | None] = mapped_column(String(100), index=True, nullable=True)
+    verify_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    link_pdf_file: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provider_status: Mapped[str | None] = mapped_column(String(40), index=True, nullable=True)
+    provider_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(
         String(25), default="DRAFT", index=True
     )  # DRAFT | ISSUED | SIGNED | CANCELLED | ADJUSTED | REPLACED

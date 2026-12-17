@@ -40,6 +40,11 @@ from app.services.einvoice_gateway import (
     MockEInvoiceBlockedError,
     get_einvoice_provider,
 )
+from app.services.intrust_einvoice_client import (
+    IntrustEInvoiceClient,
+    IntrustEInvoiceError,
+    map_intrust_status_to_internal,
+)
 from app.services.supplier_connectors import (
     DynamicFieldMapper,
     RestApiSupplierConnector,
@@ -48,7 +53,7 @@ from app.services.supplier_connectors import (
     parse_excel_with_dynamic_mapping,
     persist_canonical_orders_to_snapshots,
 )
-from app.services.supplier_secrets import encrypt_supplier_secret
+from app.services.supplier_secrets import decrypt_supplier_secret, encrypt_supplier_secret
 
 router = APIRouter(prefix="/einvoice", tags=["Multi-Tenant & E-Invoice Gateway"])
 
@@ -1528,6 +1533,12 @@ def sync_orders_from_supplier_config(
     target_from = payload.from_date or datetime.utcnow().date()
     target_to = payload.to_date or target_from
 
+    is_vinamilk_cfg = (
+        (cfg.supplier_code or "").strip().upper() == "VINAMILK"
+        or "vinamilk.dmsone.vn" in (cfg.api_endpoint_url or "").lower()
+    )
+    valid_remote_order_numbers: set[str] | None = set() if (is_vinamilk_cfg and not payload.custom_raw_rows) else None
+
     if payload.custom_raw_rows:
         raw_rows = payload.custom_raw_rows
     else:
@@ -1538,6 +1549,7 @@ def sync_orders_from_supplier_config(
                 target_from,
                 target_to,
                 allow_sample_fallback=False,
+                valid_order_numbers_out=valid_remote_order_numbers,
             )
         except RuntimeError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -1554,6 +1566,19 @@ def sync_orders_from_supplier_config(
         canonical_orders=canonical_orders,
         distributor_code=dist_code,
     )
+    reconcile_deleted_orders = 0
+    if is_vinamilk_cfg and valid_remote_order_numbers is not None:
+        from app.services.supplier_connectors import reconcile_unupdated_vinamilk_snapshots
+
+        rec_res = reconcile_unupdated_vinamilk_snapshots(
+            db,
+            distributor_code=dist_code,
+            from_date=target_from,
+            to_date=target_to,
+            valid_remote_order_numbers=valid_remote_order_numbers,
+            commit=False,
+        )
+        reconcile_deleted_orders = int(rec_res.get("deleted_orders") or 0)
     cfg.last_synced_at = datetime.utcnow()
     db.commit()
 
@@ -1563,6 +1588,7 @@ def sync_orders_from_supplier_config(
         "distributor_code": dist_code,
         "synced_orders": len(canonical_orders),
         "synced_lines": saved_lines,
+        "cleaned_unupdated_orders": reconcile_deleted_orders,
         "order_numbers": [o.order_number for o in canonical_orders],
         "canonical_preview": [o.model_dump(mode="json") for o in canonical_orders],
     }
@@ -1711,7 +1737,13 @@ def _run_sync_supplier_configs_worker(
                     (cfg.supplier_code or "").strip().upper() in ("GAUDO", "GAU_DO", "ASIAFOODS")
                     or "asiafoods.vn" in (cfg.api_endpoint_url or "").lower()
                 )
-                valid_remote_order_numbers: set[str] | None = set() if is_asiafoods_cfg else None
+                is_vinamilk_cfg = (
+                    (cfg.supplier_code or "").strip().upper() == "VINAMILK"
+                    or "vinamilk.dmsone.vn" in (cfg.api_endpoint_url or "").lower()
+                )
+                valid_remote_order_numbers: set[str] | None = (
+                    set() if (is_asiafoods_cfg or is_vinamilk_cfg) else None
+                )
                 raw_rows = connector.fetch_raw_orders(
                     cfg,
                     target_from,
@@ -1764,6 +1796,17 @@ def _run_sync_supplier_configs_worker(
                     rec_res = reconcile_cancelled_asiafoods_snapshots(
                         db,
                         supplier_code=cfg.supplier_code,
+                        distributor_code=dist_code,
+                        from_date=target_from,
+                        to_date=target_to,
+                        valid_remote_order_numbers=valid_remote_order_numbers,
+                    )
+                    reconcile_deleted_orders = int(rec_res.get("deleted_orders") or 0)
+                elif is_vinamilk_cfg and valid_remote_order_numbers is not None:
+                    from app.services.supplier_connectors import reconcile_unupdated_vinamilk_snapshots
+
+                    rec_res = reconcile_unupdated_vinamilk_snapshots(
+                        db,
                         distributor_code=dist_code,
                         from_date=target_from,
                         to_date=target_to,
@@ -2523,17 +2566,25 @@ def issue_einvoices(
             )
         except MockEInvoiceBlockedError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except IntrustEInvoiceError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         inv = IssuedInvoice(
             distributor_id=dist.id,
             invoice_config_id=cfg.id,
             seller_company_id=doc.seller_company_id,
             seller_tax_code=doc.seller_tax_code or dist.tax_code,
             provider=cfg.provider,
-            invoice_template_code=cfg.invoice_template_code,
-            invoice_series=cfg.invoice_series,
+            invoice_template_code=issue_res.get("invoice_template_code") or cfg.invoice_template_code,
+            invoice_series=issue_res.get("invoice_series") or cfg.invoice_series,
             invoice_number=issue_res.get("invoice_number"),
             tax_authority_code=issue_res.get("tax_authority_code"),
             transaction_id=issue_res.get("transaction_id"),
+            other_id=issue_res.get("other_id"),
+            external_invoice_id=issue_res.get("external_invoice_id"),
+            verify_code=issue_res.get("verify_code"),
+            link_pdf_file=issue_res.get("link_pdf_file"),
+            provider_status=issue_res.get("provider_status"),
+            provider_error=issue_res.get("provider_error"),
             status=issue_res.get("status", "ISSUED"),
             supplier_code=doc.supplier_code,
             source_order_numbers=doc.source_order_numbers,
@@ -2681,6 +2732,11 @@ def list_issued_invoices(
             "invoice_number": r.invoice_number or "NHÁP",
             "tax_authority_code": r.tax_authority_code or "",
             "transaction_id": r.transaction_id or "",
+            "other_id": r.other_id or "",
+            "verify_code": r.verify_code or "",
+            "link_pdf_file": r.link_pdf_file or "",
+            "provider_status": r.provider_status or "",
+            "provider_error": r.provider_error or "",
             "status": r.status,
             "seller_company_id": r.seller_company_id,
             "seller_tax_code": r.seller_tax_code or "",
@@ -4819,4 +4875,440 @@ def kiotviet_parse_and_verify_token(
         "expires_at": meta.get("expires_at"),
         "days_left": days_left,
         "message": f"Token hợp lệ! Gian hàng: {retailer}{days_str}.",
+    }
+
+
+# ==============================================================================
+# INTRUSTDSS E-INVOICE DIRECT API ENDPOINTS (TEMPLATES, SYNC STATUS, WEBHOOK)
+# ==============================================================================
+
+
+class IntrustSyncStatusRequest(BaseModel):
+    distributor_id: int | None = None
+    invoice_ids: list[int] = Field(default_factory=list)
+    other_ids: list[str] = Field(default_factory=list)
+    xml_type: int | None = None
+
+
+class IntrustWebhookResultPayload(BaseModel):
+    id: str
+    other_id: str
+    status: str
+    link_pdf_file: str | None = None
+    tax_authority_code: str | None = None
+    error_content_invoice: str | None = None
+
+
+@router.post("/configs/{config_id}/intrust/templates")
+def fetch_intrust_templates(
+    config_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Kiểm tra kết nối IntrustDSS (/v1/login) và lấy danh sách mẫu hóa đơn (/v1/getTemplate)."""
+    cfg = db.get(DistributorInvoiceConfig, config_id)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy cấu hình hóa đơn điện tử.")
+
+    if not is_super_admin_user(current_user) and current_user.distributor_id != cfg.distributor_id:
+        raise HTTPException(status_code=403, detail="Bạn không có quyền truy cập cấu hình của NPP này.")
+
+    dist = db.get(Distributor, cfg.distributor_id)
+    taxcode = (dist.tax_code if dist else "") or ""
+    password = decrypt_supplier_secret(cfg.encrypted_secret) or ""
+
+    try:
+        client = IntrustEInvoiceClient(
+            taxcode=taxcode,
+            username=(cfg.username or "").strip(),
+            password=password,
+            base_url=cfg.api_url,
+        )
+        templates = client.get_templates()
+    except IntrustEInvoiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return {
+        "status": "success",
+        "config_id": cfg.id,
+        "taxcode": taxcode,
+        "count": len(templates),
+        "templates": templates,
+    }
+
+
+@router.post("/issued/intrust/sync-status")
+def sync_intrust_invoice_statuses(
+    payload: IntrustSyncStatusRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Đồng bộ trạng thái CQT, số hóa đơn, mã tra cứu và link PDF từ IntrustDSS (/v1/getInvoiceByOtherIds)."""
+    stmt = select(IssuedInvoice).where(
+        func.upper(IssuedInvoice.provider) == "INTRUST",
+        IssuedInvoice.other_id.is_not(None),
+    )
+
+    if not is_super_admin_user(current_user) and current_user.distributor_id is not None:
+        stmt = stmt.where(IssuedInvoice.distributor_id == current_user.distributor_id)
+    elif payload.distributor_id is not None:
+        stmt = stmt.where(IssuedInvoice.distributor_id == payload.distributor_id)
+
+    if payload.invoice_ids:
+        stmt = stmt.where(IssuedInvoice.id.in_(payload.invoice_ids))
+    if payload.other_ids:
+        stmt = stmt.where(IssuedInvoice.other_id.in_(payload.other_ids))
+
+    invoices = db.scalars(stmt.order_by(IssuedInvoice.id.desc()).limit(100)).all()
+    if not invoices:
+        return {"status": "success", "synced_count": 0, "invoices": []}
+
+    # Nhóm theo invoice_config_id để dùng đúng tài khoản/URL
+    by_config: dict[int | None, list[IssuedInvoice]] = defaultdict(list)
+    for inv in invoices:
+        by_config[inv.invoice_config_id].append(inv)
+
+    updated_items: list[dict[str, Any]] = []
+    for cfg_id, inv_group in by_config.items():
+        cfg = db.get(DistributorInvoiceConfig, cfg_id) if cfg_id else None
+        if cfg is None:
+            continue
+        dist = db.get(Distributor, cfg.distributor_id)
+        taxcode = (inv_group[0].seller_tax_code or (dist.tax_code if dist else "") or "").strip()
+        password = decrypt_supplier_secret(cfg.encrypted_secret) or ""
+        other_ids = [inv.other_id for inv in inv_group if inv.other_id]
+
+        try:
+            client = IntrustEInvoiceClient(
+                taxcode=taxcode,
+                username=(cfg.username or "").strip(),
+                password=password,
+                base_url=cfg.api_url,
+            )
+            remote_list = client.get_invoices_by_other_ids(other_ids, xml_type=payload.xml_type)
+        except IntrustEInvoiceError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        remote_by_other_id = {str(r.get("other_id") or "").strip(): r for r in remote_list if r.get("other_id")}
+        for inv in inv_group:
+            remote = remote_by_other_id.get(str(inv.other_id or "").strip())
+            if not remote:
+                continue
+
+            if remote.get("id"):
+                inv.external_invoice_id = str(remote["id"])
+            if remote.get("invoice_number"):
+                inv.invoice_number = str(remote["invoice_number"])
+            if remote.get("verify_code"):
+                inv.verify_code = str(remote["verify_code"])
+            if remote.get("link_pdf_file"):
+                inv.link_pdf_file = str(remote["link_pdf_file"])
+            if remote.get("tax_authority_code"):
+                inv.tax_authority_code = str(remote["tax_authority_code"])
+            if remote.get("status"):
+                inv.provider_status = str(remote["status"])
+                inv.status = map_intrust_status_to_internal(inv.provider_status, default_status=inv.status)
+            inv.provider_error = str(remote.get("error_content_invoice") or "") or None
+            db.add(inv)
+            updated_items.append(
+                {
+                    "id": inv.id,
+                    "other_id": inv.other_id,
+                    "invoice_number": inv.invoice_number,
+                    "status": inv.status,
+                    "provider_status": inv.provider_status,
+                    "tax_authority_code": inv.tax_authority_code,
+                    "verify_code": inv.verify_code,
+                    "link_pdf_file": inv.link_pdf_file,
+                    "provider_error": inv.provider_error,
+                }
+            )
+
+    db.commit()
+    return {
+        "status": "success",
+        "synced_count": len(updated_items),
+        "invoices": updated_items,
+    }
+
+
+@router.post("/webhooks/intrust/result")
+def receive_intrust_webhook_result(
+    payload: IntrustWebhookResultPayload,
+    db: Session = Depends(get_db),
+):
+    """Webhook nhận kết quả phản hồi của Tổng cục Thuế từ IntrustDSS (POST /getResult)."""
+    inv = db.scalar(
+        select(IssuedInvoice).where(
+            or_(
+                IssuedInvoice.other_id == payload.other_id,
+                IssuedInvoice.external_invoice_id == payload.id,
+            )
+        )
+    )
+    if inv is None:
+        return {
+            "status": "error",
+            "code": "IWE109",
+            "message": f"Không tìm thấy hóa đơn với other_id={payload.other_id}",
+        }
+
+    inv.external_invoice_id = payload.id or inv.external_invoice_id
+    inv.provider_status = payload.status
+    inv.status = map_intrust_status_to_internal(payload.status, default_status=inv.status)
+    if payload.link_pdf_file:
+        inv.link_pdf_file = payload.link_pdf_file
+    if payload.tax_authority_code:
+        inv.tax_authority_code = payload.tax_authority_code
+    inv.provider_error = payload.error_content_invoice or None
+    db.add(inv)
+    db.commit()
+
+    return {
+        "status": "success",
+        "code": "IWS001",
+        "message": "Cập nhật kết quả hóa đơn thành công.",
+    }
+
+
+class DmsConsolidationIntrustIssueRequest(BaseModel):
+    from_date: date
+    to_date: date
+    date_field: str = "order_date"
+    distributor_id: int | None = None
+    company_id: int | None = None
+    supplier_code: str | None = None
+    default_vat_rate: float = 8.0
+    exclude_invoiced: bool = True
+    group_keys: list[str] = Field(min_length=1)
+    invoice_config_id: int | None = None
+    publish_immediately: bool = False
+    custom_note: str = ""
+
+
+@router.post("/dms-consolidation/intrust-issue")
+def issue_consolidated_groups_via_intrust(
+    payload: DmsConsolidationIntrustIssueRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Gửi nháp (/v1/exportInvoiceDraft) hoặc phát hành trực tiếp (/v1/exportInvoice) sang IntrustDSS từ Tab 1 Tổng hợp DMS."""
+    from app.services.einvoice_gateway import (
+        IntrustEInvoiceProvider,
+        PreviewInvoiceDocument,
+        PreviewInvoiceLine,
+        number_to_vietnamese_words,
+    )
+    from app.services.invoice_consolidation import consolidate_dms_orders_for_invoicing
+
+    if payload.from_date > payload.to_date:
+        raise HTTPException(status_code=400, detail="Từ ngày không được lớn hơn Đến ngày.")
+
+    _ensure_default_distributors_seeded(db)
+    effective_dist_id = _enforce_user_distributor_scope(current_user, payload.distributor_id)
+
+    cfg: DistributorInvoiceConfig | None = None
+    if payload.invoice_config_id:
+        cfg = db.get(DistributorInvoiceConfig, payload.invoice_config_id)
+    else:
+        cfg_stmt = select(DistributorInvoiceConfig).where(
+            func.upper(DistributorInvoiceConfig.provider) == "INTRUST",
+            DistributorInvoiceConfig.status == "active",
+        )
+        if effective_dist_id is not None:
+            cfg_stmt = cfg_stmt.where(DistributorInvoiceConfig.distributor_id == effective_dist_id)
+        cfg = db.scalar(cfg_stmt.order_by(DistributorInvoiceConfig.is_default.desc(), DistributorInvoiceConfig.id.desc()))
+
+    if cfg is None or (cfg.provider or "").upper() != "INTRUST":
+        raise HTTPException(
+            status_code=400,
+            detail="Chưa có cấu hình cổng IntrustDSS (INTRUST) cho Nhà phân phối này. Vui lòng tạo trong Cấu hình NPP -> Cấu hình HĐĐT.",
+        )
+
+    dist = db.get(Distributor, cfg.distributor_id)
+    if dist is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy Nhà phân phối của cấu hình IntrustDSS.")
+
+    data = consolidate_dms_orders_for_invoicing(
+        db,
+        from_date=payload.from_date,
+        to_date=payload.to_date,
+        date_field=payload.date_field,
+        distributor_id=effective_dist_id or dist.id,
+        company_id=payload.company_id,
+        supplier_code=payload.supplier_code,
+        default_vat_rate=payload.default_vat_rate,
+        exclude_invoiced=payload.exclude_invoiced,
+    )
+    wanted_keys = set(payload.group_keys)
+    selected_groups = [g for g in data["groups"] if g["group_key"] in wanted_keys and g.get("is_valid")]
+    if not selected_groups:
+        raise HTTPException(
+            status_code=400,
+            detail="Không tìm thấy nhóm hóa đơn hợp lệ khớp với lựa chọn.",
+        )
+
+    provider_impl = IntrustEInvoiceProvider()
+    results: list[dict[str, Any]] = []
+    issued_count = 0
+    failed_count = 0
+
+    for grp in selected_groups:
+        grp_items = grp.get("items") or []
+        preview_lines: list[PreviewInvoiceLine] = []
+        for idx, it in enumerate(grp_items, start=1):
+            is_promo = bool(it.get("is_promotion") or str(it.get("item_nature") or "").upper() == "PROMOTION")
+            preview_lines.append(
+                PreviewInvoiceLine(
+                    line_number=idx,
+                    item_type="PROMOTION" if is_promo else "NORMAL",
+                    product_code=str(it.get("product_code") or it.get("invoice_product_code") or ""),
+                    product_name=str(it.get("product_name") or it.get("invoice_product_name") or "Hàng hóa"),
+                    unit_name=str(it.get("unit_name") or "Đơn vị"),
+                    quantity=float(it.get("quantity") or 0.0),
+                    unit_price=float(it.get("unit_price") or 0.0),
+                    discount_rate=0.0,
+                    discount_amount=0.0,
+                    amount_before_tax=float(it.get("amount_before_tax") or 0.0),
+                    vat_rate=float(it.get("vat_rate") if it.get("vat_rate") is not None else payload.default_vat_rate),
+                    vat_amount=float(it.get("vat_amount") or 0.0),
+                    total_amount=float(it.get("total_amount") or 0.0),
+                )
+            )
+
+        seller_tax = str(grp.get("company_tax_code") or dist.tax_code or "").strip()
+        payment_method = "CK" if grp.get("require_bank_transfer") else (cfg.default_payment_method or "TM/CK")
+        total_payment = float(grp.get("total_payment") or 0.0)
+        order_nums = [str(o) for o in (grp.get("order_numbers") or [])]
+
+        doc = PreviewInvoiceDocument(
+            distributor_id=dist.id,
+            distributor_code=dist.code,
+            distributor_name=dist.name,
+            seller_company_id=grp.get("company_id"),
+            seller_tax_code=seller_tax,
+            seller_address=dist.address or "",
+            seller_phone=dist.phone or "",
+            seller_bank_account=cfg.seller_bank_account or "",
+            seller_bank_name=cfg.seller_bank_name or "",
+            invoice_config_id=cfg.id,
+            provider="INTRUST",
+            invoice_template_code=cfg.invoice_template_code,
+            invoice_series=cfg.invoice_series,
+            supplier_code=",".join(grp.get("suppliers") or []) or "DMS",
+            source_order_numbers=order_nums,
+            buyer_code=",".join(grp.get("customer_codes") or [])[:80],
+            buyer_name=str(grp.get("buyer_name") or "Khách lẻ"),
+            buyer_legal_name=str(grp.get("buyer_name") or ""),
+            buyer_tax_code=str(grp.get("buyer_tax_code") or ""),
+            buyer_address=str(grp.get("buyer_address") or "Việt Nam"),
+            buyer_email=str(grp.get("buyer_email") or ""),
+            payment_method=payment_method,
+            subtotal_before_tax=float(grp.get("subtotal_before_tax") or 0.0),
+            discount_amount=0.0,
+            vat_rate=payload.default_vat_rate,
+            vat_amount=float(grp.get("vat_amount") or 0.0),
+            total_payment=total_payment,
+            amount_in_words=number_to_vietnamese_words(total_payment),
+            note=payload.custom_note.strip(),
+            items=preview_lines,
+        )
+
+        try:
+            issue_res = provider_impl.issue_invoice(
+                doc=doc,
+                config=cfg,
+                publish_immediately=payload.publish_immediately,
+            )
+            inv = IssuedInvoice(
+                distributor_id=dist.id,
+                invoice_config_id=cfg.id,
+                seller_company_id=doc.seller_company_id,
+                seller_tax_code=seller_tax,
+                provider="INTRUST",
+                invoice_template_code=issue_res.get("invoice_template_code") or cfg.invoice_template_code,
+                invoice_series=issue_res.get("invoice_series") or cfg.invoice_series,
+                invoice_number=issue_res.get("invoice_number"),
+                tax_authority_code=issue_res.get("tax_authority_code"),
+                transaction_id=issue_res.get("transaction_id"),
+                other_id=issue_res.get("other_id"),
+                external_invoice_id=issue_res.get("external_invoice_id"),
+                verify_code=issue_res.get("verify_code"),
+                link_pdf_file=issue_res.get("link_pdf_file"),
+                provider_status=issue_res.get("provider_status"),
+                provider_error=issue_res.get("provider_error"),
+                status=issue_res.get("status", "ISSUED" if payload.publish_immediately else "DRAFT"),
+                supplier_code=doc.supplier_code[:50],
+                source_order_numbers=order_nums,
+                buyer_code=doc.buyer_code,
+                buyer_name=doc.buyer_name,
+                buyer_legal_name=doc.buyer_legal_name,
+                buyer_tax_code=doc.buyer_tax_code,
+                buyer_address=doc.buyer_address,
+                buyer_email=doc.buyer_email,
+                payment_method=doc.payment_method,
+                subtotal_before_tax=doc.subtotal_before_tax,
+                discount_amount=0,
+                vat_rate=doc.vat_rate,
+                vat_amount=doc.vat_amount,
+                total_payment=doc.total_payment,
+                amount_in_words=doc.amount_in_words,
+                note=doc.note,
+                provider_payload=issue_res.get("provider_payload", {}),
+                provider_response=issue_res,
+                issued_by=current_user.username if current_user else "admin",
+                issued_at=datetime.utcnow() if payload.publish_immediately else None,
+            )
+            db.add(inv)
+            db.flush()
+            for line in preview_lines:
+                db.add(
+                    IssuedInvoiceItem(
+                        invoice_id=inv.id,
+                        line_number=line.line_number,
+                        item_type=line.item_type,
+                        product_code=line.product_code,
+                        product_name=line.product_name,
+                        unit_name=line.unit_name,
+                        quantity=line.quantity,
+                        unit_price=line.unit_price,
+                        discount_rate=0,
+                        discount_amount=0,
+                        amount_before_tax=line.amount_before_tax,
+                        vat_rate=line.vat_rate,
+                        vat_amount=line.vat_amount,
+                        total_amount=line.total_amount,
+                    )
+                )
+            db.commit()
+            issued_count += 1
+            results.append(
+                {
+                    "group_key": grp["group_key"],
+                    "buyer_name": doc.buyer_name,
+                    "success": True,
+                    "invoice_id": inv.id,
+                    "invoice_number": inv.invoice_number,
+                    "provider_status": inv.provider_status,
+                    "link_pdf_file": inv.link_pdf_file,
+                }
+            )
+        except IntrustEInvoiceError as exc:
+            db.rollback()
+            failed_count += 1
+            results.append(
+                {
+                    "group_key": grp["group_key"],
+                    "buyer_name": doc.buyer_name,
+                    "success": False,
+                    "error": str(exc),
+                }
+            )
+
+    return {
+        "status": "success" if failed_count == 0 else "partial",
+        "publish_immediately": payload.publish_immediately,
+        "issued_count": issued_count,
+        "failed_count": failed_count,
+        "results": results,
     }

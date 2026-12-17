@@ -139,6 +139,11 @@ interface IssuedInvoiceRecord {
   invoice_number: string;
   tax_authority_code: string;
   transaction_id: string;
+  other_id?: string;
+  verify_code?: string;
+  link_pdf_file?: string;
+  provider_status?: string;
+  provider_error?: string;
   status: string;
   supplier_code: string;
   source_order_numbers: string[];
@@ -983,6 +988,37 @@ export default function EInvoiceGatewayPage() {
       {/* TAB 2: LỊCH SỬ HÓA ĐƠN ĐÃ PHÁT HÀNH */}
       {activeTab === "history" && (
         <div className="bg-white rounded-xl border border-gray-200 overflow-hidden shadow-sm">
+          {issuedList.some((inv) => inv.provider === "INTRUST") && (
+            <div className="flex items-center justify-between px-4 py-2.5 bg-sky-50/70 border-b border-sky-100 text-xs">
+              <span className="text-sky-900 font-medium">
+                Có hóa đơn kết nối trực tiếp <strong>IntrustDSS E-Invoice</strong>
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await apiFetch(`${API_URL}/einvoice/issued/intrust/sync-status`, {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ distributor_id: selectedDistId ?? undefined }),
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                      alert(data.detail || "Không thể đồng bộ trạng thái IntrustDSS.");
+                      return;
+                    }
+                    alert(`Đã đồng bộ trạng thái ${data.synced_count ?? 0} hóa đơn từ IntrustDSS.`);
+                    window.location.reload();
+                  } catch (err) {
+                    alert(err instanceof Error ? err.message : "Lỗi đồng bộ trạng thái IntrustDSS.");
+                  }
+                }}
+                className="px-3 py-1 rounded bg-sky-600 hover:bg-sky-700 text-white font-semibold transition-colors"
+              >
+                Đồng bộ trạng thái CQT (Intrust)
+              </button>
+            </div>
+          )}
           <table className="w-full text-sm text-left">
             <thead className="bg-gray-50 text-gray-600 text-xs uppercase border-b border-gray-200">
               <tr>
@@ -1031,24 +1067,47 @@ export default function EInvoiceGatewayPage() {
                     <td className="px-4 py-3 text-center">
                       <Badge
                         variant={
-                          inv.status === "ISSUED"
+                          inv.status === "ISSUED" || inv.status === "SIGNED"
                             ? "success"
-                            : inv.status === "REPLACED" || inv.status === "CANCELLED"
+                            : inv.status === "REPLACED" || inv.status === "CANCELLED" || inv.status === "ERROR"
                             ? "danger"
                             : "warning"
                         }
                       >
-                        {inv.status === "ISSUED"
+                        {inv.status === "SIGNED"
+                          ? "Đã cấp mã CQT"
+                          : inv.status === "ISSUED"
                           ? "Đã phát hành"
                           : inv.status === "ADJUSTED"
                           ? "Đã điều chỉnh"
                           : inv.status === "REPLACED"
                           ? "Đã thay thế"
+                          : inv.status === "ERROR"
+                          ? "Lỗi CQT"
                           : "Nháp"}
                       </Badge>
+                      {inv.provider_status && (
+                        <div className="text-[10px] font-mono text-gray-400 mt-0.5">{inv.provider_status}</div>
+                      )}
+                      {inv.provider_error && (
+                        <div className="text-[10px] text-red-600 mt-0.5 max-w-[160px] truncate" title={inv.provider_error}>
+                          {inv.provider_error}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex items-center gap-2.5">
+                        {inv.link_pdf_file && (
+                          <a
+                            href={inv.link_pdf_file}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-emerald-700 hover:underline text-xs font-semibold"
+                            title={inv.verify_code ? `Mã tra cứu: ${inv.verify_code}` : "Tải file PDF hóa đơn"}
+                          >
+                            PDF
+                          </a>
+                        )}
                         {inv.status !== "CANCELLED" && inv.status !== "REPLACED" && (
                           <button
                             type="button"

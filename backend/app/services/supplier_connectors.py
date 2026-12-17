@@ -417,6 +417,7 @@ def fetch_vinamilk_orders(
     to_date: date,
     *,
     progress_cb: Any = None,
+    valid_order_numbers_out: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch Vinamilk DMS orders using its authenticated Excel-export flow."""
     from scripts.vinamilk_login import login_and_get_cookie
@@ -445,6 +446,11 @@ def fetch_vinamilk_orders(
 
     from_date_text = from_date.strftime("%d/%m/%Y")
     to_date_text = to_date.strftime("%d/%m/%Y")
+    # Chỉ lấy đơn hàng ở trạng thái "Đã cập nhật" trên Vinamilk DMS (approved=1, approvedStep=3)
+    req_cfg = getattr(config, "request_config", None)
+    req_cfg = req_cfg if isinstance(req_cfg, dict) else {}
+    approved = str(req_cfg.get("approved") or "1").strip() or "1"
+    approved_step = str(req_cfg.get("approvedStep") or "3").strip() or "3"
     export_form = {
         "orderNumber": "",
         "refOrderNumber": "",
@@ -460,7 +466,8 @@ def fetch_vinamilk_orders(
         "saleStaff": "",
         "deliveryStaff": "",
         "orderType": "IN",
-        "saleOrderType": "-1",
+        "approved": approved,
+        "approvedStep": approved_step,
         "reportCode": "1790085269000",
         "reportFormId": "",
     }
@@ -508,6 +515,10 @@ def fetch_vinamilk_orders(
                     for key, value in row.items()
                 }
             )
+            if valid_order_numbers_out is not None:
+                order_no = str(row.get("Số đơn hàng") or "").strip()
+                if order_no and order_no != "None":
+                    valid_order_numbers_out.add(order_no)
         return rows
 
     vinamilk_timeout = httpx.Timeout(connect=15.0, read=45.0, write=15.0, pool=15.0)
@@ -601,6 +612,149 @@ def fetch_vinamilk_orders(
             return parse_workbook(download_response.content)
 
     raise RuntimeError("Không thể tạo phiên đăng nhập hợp lệ với Vinamilk DMS.")
+
+
+def reconcile_unupdated_vinamilk_snapshots(
+    db: Session,
+    *,
+    distributor_code: str | None,
+    from_date: date,
+    to_date: date,
+    valid_remote_order_numbers: set[str],
+    commit: bool = True,
+) -> dict[str, Any]:
+    """Đối soát các đơn Vinamilk trong khoảng ngày [from_date..to_date]:
+    - Xóa các đơn Vinamilk gốc (is_synthetic=False) không còn nằm trong danh sách
+      trạng thái "Đã cập nhật" (approved=1, approvedStep=3) trả về từ Vinamilk DMS.
+    - Bảo vệ chứng từ: GIỮ LẠI nếu đơn đã nằm trong Yêu cầu xuất hàng (khác CANCELLED)
+      hoặc Lệnh giao hàng DO đã xuất kho/giao hàng (khác DRAFT, CANCELLED).
+    - Tự động xóa allocations liên quan và đồng bộ lại DO nháp.
+    """
+    from sqlalchemy import and_, delete as sa_delete, func as sa_func, or_
+    from app.models.inventory import (
+        DeliveryOrder,
+        DeliveryOrderSource,
+        DeliveryRequest,
+        DeliveryRequestOrder,
+    )
+    from app.models.vinamilk_allocation import VinamilkOrderAllocation
+
+    valid_upper = {s.strip().upper() for s in valid_remote_order_numbers if s and s.strip()}
+    norm_dist = (distributor_code or "").strip().upper() or None
+
+    vinamilk_source_filter = or_(
+        sa_func.upper(VinamilkOrderSnapshot.sync_source) == "VINAMILK",
+        and_(
+            VinamilkOrderSnapshot.sync_source.is_(None),
+            or_(
+                VinamilkOrderSnapshot.processing_status.is_(None),
+                sa_func.upper(VinamilkOrderSnapshot.processing_status) == "NCC:VINAMILK",
+            ),
+        ),
+    )
+
+    stmt = select(
+        VinamilkOrderSnapshot.id,
+        VinamilkOrderSnapshot.order_number,
+    ).where(
+        vinamilk_source_filter,
+        VinamilkOrderSnapshot.is_synthetic.is_(False),
+        VinamilkOrderSnapshot.order_created_date >= from_date,
+        VinamilkOrderSnapshot.order_created_date <= to_date,
+    )
+    if norm_dist:
+        stmt = stmt.where(
+            or_(
+                sa_func.upper(VinamilkOrderSnapshot.distributor_code) == norm_dist,
+                VinamilkOrderSnapshot.performed_by == distributor_code,
+                and_(
+                    VinamilkOrderSnapshot.distributor_code.is_(None),
+                    or_(
+                        VinamilkOrderSnapshot.performed_by.is_(None),
+                        VinamilkOrderSnapshot.performed_by == "Hệ thống",
+                    ),
+                ),
+            )
+        )
+
+    missing_by_order: dict[str, list[int]] = {}
+    for snap_id, ord_num in db.execute(stmt).all():
+        key = (ord_num or "").strip().upper()
+        # Không động vào đơn tự tạo / đơn tách / đơn gộp
+        if key.startswith(("TC-", "TD-", "GD-")):
+            continue
+        if not key or key not in valid_upper:
+            missing_by_order.setdefault(ord_num or "", []).append(snap_id)
+
+    if not missing_by_order:
+        return {"deleted_orders": 0, "deleted_lines": 0, "protected_orders": []}
+
+    missing_order_nums_upper = {k.strip().upper() for k in missing_by_order.keys() if k and k.strip()}
+    protected_upper: set[str] = set()
+    if missing_order_nums_upper:
+        do_stmt = (
+            select(DeliveryOrderSource.order_number, DeliveryOrder.status)
+            .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderSource.delivery_order_id)
+            .where(sa_func.upper(DeliveryOrderSource.order_number).in_(missing_order_nums_upper))
+        )
+        for src_ord_num, do_status in db.execute(do_stmt).all():
+            if (do_status or "").upper() not in ("DRAFT", "CANCELLED"):
+                protected_upper.add((src_ord_num or "").strip().upper())
+
+        dr_stmt = (
+            select(DeliveryRequestOrder.order_number, DeliveryRequest.status)
+            .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestOrder.delivery_request_id)
+            .where(sa_func.upper(DeliveryRequestOrder.order_number).in_(missing_order_nums_upper))
+        )
+        for req_ord_num, dr_status in db.execute(dr_stmt).all():
+            if (dr_status or "").upper() != "CANCELLED":
+                protected_upper.add((req_ord_num or "").strip().upper())
+
+    ids_to_delete: list[int] = []
+    deleted_order_nums: list[str] = []
+    protected_orders: list[str] = []
+    for ord_num, snap_ids in missing_by_order.items():
+        if ord_num.strip().upper() in protected_upper:
+            protected_orders.append(ord_num)
+        else:
+            ids_to_delete.extend(snap_ids)
+            if ord_num:
+                deleted_order_nums.append(ord_num)
+
+    deleted_lines = 0
+    if ids_to_delete:
+        for start in range(0, len(ids_to_delete), 1000):
+            chunk = ids_to_delete[start : start + 1000]
+            db.execute(
+                sa_delete(VinamilkOrderAllocation).where(
+                    VinamilkOrderAllocation.snapshot_id.in_(chunk)
+                )
+            )
+            res = db.execute(
+                sa_delete(VinamilkOrderSnapshot).where(VinamilkOrderSnapshot.id.in_(chunk))
+            )
+            deleted_lines += res.rowcount or len(chunk)
+        db.flush()
+        if deleted_order_nums:
+            try:
+                from app.services.delivery_order_service import sync_draft_dos_from_snapshots
+
+                sync_draft_dos_from_snapshots(
+                    db,
+                    sorted(set(deleted_order_nums)),
+                    performed_by="Hệ thống",
+                    commit=False,
+                )
+            except Exception:
+                pass
+        if commit:
+            db.commit()
+
+    return {
+        "deleted_orders": len(set(deleted_order_nums)),
+        "deleted_lines": deleted_lines,
+        "protected_orders": sorted(set(protected_orders)),
+    }
 
 
 class DynamicFieldMapper:
@@ -2736,7 +2890,13 @@ class RestApiSupplierConnector(BaseSupplierConnector):
             or "vinamilk.dmsone.vn" in (config.api_endpoint_url or "").lower()
         )
         if is_vinamilk:
-            return fetch_vinamilk_orders(config, from_date, to_date, progress_cb=progress_cb)
+            return fetch_vinamilk_orders(
+                config,
+                from_date,
+                to_date,
+                progress_cb=progress_cb,
+                valid_order_numbers_out=valid_order_numbers_out,
+            )
 
         # Tự động ưu tiên xử lý chuyên biệt cho Gấu Đỏ (AsiaFoods DMS)
         is_asiafoods = (

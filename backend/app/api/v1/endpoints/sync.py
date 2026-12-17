@@ -1902,7 +1902,8 @@ def _fetch_vinamilk_sync(session_cookie: str, form: dict[str, str]) -> dict[str,
         "reportCode": "1790085269000",
         "reportFormId": "",
     }
-    scope = form.get("scope", "all")
+    # Mặc định chỉ lấy đơn ở trạng thái "Đã cập nhật" (approved=1, approvedStep=3)
+    scope = form.get("scope", "warehouse")
     if scope == "warehouse":
         del export_form["saleOrderType"]
         export_form.update({"approved": "1", "approvedStep": "3"})
@@ -2010,17 +2011,24 @@ async def _fetch_vinamilk_payload(session_cookie: str, form: dict[str, str]) -> 
 async def sync_vinamilk_day(
     db: Session, day_form: dict[str, str], day: date, session_cookie: str
 ) -> tuple[str, int]:
-    """Đồng bộ 1 ngày: dòng đơn và trạng thái cập nhật kho."""
-    session_cookie, payload = await _fetch_vinamilk_payload(session_cookie, day_form)
+    """Đồng bộ 1 ngày: chỉ lấy các đơn ở trạng thái đã cập nhật (approved=1, approvedStep=3)
+    và dọn các đơn Vinamilk chưa cập nhật kho trong ngày (trừ đơn đã có chứng từ xuất kho)."""
+    from app.services.supplier_connectors import reconcile_unupdated_vinamilk_snapshots
+
+    session_cookie, payload = await _fetch_vinamilk_payload(
+        session_cookie, {**day_form, "scope": "warehouse"}
+    )
     row_count, new_order_numbers = _save_snapshot(db, payload, day, day)
-    try:
-        session_cookie, scoped_payload = await _fetch_vinamilk_payload(
-            session_cookie, {**day_form, "scope": "warehouse"}
-        )
-        warehouse_orders = _order_numbers(scoped_payload)
-    except (RuntimeError, ValueError):
-        warehouse_orders = None
+    warehouse_orders = _order_numbers(payload)
     _apply_scoped_states(db, day, warehouse_orders, new_order_numbers)
+    reconcile_unupdated_vinamilk_snapshots(
+        db,
+        distributor_code=None,
+        from_date=day,
+        to_date=day,
+        valid_remote_order_numbers=warehouse_orders,
+        commit=False,
+    )
     db.commit()
     return session_cookie, row_count
 

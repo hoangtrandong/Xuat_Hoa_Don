@@ -459,6 +459,62 @@ export default function DmsInvoiceConsolidationPanel({
     }
   }
 
+  async function handleIntrustIssue(publishImmediately: boolean) {
+    if (selectedGroups.length === 0) {
+      setError("Chưa có nhóm hóa đơn hợp lệ nào được chọn.");
+      return;
+    }
+    if (
+      publishImmediately &&
+      !window.confirm(
+        `Xác nhận PHÁT HÀNH TRỰC TIẾP ${selectedGroups.length} hóa đơn sang cổng IntrustDSS (sẽ cấp số hóa đơn và gửi CQT)?`,
+      )
+    ) {
+      return;
+    }
+    setExporting(true);
+    setError("");
+    setMessage("");
+    try {
+      const res = await apiFetch(`${API_URL}/einvoice/dms-consolidation/intrust-issue`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from_date: fromDate,
+          to_date: toDate,
+          date_field: dateField,
+          distributor_id: distributorId,
+          company_id: companyId !== "ALL" ? Number(companyId) : null,
+          supplier_code: supplierCode !== "ALL" ? supplierCode : null,
+          default_vat_rate: vatRate,
+          exclude_invoiced: excludeInvoiced,
+          group_keys: selectedGroups.map((g) => g.group_key),
+          publish_immediately: publishImmediately,
+          custom_note: customNote.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "Không thể gửi hóa đơn sang IntrustDSS.");
+      }
+      const actionLabel = publishImmediately ? "phát hành trực tiếp" : "gửi nháp";
+      const failNote =
+        data.failed_count > 0
+          ? ` (${data.failed_count} nhóm lỗi: ${(data.results || [])
+              .filter((r: { success?: boolean }) => !r.success)
+              .map((r: { buyer_name?: string; error?: string }) => `${r.buyer_name}: ${r.error}`)
+              .join(" | ")})`
+          : "";
+      setMessage(
+        `Đã ${actionLabel} thành công ${data.issued_count ?? 0}/${selectedGroups.length} hóa đơn sang IntrustDSS${failNote}. Xem chi tiết ở tab Lịch Sử Hóa Đơn Đã Phát Hành.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Lỗi khi gửi hóa đơn sang IntrustDSS.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   const providers: ProviderOption[] = data?.supported_providers?.length
     ? data.supported_providers
     : [
@@ -883,6 +939,24 @@ export default function DmsInvoiceConsolidationPanel({
             <span className="text-[11px] text-slate-600">
               Đã chọn: <strong>{selectedGroups.length}</strong> nhóm hợp lệ ({formatNumber(selectedTotalPayment)})
             </span>
+            <button
+              type="button"
+              disabled={selectedGroups.length === 0 || exporting}
+              onClick={() => void handleIntrustIssue(false)}
+              className="inline-flex items-center gap-1.5 rounded bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
+              title="Tạo hóa đơn ghi tạm (nháp) trực tiếp trên cổng IntrustDSS để kiểm tra trước khi ký phát hành"
+            >
+              Gửi nháp Intrust ({selectedGroups.length})
+            </button>
+            <button
+              type="button"
+              disabled={selectedGroups.length === 0 || exporting}
+              onClick={() => void handleIntrustIssue(true)}
+              className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
+              title="Phát hành hóa đơn trực tiếp qua API IntrustDSS (không cần xuất Excel)"
+            >
+              Phát hành Intrust ({selectedGroups.length})
+            </button>
             <button
               type="button"
               disabled={selectedGroups.length === 0}

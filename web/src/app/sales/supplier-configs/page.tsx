@@ -1714,10 +1714,40 @@ export default function MultiTenantSupplierConfigsPage() {
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-gray-100 text-xs">
-                  <span className="text-gray-500 truncate max-w-[300px]">
+                <div className="flex items-center justify-between pt-2 border-t border-gray-100 text-xs gap-2">
+                  <span className="text-gray-500 truncate max-w-[260px]">
                     API: {ic.api_url || "Sandbox Mode"}
                   </span>
+                  {ic.provider === "INTRUST" && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const res = await apiFetch(
+                            `${API_URL}/einvoice/configs/${ic.id}/intrust/templates`,
+                            { method: "POST" }
+                          );
+                          const data = await res.json().catch(() => ({}));
+                          if (!res.ok) {
+                            alert(data.detail || "Không thể kết nối IntrustDSS.");
+                            return;
+                          }
+                          const list = Array.isArray(data.templates) ? data.templates : [];
+                          const summary = list
+                            .map((t: { template_code?: string; invoice_series?: string }) => `${t.template_code} / ${t.invoice_series}`)
+                            .join(", ");
+                          alert(
+                            `Kết nối IntrustDSS thành công (MST: ${data.taxcode || "—"})!\nTìm thấy ${list.length} mẫu hóa đơn${summary ? `: ${summary}` : "."}`
+                          );
+                        } catch (err) {
+                          alert(err instanceof Error ? err.message : "Lỗi kết nối IntrustDSS.");
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded bg-sky-50 hover:bg-sky-100 text-sky-700 font-semibold border border-sky-200 transition-colors"
+                    >
+                      Test & Lấy mẫu HĐ
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                       setEditingInvId(ic.id);
@@ -2716,9 +2746,20 @@ export default function MultiTenantSupplierConfigsPage() {
               </label>
               <select
                 value={invForm.provider}
-                onChange={(e) => setInvForm({ ...invForm, provider: e.target.value })}
+                onChange={(e) => {
+                  const nextProvider = e.target.value;
+                  setInvForm({
+                    ...invForm,
+                    provider: nextProvider,
+                    api_url:
+                      nextProvider === "INTRUST" && (!invForm.api_url || invForm.api_url.includes("meinvoice.vn"))
+                        ? "https://api-deveinvoice.intrustdss.xyz/public"
+                        : invForm.api_url,
+                  });
+                }}
                 className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm bg-white font-semibold"
               >
+                <option value="INTRUST">IntrustDSS E-Invoice (API trực tiếp)</option>
                 <option value="MISA">MISA meInvoice</option>
                 <option value="VIETTEL">Viettel S-Invoice</option>
                 <option value="VNPT">VNPT e-Invoice</option>
@@ -2763,11 +2804,51 @@ export default function MultiTenantSupplierConfigsPage() {
               />
             </div>
 
-            <div className="sm:col-span-2 bg-amber-50/70 border border-amber-200 rounded-xl p-3.5 space-y-3">
-              <p className="text-xs font-bold text-amber-900 uppercase">
-                Quy tắc sinh Form Hóa Đơn riêng của NPP
+            <div className="sm:col-span-2 bg-sky-50/70 border border-sky-200 rounded-xl p-3.5 space-y-3">
+              <p className="text-xs font-bold text-sky-900 uppercase">
+                Thông tin kết nối API Cổng Hóa Đơn Điện Tử
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-medium text-gray-700">API Endpoint URL</label>
+                  <input
+                    value={invForm.api_url}
+                    onChange={(e) => setInvForm({ ...invForm, api_url: e.target.value })}
+                    placeholder="https://api-deveinvoice.intrustdss.xyz/public"
+                    className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-xs font-mono bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-gray-700">Tài khoản (Username) *</label>
+                  <input
+                    value={invForm.username}
+                    onChange={(e) => setInvForm({ ...invForm, username: e.target.value })}
+                    placeholder="Nhập username cổng HĐĐT"
+                    autoComplete="off"
+                    className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-xs bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-gray-700">
+                    Mật khẩu (Password) {editingInvId ? "(để trống nếu giữ nguyên)" : "*"}
+                  </label>
+                  <input
+                    type="password"
+                    value={invForm.encrypted_secret}
+                    onChange={(e) => setInvForm({ ...invForm, encrypted_secret: e.target.value })}
+                    placeholder="Nhập mật khẩu cổng HĐĐT"
+                    autoComplete="new-password"
+                    className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-xs bg-white"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <details className="sm:col-span-2 bg-amber-50/70 border border-amber-200 rounded-xl p-3">
+              <summary className="cursor-pointer text-xs font-bold text-amber-900 uppercase select-none">
+                Tùy chọn nâng cao — Quy tắc sinh Form Hóa Đơn riêng (chỉ dùng cho Tab 2)
+              </summary>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">
                 <div>
                   <label className="text-xs font-medium text-gray-700">Chế độ Gộp / Tách đơn</label>
                   <select
@@ -2824,7 +2905,7 @@ export default function MultiTenantSupplierConfigsPage() {
                   </select>
                 </div>
               </div>
-            </div>
+            </details>
 
             <div className="sm:col-span-2">
               <label className="text-xs font-medium text-gray-600">Tiêu đề Form Hóa Đơn</label>

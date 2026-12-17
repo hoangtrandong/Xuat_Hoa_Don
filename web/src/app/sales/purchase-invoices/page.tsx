@@ -2803,7 +2803,8 @@ export default function PurchaseInvoicesPage() {
                     type="button"
                     onClick={() => void loadCaptcha()}
                     disabled={captchaLoading}
-                    className="flex min-h-14 items-center justify-center rounded border border-slate-300 bg-white p-1 hover:bg-sky-50 disabled:cursor-wait"
+                    style={{ backgroundColor: "#ffffff" }}
+                    className="flex min-h-14 items-center justify-center rounded border border-slate-300 p-1 hover:opacity-95 disabled:cursor-wait"
                     title="Lấy CAPTCHA mới"
                   >
                     {captchaLoading ? (
@@ -2813,10 +2814,10 @@ export default function PurchaseInvoicesPage() {
                       <img
                         src={captchaSrc}
                         alt="Mã CAPTCHA Cổng Thuế"
-                        className="max-h-16 w-full object-contain"
+                        className="max-h-16 w-full object-contain contrast-125"
                       />
                     ) : (
-                      <span className="text-[10px] text-slate-500">
+                      <span className="text-[10px] font-medium" style={{ color: "#475569" }}>
                         Bấm để tải CAPTCHA
                       </span>
                     )}

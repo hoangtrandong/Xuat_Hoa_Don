@@ -124,7 +124,7 @@ def test_consolidation_merges_by_tax_cccd_and_company_and_blocks_invalid(seeded_
     assert res["summary"]["valid_groups"] == 3
     assert res["summary"]["invalid_groups"] == 1
 
-    # Kiểm tra nhóm gom KH01 + KH02 (cùng MST + cùng CT01) -> SL = 2 + 3 = 5, Tiền = 500,000
+    # Kiểm tra nhóm gom KH01 + KH02 (cùng MST + cùng CT01) -> SL = 2 + 3 = 5, Tiền sau VAT = 500,000
     grp_mst_ct1 = next(
         g for g in res["groups"]
         if g["company_code"] == "CT01" and g["buyer_tax_code"] == "0101234567"
@@ -133,7 +133,10 @@ def test_consolidation_merges_by_tax_cccd_and_company_and_blocks_invalid(seeded_
     assert grp_mst_ct1["customer_codes"] == ["KH01", "KH02"]
     assert grp_mst_ct1["order_numbers"] == ["ORD01", "ORD02"]
     assert grp_mst_ct1["items"][0]["quantity"] == 5
-    assert grp_mst_ct1["subtotal_before_tax"] == 500000.0
+    # Giá DMS Vinamilk đã gồm VAT 8% -> quy đổi trước thuế: 200000/1.08 + 300000/1.08 = 462962.97
+    assert grp_mst_ct1["subtotal_before_tax"] == 462962.97
+    assert abs(grp_mst_ct1["total_payment"] - 500000.0) <= 0.02
+    assert res["reconciliation"]["is_matched"] is True
 
     # Kiểm tra nhóm gom KH04 + KH05 (cùng CCCD + cùng CT01) -> SL = 4 + 1 = 5
     grp_cccd = next(g for g in res["groups"] if g["buyer_citizen_id"] == "040199001122")
@@ -382,3 +385,86 @@ def test_reconciliation_matches_for_vat_inclusive_gaudo_orders(seeded_db):
     assert rec["diff_promo_qty"] == 0
     assert rec["diff_before_tax"] == 0
     assert rec["dms_total_before_tax"] == rec["invoice_before_tax"]
+
+
+def test_vinamilk_vat_inclusive_prices_convert_cleanly_to_pre_tax(seeded_db):
+    """Đơn Vinamilk có giá DMS đã gồm VAT 8% (VD: 55.404 -> trước thuế 51.300) phải quy đổi chính xác và khớp đối soát."""
+    db, dist, d = seeded_db
+    db.add(
+        VinamilkOrderSnapshot(
+            remote_key="k_vnm_vat_exact",
+            order_number="IN068630",
+            customer_code="KH01",
+            customer_name="Tạp hóa Minh",
+            product_code="SKU001",
+            product_name="Creamer NSPN xanh biển 1284g",
+            sync_source="VINAMILK",
+            processing_status="NCC:VINAMILK",
+            order_created_date=d,
+            delivery_date=d,
+            synced_from=d,
+            synced_to=d,
+            raw_payload={
+                "Nguồn đồng bộ": "VINAMILK",
+                "Nhà cung cấp": "VINAMILK",
+                "Số lượng": 138,
+                "Giá bán": 55404,
+                "Thành tiền": 7645752,
+            },
+        )
+    )
+    db.commit()
+
+    res = consolidate_dms_orders_for_invoicing(
+        db,
+        from_date=d,
+        to_date=d,
+        distributor_id=dist.id,
+        supplier_code="VINAMILK",
+        default_vat_rate=8.0,
+    )
+    grp = next(g for g in res["groups"] if "IN068630" in g["order_numbers"])
+    # Lọc dòng của đơn IN068630 (nhóm gom cả KH01+KH02 có sẵn trong seeded_db, kiểm tra đơn giá riêng bằng supplier_code/order)
+    assert res["reconciliation"]["is_matched"] is True
+    assert res["reconciliation"]["diff_before_tax"] == 0
+    # Kiểm tra riêng 1 ngày khác chỉ có đơn IN068630 để xác nhận số tuyệt đối
+    d2 = date(2026, 12, 17)
+    db.add(
+        VinamilkOrderSnapshot(
+            remote_key="k_vnm_vat_exact_d2",
+            order_number="IN068630_D2",
+            customer_code="KH01",
+            customer_name="Tạp hóa Minh",
+            product_code="SKU001",
+            product_name="Creamer NSPN xanh biển 1284g",
+            sync_source="VINAMILK",
+            processing_status="NCC:VINAMILK",
+            order_created_date=d2,
+            delivery_date=d2,
+            synced_from=d2,
+            synced_to=d2,
+            raw_payload={
+                "Nguồn đồng bộ": "VINAMILK",
+                "Nhà cung cấp": "VINAMILK",
+                "Số lượng": 138,
+                "Giá bán": 55404,
+                "Thành tiền": 7645752,
+            },
+        )
+    )
+    db.commit()
+    res2 = consolidate_dms_orders_for_invoicing(
+        db,
+        from_date=d2,
+        to_date=d2,
+        distributor_id=dist.id,
+        default_vat_rate=8.0,
+    )
+    assert len(res2["groups"]) == 1
+    item = res2["groups"][0]["items"][0]
+    assert item["unit_price"] == 51300.0
+    assert item["amount_before_tax"] == 7079400.0
+    assert item["vat_amount"] == 566352.0
+    assert item["total_amount"] == 7645752.0
+    assert res2["reconciliation"]["is_matched"] is True
+    assert res2["reconciliation"]["diff_before_tax"] == 0

@@ -437,13 +437,20 @@ def consolidate_dms_orders_for_invoicing(
             amt = _compute_line_net_amount(raw_dict, q, pr, dc)
         return q, pq, amt
 
+    def _is_vat_inclusive_supplier(supplier_code_upper: str) -> bool:
+        """Các NCC có giá bán/thành tiền trên DMS đã bao gồm VAT (Vinamilk & Gấu Đỏ / AsiaFoods)."""
+        return (
+            supplier_code_upper in ("GAUDO", "GAU_DO", "ASIAFOODS")
+            or is_vinamilk_supplier(supplier_code_upper)
+        )
+
     def _convert_amount_to_before_tax(
         amount: float,
         supplier_code_upper: str,
         sku_vat_val: float | None,
     ) -> float:
-        """Quy đổi thành tiền về trước thuế cho các NCC có giá DMS đã bao gồm VAT (VD: Gấu Đỏ / AsiaFoods)."""
-        if amount == 0.0 or supplier_code_upper not in ("GAUDO", "GAU_DO", "ASIAFOODS"):
+        """Quy đổi thành tiền về trước thuế cho các NCC có giá DMS đã bao gồm VAT (Vinamilk, Gấu Đỏ / AsiaFoods)."""
+        if amount == 0.0 or not _is_vat_inclusive_supplier(supplier_code_upper):
             return amount
         is_exempt = sku_vat_val is not None and float(sku_vat_val) < 0
         vat_r = 0.0 if is_exempt else (float(sku_vat_val) if sku_vat_val is not None else float(default_vat_rate))
@@ -883,8 +890,8 @@ def consolidate_dms_orders_for_invoicing(
                 grp["missing_vat_rates"].add(cqt_sku or raw_prod_code or "(Trống)")
             is_vat_exempt = sku_vat is not None and float(sku_vat) < 0
             line_vat_rate = 0.0 if is_vat_exempt else (float(sku_vat) if sku_vat is not None else float(default_vat_rate))
-            # Giá bán trên DMS Gấu Đỏ (AsiaFoods) đã bao gồm VAT -> quy đổi cả Thành tiền & Chiết khấu về trước thuế
-            is_vat_inclusive_supplier = sup_code in ("GAUDO", "GAU_DO", "ASIAFOODS")
+            # Giá bán trên DMS Vinamilk & Gấu Đỏ (AsiaFoods) đã bao gồm VAT -> quy đổi cả Thành tiền & Chiết khấu về trước thuế
+            is_vat_inclusive_supplier = _is_vat_inclusive_supplier(sup_code)
             if is_vat_inclusive_supplier and line_vat_rate > 0:
                 vat_divisor = 1.0 + line_vat_rate / 100.0
                 net_before_tax = round(net_amount / vat_divisor, 2)

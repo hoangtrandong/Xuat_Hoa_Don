@@ -471,11 +471,11 @@ export default function MultiTenantSupplierConfigsPage() {
     session_cookie: string;
     field_mapping: Record<string, string>;
   }>({
-    supplier_code: "MASAN",
-    supplier_name: "Masan Consumer (Masan DMS)",
+    supplier_code: "VINAMILK",
+    supplier_name: "Vinamilk (DMS One)",
     connector_type: "PORTAL_PLAYWRIGHT",
-    api_endpoint_url: "https://dms-api.masangroup.com/v2/distributor/orders",
-    auth_type: "BEARER_TOKEN",
+    api_endpoint_url: "https://vinamilk.dmsone.vn/sale-product/search-sale/search",
+    auth_type: "COOKIE",
     username: "",
     distributor_code: "",
     encrypted_secret: "",
@@ -1270,7 +1270,7 @@ export default function MultiTenantSupplierConfigsPage() {
             ? `Cấu hình Nguồn Đơn NCC & Mẫu Hóa Đơn — ${currentDistributor?.name || authSession.distributorName}`
             : "Quản lý Đa Nhà Phân Phối, Nguồn Đơn NCC & Mẫu Hóa Đơn"
         }
-        subtitle="Mỗi Nhà phân phối tự cấu hình URL & Bảng ánh xạ trường dữ liệu cho từng Nhà cung cấp (Vinamilk, Masan, Unilever...) và Form Hóa đơn điện tử riêng (MISA, Viettel, VNPT)"
+        subtitle="Mỗi Nhà phân phối tự cấu hình URL & Bảng ánh xạ trường dữ liệu cho từng Nhà cung cấp (Vinamilk, KiotViet, Nazzy, Gấu Đỏ...) và Form Hóa đơn điện tử riêng (MISA, Viettel, VNPT)"
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {!isNppScoped && (
@@ -1449,15 +1449,15 @@ export default function MultiTenantSupplierConfigsPage() {
                 type="button"
                 onClick={() => {
                   setEditingSupId(null);
-                  const defaultPreset = presets["MASAN"] || {};
+                  const defaultPreset = presets["VINAMILK"] || {};
                   setSupForm({
-                    supplier_code: "MASAN",
-                    supplier_name: String(defaultPreset.supplier_name || "Masan Consumer (Masan DMS)"),
-                    connector_type: "PORTAL_PLAYWRIGHT",
+                    supplier_code: "VINAMILK",
+                    supplier_name: String(defaultPreset.supplier_name || "Vinamilk (DMS One)"),
+                    connector_type: String(defaultPreset.connector_type || "PORTAL_PLAYWRIGHT"),
                     api_endpoint_url: String(
-                      defaultPreset.api_endpoint_url || "https://dms-api.masangroup.com/v2/distributor/orders"
+                      defaultPreset.api_endpoint_url || "https://vinamilk.dmsone.vn/sale-product/search-sale/search"
                     ),
-                    auth_type: String(defaultPreset.auth_type || "BEARER_TOKEN"),
+                    auth_type: String(defaultPreset.auth_type || "COOKIE"),
                     username: "",
                     distributor_code: "",
                     encrypted_secret: "",
@@ -1889,7 +1889,7 @@ export default function MultiTenantSupplierConfigsPage() {
               : "Hệ thống đã cấu hình sẵn chuẩn kết nối — bạn chỉ cần chọn hãng và nhập tài khoản đăng nhập."}
             <div className="flex flex-wrap gap-2 mt-2">
               {Object.keys(presets)
-                .filter((code) => isSuperAdmin || ["VINAMILK", "GAUDO", "KIOTVIET", "NAZZY"].includes(code.toUpperCase()))
+                .filter((code) => ["VINAMILK", "GAUDO", "KIOTVIET", "NAZZY"].includes(code.toUpperCase()))
                 .map((code) => (
                   <button
                     key={code}

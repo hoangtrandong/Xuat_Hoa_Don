@@ -19,7 +19,11 @@ from app.core.auth import verify_password
 from app.core.database import Base
 from app.models.multi_tenant_invoice import Distributor
 from app.models.user import Role, User
+from app.models.customer import Customer
+from app.models.employee import Employee
 from app.schemas.employee import EmployeeAccountSetupRequest, EmployeeCreateRequest
+from app.schemas.employee import EmployeeUpdate
+from app.crud.employee import update as update_employee
 
 
 @pytest.fixture()
@@ -127,6 +131,48 @@ def test_provision_and_reset_password_and_lock_existing_employee(db_session):
             current_user=admin_user,
         )
     assert exc.value.status_code == 400
+
+
+def test_update_employee_syncs_customer_manager_assignment(db_session):
+    _, _ = _seed(db_session)
+
+    employee = Employee(
+        code="NV001",
+        name="Nguyễn Văn A",
+        position="Nhân viên kinh doanh",
+        phone="0900000001",
+        target=0,
+        debt_limit=500000000,
+        status="active",
+    )
+    customer = Customer(
+        code="KH001",
+        name="Khách hàng 1",
+        type="RETAIL",
+        manager_code="NV001",
+        manager_name="Nguyễn Văn A",
+    )
+    db_session.add_all([employee, customer])
+    db_session.flush()
+
+    update_employee(
+        db_session,
+        employee.id,
+        EmployeeUpdate(code="NV002", name="Trần Thị B"),
+    )
+
+    db_session.refresh(customer)
+    assert customer.manager_code == "NV002"
+    assert customer.manager_name == "Trần Thị B"
+
+    update_employee(
+        db_session,
+        employee.id,
+        EmployeeUpdate(status="inactive"),
+    )
+    db_session.refresh(customer)
+    assert customer.manager_code is None
+    assert customer.manager_name is None
 
 
 def test_employee_excel_template_and_upload_with_accounts(db_session):

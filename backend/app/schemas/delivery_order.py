@@ -139,6 +139,7 @@ class MergeSuggestionDOOut(BaseModel):
     order_count: int = 0
     total_qty: int = 0
     total_amount: float = 0.0
+    planned_date: Optional[date] = None
     created_at: Optional[datetime] = None
     orders: List[MergeSuggestionOrderOut] = Field(default_factory=list)
     items: List[MergeSuggestionItemOut] = Field(default_factory=list)
@@ -146,6 +147,7 @@ class MergeSuggestionDOOut(BaseModel):
 
 class MergeSuggestionGroupOut(BaseModel):
     group_key: str
+    merge_date: Optional[date] = None
     store_id: Optional[int] = None
     store_name: Optional[str] = None
     customer_code: Optional[str] = None
@@ -275,7 +277,7 @@ class StockVarianceSummaryOut(BaseModel):
 class DispatchDOsToRequestPayload(BaseModel):
     delivery_order_ids: List[int] = Field(min_length=1)
     warehouse_id: int = Field(gt=0)
-    employee_id: int = Field(gt=0)
+    employee_id: Optional[int] = Field(default=None, gt=0)
     vehicle_id: Optional[int] = None
     driver_id: Optional[int] = None
     route_code: Optional[str] = Field(default=None, max_length=60)

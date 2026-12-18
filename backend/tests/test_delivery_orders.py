@@ -27,6 +27,7 @@ from app.models.vinamilk import VinamilkOrderSnapshot
 from app.schemas.delivery_order import MergeSuggestionGroupOut
 from app.services.delivery_order_service import (
     auto_create_dos_for_orders,
+    bulk_assign_employee_to_dos,
     cancel_draft_dos_for_order,
     create_dos_from_orders,
     dispatch_dos_to_delivery_request,
@@ -182,11 +183,18 @@ def test_create_merge_unmerge_split_and_dispatch_delivery_orders(db):
     assert len(split_res) == 2
     assert sorted([split_res[0].total_qty, split_res[1].total_qty]) == [5, 7]
 
-    # 6. Kiểm tra Tồn kho + FEFO + Công nợ NVGH trước khi gửi yêu cầu tới Thủ kho
+    # 6. Gán NVGH, kiểm tra Tồn kho + FEFO + Công nợ NVGH trước khi gửi yêu cầu tới Thủ kho
     do2 = unmerged[1]
     filtered_by_sup = list_delivery_orders(session, status="DRAFT", store_id=ctx["store"].id, supplier="Nazzy")
     assert len(filtered_by_sup) == 1
     assert filtered_by_sup[0].id == do2.id
+
+    bulk_assign_employee_to_dos(
+        session,
+        delivery_order_ids=[do2.id],
+        employee_id=ctx["emp"].id,
+        performed_by="admin",
+    )
 
     preview = preview_dispatch_dos(
         session,
@@ -387,6 +395,12 @@ def test_dispatch_blocks_product_without_packaging_specification(db):
         auto_merge_by_store=False,
         created_by="admin",
     )
+    bulk_assign_employee_to_dos(
+        session,
+        delivery_order_ids=[dos[0].id],
+        employee_id=ctx["emp"].id,
+        performed_by="admin",
+    )
 
     preview = preview_dispatch_dos(
         session,
@@ -404,3 +418,174 @@ def test_dispatch_blocks_product_without_packaging_specification(db):
             warehouse_id=ctx["wh"].id,
             employee_id=ctx["emp"].id,
         )
+
+
+def test_dispatch_requires_assigned_delivery_employee(db):
+    session, ctx = db
+    dos = create_dos_from_orders(
+        session,
+        order_numbers=["SO-002"],
+        auto_merge_by_store=False,
+        created_by="admin",
+    )
+    assert dos[0].employee_id is None
+
+    # 1. Chưa gán NVGH -> preview trả can_submit=False và báo lỗi
+    preview_before = preview_dispatch_dos(
+        session,
+        delivery_order_ids=[dos[0].id],
+        warehouse_id=ctx["wh"].id,
+    )
+    assert preview_before["can_submit"] is False
+    assert any("chưa được gán nhân viên giao hàng" in err for err in preview_before["errors"])
+
+    # 2. Chưa gán NVGH -> không cho phép tạo/gửi yêu cầu xuất kho
+    with pytest.raises(ValueError, match="gán nhân viên giao hàng"):
+        dispatch_dos_to_delivery_request(
+            session,
+            delivery_order_ids=[dos[0].id],
+            warehouse_id=ctx["wh"].id,
+            employee_id=ctx["emp"].id,
+            created_by="admin",
+            submit_to_warehouse=True,
+        )
+
+    # 3. Sau khi gán NVGH -> cho phép preview & gửi yêu cầu xuất kho tới thủ kho
+    bulk_assign_employee_to_dos(
+        session,
+        delivery_order_ids=[dos[0].id],
+        employee_id=ctx["emp"].id,
+        performed_by="admin",
+    )
+    preview_after = preview_dispatch_dos(
+        session,
+        delivery_order_ids=[dos[0].id],
+        warehouse_id=ctx["wh"].id,
+    )
+    assert preview_after["can_submit"] is True
+
+    dispatched = dispatch_dos_to_delivery_request(
+        session,
+        delivery_order_ids=[dos[0].id],
+        warehouse_id=ctx["wh"].id,
+        created_by="admin",
+        submit_to_warehouse=True,
+    )
+    assert dispatched["assigned_do_count"] == 1
+    assert dispatched["submitted_to_warehouse"] is True
+    assert dispatched["delivery_request_status"] == "SUBMITTED"
+
+
+def test_merge_delivery_orders_only_allows_same_day(db):
+    session, _ = db
+    today = date.today()
+    yesterday = today - timedelta(days=1)
+
+    session.add_all([
+        VinamilkOrderSnapshot(
+            remote_key="so-y1",
+            order_number="SO-YDAY-1",
+            customer_code="KH01",
+            customer_name="Tap Hoa Minh Anh",
+            product_code="SP01",
+            product_name="Sua Tuoi 1L",
+            order_created_date=yesterday,
+            synced_from=yesterday,
+            synced_to=yesterday,
+            raw_payload={"Số lượng": 6, "Giá trị": 60000},
+        ),
+        VinamilkOrderSnapshot(
+            remote_key="so-y2",
+            order_number="SO-YDAY-2",
+            customer_code="KH01",
+            customer_name="Tap Hoa Minh Anh",
+            product_code="SP02",
+            product_name="Sua Chua 100g",
+            order_created_date=yesterday,
+            synced_from=yesterday,
+            synced_to=yesterday,
+            raw_payload={"Số lượng": 8, "Giá trị": 40000},
+        ),
+    ])
+    session.commit()
+
+    # 1. Tạo DO lẻ cho 2 đơn hôm nay và 2 đơn hôm qua (cùng 1 cửa hàng KH01)
+    today_dos = create_dos_from_orders(
+        session,
+        order_numbers=["SO-001", "SO-002"],
+        auto_merge_by_store=False,
+        planned_date=today,
+        created_by="admin",
+    )
+    yday_dos = create_dos_from_orders(
+        session,
+        order_numbers=["SO-YDAY-1", "SO-YDAY-2"],
+        auto_merge_by_store=False,
+        planned_date=yesterday,
+        created_by="admin",
+    )
+
+    # 2. Gợi ý gộp phải tách thành 2 nhóm theo ngày (không gộp chéo ngày)
+    suggestions = list_merge_suggestions(session)
+    assert len(suggestions) == 2
+    by_date = {sg["merge_date"]: sg for sg in suggestions}
+    assert set(by_date.keys()) == {today, yesterday}
+    assert set(by_date[today]["delivery_order_ids"]) == {d.id for d in today_dos}
+    assert set(by_date[yesterday]["delivery_order_ids"]) == {d.id for d in yday_dos}
+
+    # 3. Lọc gợi ý gộp theo khoảng ngày chỉ trả đúng ngày đó
+    today_only = list_merge_suggestions(session, date_from=today, date_to=today)
+    assert len(today_only) == 1
+    assert today_only[0]["merge_date"] == today
+
+    # 4. Cố tình gộp 1 DO hôm nay + 1 DO hôm qua của cùng cửa hàng -> bị chặn
+    with pytest.raises(ValueError, match="CÙNG 1 ngày"):
+        merge_delivery_orders(session, [today_dos[0].id, yday_dos[0].id], performed_by="admin")
+
+    # 5. Gộp tất cả gợi ý chỉ cho ngày hôm nay -> chỉ gộp nhóm hôm nay, giữ nguyên 2 DO hôm qua
+    merged_today = merge_all_suggestions(session, performed_by="admin", date_from=today, date_to=today)
+    assert len(merged_today) == 1
+    assert merged_today[0].planned_date == today
+    assert merged_today[0].order_count == 2
+
+    remaining = list_merge_suggestions(session)
+    assert len(remaining) == 1
+    assert remaining[0]["merge_date"] == yesterday
+
+
+def test_create_dos_from_orders_auto_merge_splits_by_order_date(db):
+    session, _ = db
+    today = date.today()
+    yesterday = today - timedelta(days=1)
+
+    session.add(
+        VinamilkOrderSnapshot(
+            remote_key="so-y-auto",
+            order_number="SO-YDAY-AUTO",
+            customer_code="KH01",
+            customer_name="Tap Hoa Minh Anh",
+            product_code="SP01",
+            product_name="Sua Tuoi 1L",
+            order_created_date=yesterday,
+            synced_from=yesterday,
+            synced_to=yesterday,
+            raw_payload={"Số lượng": 5, "Giá trị": 50000},
+        )
+    )
+    session.commit()
+
+    # Chọn 2 đơn hôm nay + 1 đơn hôm qua của cùng KH01 với auto_merge_by_store=True
+    created = create_dos_from_orders(
+        session,
+        order_numbers=["SO-001", "SO-002", "SO-YDAY-AUTO"],
+        auto_merge_by_store=True,
+        created_by="admin",
+    )
+    # Phải tạo ra 2 DO tách theo ngày: 1 DO Tổng (2 đơn hôm nay) và 1 DO lẻ (1 đơn hôm qua)
+    assert len(created) == 2
+    by_planned = {d.planned_date: d for d in created}
+    assert set(by_planned.keys()) == {today, yesterday}
+    assert by_planned[today].is_master is True
+    assert by_planned[today].order_count == 2
+    assert by_planned[yesterday].is_master is False
+    assert by_planned[yesterday].order_count == 1

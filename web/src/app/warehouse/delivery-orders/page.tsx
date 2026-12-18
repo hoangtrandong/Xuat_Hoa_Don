@@ -20,6 +20,7 @@ import {
   Search,
   Sparkles,
   Truck,
+  UserCheck,
   Wallet,
   X,
 } from "lucide-react";
@@ -38,6 +39,7 @@ import { formatDateTime, formatNumber, formatVNDFull, splitCartons } from "@/lib
 
 interface MergeSuggestionGroup {
   group_key: string;
+  merge_date: string | null;
   store_id: number | null;
   store_name: string | null;
   customer_code: string | null;
@@ -54,6 +56,7 @@ interface MergeSuggestionGroup {
     order_count: number;
     total_qty: number;
     total_amount: number;
+    planned_date?: string | null;
     created_at: string | null;
     orders: Array<{
       order_number: string;
@@ -87,6 +90,29 @@ function toLocalISODate(d: Date): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+function formatISODateVN(isoDate: string | null | undefined): string {
+  if (!isoDate) return "—";
+  const parts = isoDate.slice(0, 10).split("-");
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+function getDOMergeDate(o: DeliveryOrderRecord): string {
+  if (o.planned_date) return o.planned_date.slice(0, 10);
+  if (o.created_at) {
+    const raw =
+      o.created_at.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(o.created_at)
+        ? o.created_at
+        : `${o.created_at}Z`;
+    const dt = new Date(raw);
+    if (!Number.isNaN(dt.getTime())) {
+      const vn = new Date(dt.getTime() + 7 * 60 * 60 * 1000);
+      return vn.toISOString().slice(0, 10);
+    }
+  }
+  return "";
 }
 
 function getDatePresetRange(preset: Exclude<DatePreset, "CUSTOM">): { from: string; to: string } {
@@ -381,9 +407,13 @@ export default function DeliveryOrdersPage() {
         params.set("date_field", dateField);
         params.set("include_backlog", includeBacklog ? "true" : "false");
       }
+      const sugParams = new URLSearchParams();
+      if (dateFrom) sugParams.set("date_from", dateFrom);
+      if (dateTo) sugParams.set("date_to", dateTo);
+      const sugQs = sugParams.toString();
       const [doRes, sugRes] = await Promise.all([
         apiFetch(`${API_URL}/delivery-orders?${params.toString()}`),
-        apiFetch(`${API_URL}/delivery-orders/merge-suggestions`),
+        apiFetch(`${API_URL}/delivery-orders/merge-suggestions${sugQs ? `?${sugQs}` : ""}`),
       ]);
       if (!doRes.ok) throw new Error("Không thể tải danh sách Lệnh Giao Hàng (DO).");
       const [doData, sugData] = await Promise.all([
@@ -641,12 +671,22 @@ export default function DeliveryOrdersPage() {
         (sg.store_name || "").toLowerCase().includes(q) ||
         (sg.customer_name || "").toLowerCase().includes(q) ||
         (sg.customer_code || "").toLowerCase().includes(q) ||
+        (sg.merge_date || "").toLowerCase().includes(q) ||
+        formatISODateVN(sg.merge_date).toLowerCase().includes(q) ||
         (sg.delivery_order_codes || []).some((c) => c.toLowerCase().includes(q))
     );
   }, [suggestions, suggestionSearch]);
 
   const canDispatchSelected =
     selectedRecords.length > 0 && selectedRecords.every((o) => o.status === "DRAFT");
+
+  const unassignedSelectedDOs = useMemo(
+    () => selectedRecords.filter((o) => !o.employee_id),
+    [selectedRecords]
+  );
+
+  const allSelectedHaveDriver =
+    selectedRecords.length > 0 && unassignedSelectedDOs.length === 0;
 
   function getStoreMergeKey(o: DeliveryOrderRecord): string {
     if (o.store_id != null) return `STORE:${o.store_id}`;
@@ -688,20 +728,23 @@ export default function DeliveryOrdersPage() {
 
   const mergeableSelectedGroups = useMemo(() => {
     const allowed = new Set(["DRAFT", "ASSIGNED", "IN_TRANSIT"]);
-    const map = new Map<string, { key: string; label: string; ids: number[] }>();
+    const map = new Map<string, { key: string; label: string; mergeDate: string; ids: number[] }>();
     for (const o of selectedRecords) {
       if (!allowed.has(o.status)) continue;
       const storeKey = getStoreMergeKey(o);
       if (!storeKey) continue;
+      const mergeDate = getDOMergeDate(o);
       const drPart = o.delivery_request_id != null ? String(o.delivery_request_id) : "NONE";
-      const gKey = `${storeKey}|DR:${drPart}`;
+      const gKey = `${storeKey}|DATE:${mergeDate}|DR:${drPart}`;
       const existing = map.get(gKey);
       if (existing) {
         existing.ids.push(o.id);
       } else {
+        const baseLabel = o.store_name || o.customer_name || o.customer_code || "Cửa hàng";
         map.set(gKey, {
           key: gKey,
-          label: o.store_name || o.customer_name || o.customer_code || "Cửa hàng",
+          label: mergeDate ? `${baseLabel} (${formatISODateVN(mergeDate)})` : baseLabel,
+          mergeDate,
           ids: [o.id],
         });
       }
@@ -731,10 +774,10 @@ export default function DeliveryOrdersPage() {
 
   const smartMergeButtonLabel =
     mergeableSelectedGroups.length === 0
-      ? "Ghép DO Tổng (0 nhóm cùng KH)"
+      ? "Ghép DO Tổng (0 nhóm cùng KH & ngày)"
       : mergeableSelectedGroups.length === 1 && selectedRecords.length === mergeableSelectedDOCount
         ? `Ghép DO Tổng (${mergeableSelectedDOCount} DO)`
-        : `Ghép DO Tổng (${mergeableSelectedGroups.length} KH · ${mergeableSelectedDOCount} DO)`;
+        : `Ghép DO Tổng (${mergeableSelectedGroups.length} nhóm · ${mergeableSelectedDOCount} DO)`;
 
   function toggleSelect(id: number) {
     setSelectedIds((prev) =>
@@ -822,13 +865,20 @@ export default function DeliveryOrdersPage() {
     setMerging(true);
     setError("");
     try {
-      const res = await apiFetch(`${API_URL}/delivery-orders/merge-all-suggestions`, {
-        method: "POST",
-      });
+      const sugParams = new URLSearchParams();
+      if (dateFrom) sugParams.set("date_from", dateFrom);
+      if (dateTo) sugParams.set("date_to", dateTo);
+      const sugQs = sugParams.toString();
+      const res = await apiFetch(
+        `${API_URL}/delivery-orders/merge-all-suggestions${sugQs ? `?${sugQs}` : ""}`,
+        {
+          method: "POST",
+        }
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail ?? "Không thể gộp tất cả gợi ý.");
       const count = Array.isArray(data) ? data.length : 0;
-      setToast(`Đã gộp tự động thành công ${count} DO Tổng cho các Cửa hàng có nhiều đơn!`);
+      setToast(`Đã gộp tự động thành công ${count} DO Tổng theo từng ngày & Cửa hàng!`);
       setShowSuggestionsModal(false);
       await loadData();
     } catch (e) {
@@ -877,7 +927,7 @@ export default function DeliveryOrdersPage() {
                 type="button"
                 disabled={merging}
                 onClick={() => void handleMergeSelectedGroups()}
-                title="Tự động gộp các DO cùng Cửa hàng & cùng Phiếu xuất kho trong danh sách đã chọn"
+                title="Tự động gộp các DO cùng Cửa hàng, cùng ngày & cùng Phiếu xuất kho trong danh sách đã chọn"
                 className="inline-flex items-center gap-1.5 rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
               >
                 {merging ? <Loader2 size={13} className="animate-spin" /> : <Merge size={13} />}
@@ -891,12 +941,24 @@ export default function DeliveryOrdersPage() {
                   onClick={() => setShowBulkAssignModal(true)}
                   className="inline-flex items-center gap-1.5 rounded bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
                 >
+                  <UserCheck size={13} />
                   Gán NVGH ({selectedRecords.length})
+                  {unassignedSelectedDOs.length > 0 && (
+                    <span className="rounded bg-amber-300 px-1 py-0.2 text-[10px] font-bold text-slate-900">
+                      {unassignedSelectedDOs.length} chưa gán
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
+                  disabled={!allSelectedHaveDriver}
                   onClick={() => setDispatchDOs(selectedRecords)}
-                  className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                  title={
+                    allSelectedHaveDriver
+                      ? "Kiểm tra tồn kho FEFO & gửi yêu cầu xuất kho tới Thủ kho"
+                      : `Vui lòng gán nhân viên giao hàng cho ${unassignedSelectedDOs.length} DO chưa có NVGH trước khi yêu cầu xuất kho`
+                  }
+                  className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
                 >
                   <Truck size={13} />
                   Check FEFO &amp; Xuất Tổng ({selectedRecords.length})
@@ -1147,9 +1209,7 @@ export default function DeliveryOrdersPage() {
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
             <span className="inline-flex items-center gap-1.5 font-bold text-amber-900">
               <Sparkles size={14} className="shrink-0 text-amber-600" />
-              Gợi ý gộp DO Tổng
-              {filtered.length < activeOrders.length ? " (toàn hệ thống)" : ""}:{" "}
-              {suggestions.length} cửa hàng
+              Gợi ý gộp DO Tổng (cùng ngày): {suggestions.length} nhóm
             </span>
             <span className="text-[11px] font-medium text-amber-900 dark:text-amber-200">
               ({formatNumber(suggestionSummary.totalDOs)} DO lẻ ·{" "}
@@ -1816,7 +1876,6 @@ export default function DeliveryOrdersPage() {
         onClose={() => setShowBulkAssignModal(false)}
         onAssigned={(msg) => {
           setToast(msg);
-          setSelectedIds([]);
           void loadData();
         }}
       />
@@ -1875,9 +1934,10 @@ export default function DeliveryOrdersPage() {
             {/* Bảng dữ liệu gợi ý */}
             <div className="flex-1 overflow-y-auto overflow-x-auto">
               <table className="w-full border-collapse text-left">
-                <thead className="sticky top-0 z-10 bg-slate-100 text-[10px] font-semibold uppercase text-slate-600">
+                  <thead className="sticky top-0 z-10 bg-slate-100 text-[10px] font-semibold uppercase text-slate-600">
                   <tr>
                     <th className="w-10 px-2.5 py-2 text-center">#</th>
+                    <th className="w-24 px-2.5 py-2 text-center">Ngày</th>
                     <th className="px-2.5 py-2">Cửa hàng / Khách hàng</th>
                     <th className="px-2.5 py-2">Mã DO lẻ</th>
                     <th className="w-16 px-2.5 py-2 text-center">Số DO</th>
@@ -1889,7 +1949,7 @@ export default function DeliveryOrdersPage() {
                 <tbody>
                   {filteredSuggestions.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="px-3 py-8 text-center text-xs text-slate-500">
+                      <td colSpan={8} className="px-3 py-8 text-center text-xs text-slate-500">
                         {suggestions.length === 0
                           ? "Không còn gợi ý gộp nào."
                           : "Không tìm thấy cửa hàng phù hợp từ khóa."}
@@ -1942,6 +2002,11 @@ export default function DeliveryOrdersPage() {
                         <Fragment key={sg.group_key}>
                           <tr className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50">
                             <td className="px-2.5 py-1.5 text-center text-slate-500">{idx + 1}</td>
+                            <td className="whitespace-nowrap px-2.5 py-1.5 text-center">
+                              <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
+                                {formatISODateVN(sg.merge_date)}
+                              </span>
+                            </td>
                             <td className="px-2.5 py-1.5">
                               <button
                                 type="button"
@@ -2004,7 +2069,7 @@ export default function DeliveryOrdersPage() {
                           </tr>
                           {isExpanded && (
                             <tr className="border-b border-slate-200 bg-sky-50/40">
-                              <td colSpan={7} className="px-3 py-2.5">
+                              <td colSpan={8} className="px-3 py-2.5">
                                 <div className="space-y-2">
                                   {suggestedDeliveryOrders.length === 0 ? (
                                     <p className="rounded border border-amber-200 bg-amber-50 px-2.5 py-3 text-center text-[10px] text-amber-800">
@@ -2160,8 +2225,8 @@ export default function DeliveryOrdersPage() {
                 {filteredSuggestions.length > 0 && (
                   <tfoot className="sticky bottom-0 border-t border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-600">
                     <tr>
-                      <td colSpan={3} className="px-2.5 py-2 text-right uppercase">
-                        Tổng cộng ({filteredSuggestions.length} cửa hàng):
+                      <td colSpan={4} className="px-2.5 py-2 text-right uppercase">
+                        Tổng cộng ({filteredSuggestions.length} nhóm):
                       </td>
                       <td className="px-2.5 py-2 text-center text-amber-700">
                         {formatNumber(
@@ -2188,7 +2253,7 @@ export default function DeliveryOrdersPage() {
             {/* Footer Action Bar chuẩn CreateOrderForm */}
             <div className="flex items-center justify-between gap-3 border-t border-slate-300 bg-slate-100 px-3 py-2">
               <span className="text-[10px] text-slate-500">
-                Gộp nhiều DO lẻ cùng Cửa hàng thành 1 DO Tổng để xếp xe &amp; giao hàng tập trung.
+                Chỉ gộp các DO lẻ cùng Cửa hàng trong cùng 1 ngày thành 1 DO Tổng để xếp xe &amp; giao hàng tập trung.
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -2256,8 +2321,8 @@ export default function DeliveryOrdersPage() {
                 onClick={() => void handleMergeSelectedGroups()}
                 title={
                   canMergeSelected
-                    ? `Ghép ${mergeableSelectedDOCount} DO hợp lệ thuộc ${mergeableSelectedGroups.length} cửa hàng thành DO Tổng`
-                    : "Chỉ ghép được từ 2 DO trở lên của CÙNG 1 Cửa hàng / Khách hàng (và cùng Phiếu xuất kho)"
+                    ? `Ghép ${mergeableSelectedDOCount} DO hợp lệ thuộc ${mergeableSelectedGroups.length} nhóm (cùng Cửa hàng & cùng ngày) thành DO Tổng`
+                    : "Chỉ ghép được từ 2 DO trở lên của CÙNG 1 Cửa hàng / Khách hàng trong CÙNG 1 ngày (và cùng Phiếu xuất kho)"
                 }
                 className="inline-flex items-center gap-1.5 rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-amber-700 disabled:cursor-not-allowed disabled:bg-slate-600 disabled:text-slate-300"
               >
@@ -2266,14 +2331,35 @@ export default function DeliveryOrdersPage() {
               </button>
             )}
             {canDispatchSelected && (
-              <button
-                type="button"
-                onClick={() => setDispatchDOs(selectedRecords)}
-                className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700"
-              >
-                <Truck size={13} />
-                Bố trí NVGH &amp; Check FEFO ({selectedRecords.length})
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowBulkAssignModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700"
+                >
+                  <UserCheck size={13} />
+                  Gán NVGH ({selectedRecords.length})
+                  {unassignedSelectedDOs.length > 0 && (
+                    <span className="rounded bg-amber-300 px-1 py-0.2 text-[10px] font-bold text-slate-900">
+                      {unassignedSelectedDOs.length} chưa gán
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={!allSelectedHaveDriver}
+                  onClick={() => setDispatchDOs(selectedRecords)}
+                  title={
+                    allSelectedHaveDriver
+                      ? "Kiểm tra tồn kho FEFO & gửi yêu cầu xuất kho tới Thủ kho"
+                      : `Vui lòng gán nhân viên giao hàng cho ${unassignedSelectedDOs.length} DO chưa có NVGH trước khi yêu cầu xuất kho`
+                  }
+                  className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-600 disabled:text-slate-300"
+                >
+                  <Truck size={13} />
+                  Yêu cầu xuất kho &amp; Check FEFO ({selectedRecords.length})
+                </button>
+              </>
             )}
             <button
               type="button"

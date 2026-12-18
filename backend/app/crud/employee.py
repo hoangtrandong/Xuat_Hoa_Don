@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session, selectinload
 from typing import List, Optional
 
 from app.models.employee import Employee, EmployeeDebtLimitChange
+from app.models.customer import Customer
 from app.models.user import User
 from app.schemas.employee import EmployeeCreate, EmployeeUpdate
 
@@ -176,6 +177,25 @@ def update(
         # tránh trường hợp tài khoản vẫn đăng nhập được sau khi hồ sơ nhân sự đã đóng.
         if was_active and employee.status != "active":
             linked_user.is_active = False
+
+    # NVQL của khách hàng được lưu dạng dữ liệu giải mã để hiển thị nhanh.
+    # Khi thay đổi mã/tên/trạng thái nhân viên, đồng bộ lại các khách hàng đang gắn mã cũ.
+    if old_code:
+        matching_customers = list(
+            db.scalars(
+                select(Customer).where(func.upper(Customer.manager_code) == old_code.upper())
+            ).all()
+        )
+        new_status = (employee.status or "").strip().lower()
+        new_code = (employee.code or "").strip()
+        new_name = (employee.name or "").strip()
+        for customer in matching_customers:
+            if new_status != "active":
+                customer.manager_code = None
+                customer.manager_name = None
+            else:
+                customer.manager_code = new_code or None
+                customer.manager_name = new_name or None
     db.commit()
     return get(db, employee_id)
 

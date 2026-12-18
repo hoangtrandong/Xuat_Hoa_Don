@@ -20,14 +20,6 @@ interface WarehouseOpt {
   name: string;
 }
 
-interface EmployeeOpt {
-  id: number;
-  code: string;
-  name: string;
-  position: string | null;
-  status: string;
-}
-
 interface DispatchPreviewPick {
   lot_id: number | null;
   location_code: string | null;
@@ -104,7 +96,6 @@ export default function DispatchDeliveryOrdersModal({
   onDispatched,
 }: DispatchDeliveryOrdersModalProps) {
   const [warehouses, setWarehouses] = useState<WarehouseOpt[]>([]);
-  const [employees, setEmployees] = useState<EmployeeOpt[]>([]);
 
   const [warehouseId, setWarehouseId] = useState<string>("");
   const [employeeId, setEmployeeId] = useState<string>("");
@@ -120,6 +111,24 @@ export default function DispatchDeliveryOrdersModal({
     () => selectedDOs.filter((d) => !droppedIds.includes(d.id)),
     [selectedDOs, droppedIds]
   );
+
+  const unassignedDOs = useMemo(
+    () => activeDOs.filter((d) => !d.employee_id),
+    [activeDOs]
+  );
+
+  const assignedDriverLabels = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const d of activeDOs) {
+      if (d.employee_id) {
+        const label = d.employee_code
+          ? `${d.employee_code}${d.employee_name ? ` - ${d.employee_name}` : ""}`
+          : d.employee_name || `NV #${d.employee_id}`;
+        map.set(d.employee_id, label);
+      }
+    }
+    return Array.from(map.values());
+  }, [activeDOs]);
 
   // Thuật toán FIFO: sắp xếp DO cũ nhất trước, trừ dần tồn kho khả dụng, đề xuất bỏ các DO ngày mới bị thiếu hàng
   const fifoDropSuggestions = useMemo(() => {
@@ -191,10 +200,7 @@ export default function DispatchDeliveryOrdersModal({
     }
     async function loadOptions() {
       try {
-        const [whRes, empRes] = await Promise.all([
-          apiFetch(`${API_URL}/inventory/warehouses/`),
-          apiFetch(`${API_URL}/employees/?limit=5000`),
-        ]);
+        const whRes = await apiFetch(`${API_URL}/inventory/warehouses/`);
         if (whRes.ok) {
           const whs: WarehouseOpt[] = await whRes.json();
           setWarehouses(whs);
@@ -202,16 +208,8 @@ export default function DispatchDeliveryOrdersModal({
         } else {
           setError(`Không thể tải danh sách Kho xuất hàng (HTTP ${whRes.status}).`);
         }
-        if (empRes.ok) {
-          const emps: EmployeeOpt[] = await empRes.json();
-          const activeEmps = emps.filter((e) => e.status === "active");
-          setEmployees(activeEmps);
-          if (!selectedDOs.some((d) => d.employee_id) && activeEmps.length > 0) {
-            setEmployeeId(String(activeEmps[0].id));
-          }
-        }
       } catch {
-        setError("Không thể tải danh sách Kho / Nhân viên.");
+        setError("Không thể tải danh sách Kho xuất hàng.");
       }
     }
     void loadOptions();
@@ -260,8 +258,14 @@ export default function DispatchDeliveryOrdersModal({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!warehouseId || !employeeId) {
-      setError("Vui lòng chọn Kho xuất và Nhân viên giao hàng (NVGH).");
+    if (unassignedDOs.length > 0) {
+      setError(
+        `Có ${unassignedDOs.length} Lệnh Giao Hàng chưa được gán Nhân viên giao hàng (NVGH). Vui lòng đóng hộp thoại và gán NVGH trước khi gửi yêu cầu xuất kho.`
+      );
+      return;
+    }
+    if (!warehouseId) {
+      setError("Vui lòng chọn Kho xuất hàng.");
       return;
     }
     if (submitToWarehouse && preview && !preview.can_submit) {
@@ -277,7 +281,7 @@ export default function DispatchDeliveryOrdersModal({
         body: JSON.stringify({
           delivery_order_ids: activeDOs.map((d) => d.id),
           warehouse_id: Number(warehouseId),
-          employee_id: Number(employeeId),
+          employee_id: employeeId ? Number(employeeId) : undefined,
           route_code: routeCode.trim() || undefined,
           note: note.trim() || undefined,
           submit_to_warehouse: submitToWarehouse,
@@ -311,7 +315,7 @@ export default function DispatchDeliveryOrdersModal({
           <div className="flex items-center gap-2">
             <Truck size={17} className="text-red-500" />
             <h2 className="text-xs font-bold uppercase tracking-wide text-white">
-              Bố trí NVGH · Kiểm tra Tồn kho &amp; FEFO · Gửi yêu cầu tới Thủ kho
+              Kiểm tra Tồn kho &amp; FEFO · Gửi yêu cầu xuất kho tới Thủ kho
             </h2>
           </div>
           <button
@@ -332,12 +336,35 @@ export default function DispatchDeliveryOrdersModal({
             </div>
           )}
 
+          {unassignedDOs.length > 0 && (
+            <div className="flex items-center gap-2 rounded border border-red-300 bg-red-50 px-2.5 py-2 text-xs font-medium text-red-700">
+              <AlertTriangle size={14} className="shrink-0" />
+              <span>
+                Có {unassignedDOs.length} DO chưa được gán Nhân viên giao hàng (NVGH):{" "}
+                <strong>
+                  {unassignedDOs
+                    .slice(0, 5)
+                    .map((d) => d.code)
+                    .join(", ")}
+                  {unassignedDOs.length > 5 ? ` (+${unassignedDOs.length - 5} lệnh khác)` : ""}
+                </strong>
+                . Vui lòng gán NVGH trước khi gửi yêu cầu xuất kho.
+              </span>
+            </div>
+          )}
+
           {/* Summary */}
-          <div className="grid grid-cols-3 gap-2 rounded border border-sky-200 bg-sky-50/50 px-3 py-2 text-xs">
+          <div className="grid grid-cols-2 gap-2 rounded border border-sky-200 bg-sky-50/50 px-3 py-2 text-xs sm:grid-cols-4">
             <div>
               <span className="block text-[10px] font-semibold text-slate-500">Số Lệnh (DO) / Đơn con</span>
               <span className="font-bold text-slate-800">
-                {selectedDOs.length} DO ({totalOrders} đơn)
+                {activeDOs.length} DO ({totalOrders} đơn)
+              </span>
+            </div>
+            <div>
+              <span className="block text-[10px] font-semibold text-slate-500">NV Giao hàng đã gán</span>
+              <span className="font-bold text-indigo-700">
+                {assignedDriverLabels.length > 0 ? assignedDriverLabels.join(", ") : "Chưa gán NVGH"}
               </span>
             </div>
             <div>
@@ -677,7 +704,8 @@ export default function DispatchDeliveryOrdersModal({
                 submitting ||
                 checkingFefo ||
                 !warehouseId ||
-                !employeeId ||
+                unassignedDOs.length > 0 ||
+                activeDOs.length === 0 ||
                 (submitToWarehouse && (!preview || !preview.can_submit))
               }
               className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"

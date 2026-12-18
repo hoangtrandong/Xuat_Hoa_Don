@@ -190,10 +190,26 @@ def _build_product_lookup(db: Session) -> dict[str, Product]:
     return lookup
 
 
+VN_OFFSET = timedelta(hours=7)
+
+
 def _store_group_key(store_id: int | None, customer_code: str | None) -> str:
     if store_id is not None:
         return f"STORE:{store_id}"
     return f"CUST:{(customer_code or '').strip().upper()}"
+
+
+def _do_merge_date(d: DeliveryOrder) -> date:
+    """Xác định ngày chuẩn của Lệnh Giao Hàng để làm khóa gộp theo ngày.
+    Ưu tiên planned_date; fallback về ngày tạo theo giờ Việt Nam (UTC+7)."""
+    if d.planned_date is not None:
+        return d.planned_date
+    if d.created_at is not None:
+        return (d.created_at + VN_OFFSET).date()
+    for src in d.sources or []:
+        if src.order_date is not None:
+            return src.order_date
+    return (datetime.utcnow() + VN_OFFSET).date()
 
 
 def list_delivery_orders(
@@ -521,15 +537,16 @@ def create_dos_from_orders(
             "total_amount": total_amt,
         })
 
-    # Gom nhóm theo Cửa hàng nếu auto_merge_by_store=True
+    # Gom nhóm theo Cửa hàng + Ngày nếu auto_merge_by_store=True (chỉ gộp các đơn trong cùng 1 ngày)
     buckets: list[list[dict[str, Any]]] = []
     if auto_merge_by_store:
         by_store: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for po in prepared_orders:
             key = _store_group_key(po["store_id"], po["customer_code"])
-            # Không tự gộp chung đơn chưa xuất kho với đơn đã ở phiếu xuất khác nhau
+            # Không tự gộp chung đơn khác ngày hoặc khác phiếu xuất kho
+            date_part = (po["order_date"] or planned_date or date.today()).isoformat()
             dr_key = po["dro"].delivery_request_id if po["dro"] else "NONE"
-            by_store[f"{key}|DR:{dr_key}"].append(po)
+            by_store[f"{key}|DATE:{date_part}|DR:{dr_key}"].append(po)
         buckets = list(by_store.values())
     else:
         buckets = [[po] for po in prepared_orders]
@@ -570,7 +587,7 @@ def create_dos_from_orders(
             total_amount=round(sum(p["total_amount"] for p in group), 2),
             total_qty=sum(p["total_qty"] for p in group),
             order_count=len(group),
-            planned_date=planned_date or date.today(),
+            planned_date=planned_date or lead["order_date"] or date.today(),
             note=note,
             created_by=created_by,
             created_at=now,
@@ -604,8 +621,12 @@ def create_dos_from_orders(
     return [_get_do(db, did) for did in created_ids]
 
 
-def list_merge_suggestions(db: Session) -> list[dict[str, Any]]:
-    """Tự động phát hiện các Cửa hàng đang có >= 2 Lệnh Giao Hàng lẻ có thể gộp thành 1 DO Tổng."""
+def list_merge_suggestions(
+    db: Session,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> list[dict[str, Any]]:
+    """Tự động phát hiện các Cửa hàng đang có >= 2 Lệnh Giao Hàng lẻ trong CÙNG 1 ngày có thể gộp thành 1 DO Tổng."""
     dos = db.scalars(
         _eager_do_query()
         .where(DeliveryOrder.status.in_(("DRAFT", "ASSIGNED", "IN_TRANSIT")))
@@ -614,21 +635,30 @@ def list_merge_suggestions(db: Session) -> list[dict[str, Any]]:
     ).all()
     _enrich_dos_with_invoice_products(db, dos)
 
-    groups: dict[str, list[DeliveryOrder]] = defaultdict(list)
+    groups: dict[str, tuple[date, list[DeliveryOrder]]] = {}
     for d in dos:
         key = _store_group_key(d.store_id, d.customer_code)
         if not key or key == "CUST:":
             continue
+        merge_date = _do_merge_date(d)
+        if date_from and merge_date < date_from:
+            continue
+        if date_to and merge_date > date_to:
+            continue
         dr_part = d.delivery_request_id or "NONE"
-        groups[f"{key}|DR:{dr_part}"].append(d)
+        gkey = f"{key}|DATE:{merge_date.isoformat()}|DR:{dr_part}"
+        if gkey not in groups:
+            groups[gkey] = (merge_date, [])
+        groups[gkey][1].append(d)
 
     suggestions: list[dict[str, Any]] = []
-    for gkey, items in groups.items():
+    for gkey, (merge_date, items) in groups.items():
         if len(items) < 2:
             continue
         first = items[0]
         suggestions.append({
             "group_key": gkey,
+            "merge_date": merge_date,
             "store_id": first.store_id,
             "store_name": first.store_name,
             "customer_code": first.customer_code,
@@ -646,6 +676,7 @@ def list_merge_suggestions(db: Session) -> list[dict[str, Any]]:
                     "order_count": int(d.order_count or len(d.sources or []) or 1),
                     "total_qty": int(d.total_qty or 0),
                     "total_amount": round(float(d.total_amount or 0), 2),
+                    "planned_date": d.planned_date,
                     "created_at": d.created_at,
                     "orders": [
                         {
@@ -677,7 +708,13 @@ def list_merge_suggestions(db: Session) -> list[dict[str, Any]]:
                 for d in items
             ],
         })
-    suggestions.sort(key=lambda x: (-x["order_count"], -x["total_amount"]))
+    suggestions.sort(
+        key=lambda x: (
+            -(x["merge_date"].toordinal() if x.get("merge_date") else 0),
+            -x["order_count"],
+            -x["total_amount"],
+        )
+    )
     return suggestions
 
 
@@ -710,6 +747,14 @@ def merge_delivery_orders(
     store_keys = {_store_group_key(d.store_id, d.customer_code) for d in dos}
     if len(store_keys) > 1:
         raise ValueError("Chỉ được gộp các Lệnh Giao Hàng thuộc CÙNG 1 Cửa hàng / Khách hàng.")
+
+    # Kiểm tra cùng ngày (chỉ cho phép gộp theo ngày)
+    merge_dates = {_do_merge_date(d) for d in dos}
+    if len(merge_dates) > 1:
+        dates_str = ", ".join(dt.strftime("%d/%m/%Y") for dt in sorted(merge_dates))
+        raise ValueError(
+            f"Chỉ được gộp các Lệnh Giao Hàng trong CÙNG 1 ngày (đang chọn nhiều ngày: {dates_str})."
+        )
 
     # Kiểm tra cùng Phiếu xuất kho (nếu đã xếp xe)
     dr_ids = {d.delivery_request_id for d in dos if d.delivery_request_id is not None}
@@ -745,7 +790,7 @@ def merge_delivery_orders(
         total_amount=round(sum(float(d.total_amount or 0) for d in dos), 2),
         total_qty=sum(int(d.total_qty or 0) for d in dos),
         order_count=sum(int(d.order_count or len(d.sources) or 1) for d in dos),
-        planned_date=lead.planned_date or date.today(),
+        planned_date=next(iter(merge_dates)),
         note=note or f"Gộp từ: {', '.join(d.code for d in dos)}",
         created_by=performed_by,
         created_at=now,
@@ -1214,6 +1259,14 @@ def preview_dispatch_dos(
         if d.status != "DRAFT" or d.delivery_request_id is not None:
             errors.append(f"Lệnh {d.code} đã được xếp xe hoặc không ở trạng thái Mới tạo.")
 
+    unassigned_codes = [d.code for d in dos if not d.employee_id]
+    if unassigned_codes:
+        sample = ", ".join(unassigned_codes[:5])
+        more = f" (+{len(unassigned_codes) - 5} lệnh khác)" if len(unassigned_codes) > 5 else ""
+        errors.append(
+            f"Có {len(unassigned_codes)} Lệnh Giao Hàng chưa được gán nhân viên giao hàng (NVGH): {sample}{more}. Vui lòng gán NVGH trước khi gửi yêu cầu xuất kho."
+        )
+
     total_qty = sum(int(d.total_qty or 0) for d in dos)
     total_amount = round(sum(float(d.total_amount or 0) for d in dos), 2)
     total_orders = sum(int(d.order_count or len(d.sources) or 1) for d in dos)
@@ -1333,7 +1386,7 @@ def dispatch_dos_to_delivery_request(
     db: Session,
     delivery_order_ids: list[int],
     warehouse_id: int,
-    employee_id: int,
+    employee_id: int | None = None,
     vehicle_id: int | None = None,
     driver_id: int | None = None,
     route_code: str | None = None,
@@ -1366,7 +1419,27 @@ def dispatch_dos_to_delivery_request(
                 f"Lệnh {d.code} chưa được Admin duyệt xuất Dương kho."
             )
 
-    emp = db.get(Employee, employee_id)
+    unassigned_codes = [d.code for d in dos if not d.employee_id]
+    if unassigned_codes:
+        sample = ", ".join(unassigned_codes[:5])
+        more = f" (+{len(unassigned_codes) - 5} lệnh khác)" if len(unassigned_codes) > 5 else ""
+        raise ValueError(
+            f"Vui lòng gán nhân viên giao hàng (NVGH) cho tất cả Lệnh Giao Hàng trước khi gửi yêu cầu xuất kho. Chưa gán NVGH: {sample}{more}."
+        )
+
+    assigned_emp_ids = {int(d.employee_id) for d in dos if d.employee_id is not None}
+    assigned_emps = {
+        e.id: e
+        for e in db.scalars(select(Employee).where(Employee.id.in_(assigned_emp_ids))).all()
+    }
+    missing_emp_dos = [d.code for d in dos if d.employee_id not in assigned_emps]
+    if missing_emp_dos:
+        raise ValueError(
+            f"Không tìm thấy nhân viên giao hàng đã gán trên Lệnh: {', '.join(missing_emp_dos[:5])}."
+        )
+
+    fallback_emp_id = employee_id or dos[0].employee_id
+    emp = assigned_emps.get(fallback_emp_id) or (db.get(Employee, fallback_emp_id) if fallback_emp_id else None)
     if not emp:
         raise ValueError("Không tìm thấy nhân viên giao hàng (NVGH).")
 
@@ -1427,9 +1500,10 @@ def dispatch_dos_to_delivery_request(
     total_amount = 0.0
     total_qty = 0
     for d in dos:
-        do_emp_id = d.employee_id or emp.id
-        do_emp_code = d.employee_code or emp.code
-        do_emp_name = d.employee_name or emp.name
+        do_emp = assigned_emps[int(d.employee_id)]
+        do_emp_id = do_emp.id
+        do_emp_code = d.employee_code or do_emp.code
+        do_emp_name = d.employee_name or do_emp.name
         items_by_src: dict[str, list[DeliveryOrderItem]] = defaultdict(list)
         for it in d.items:
             items_by_src[(it.source_order_number or "").strip()].append(it)
@@ -2099,9 +2173,11 @@ def sync_dos_after_split_or_merge(
 def merge_all_suggestions(
     db: Session,
     performed_by: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
 ) -> list[DeliveryOrder]:
-    """Gộp toàn bộ các nhóm gợi ý (cửa hàng có >= 2 DO lẻ) thành các DO Tổng trong 1 thao tác."""
-    suggestions = list_merge_suggestions(db)
+    """Gộp toàn bộ các nhóm gợi ý (cửa hàng có >= 2 DO lẻ trong cùng 1 ngày) thành các DO Tổng trong 1 thao tác."""
+    suggestions = list_merge_suggestions(db, date_from=date_from, date_to=date_to)
     merged: list[DeliveryOrder] = []
     for sg in suggestions:
         try:

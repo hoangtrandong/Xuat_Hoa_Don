@@ -485,8 +485,18 @@ def _prepare_split_vinamilk_order(
     ).all()
     if not source_rows:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy đơn hàng {source_order_number}.")
-    if any(getattr(row, "is_synthetic", False) for row in source_rows):
+    manual_order_rows = [
+        row
+        for row in source_rows
+        if isinstance(row.raw_payload, dict) and row.raw_payload.get("_manual_order") is True
+    ]
+    is_manual_order = len(manual_order_rows) == len(source_rows)
+    if any(getattr(row, "is_synthetic", False) for row in source_rows) and not is_manual_order:
         raise HTTPException(status_code=400, detail=f"Đơn {source_order_number} là đơn Tách/Gộp, không thể tách tiếp.")
+    if manual_order_rows and not is_manual_order:
+        raise HTTPException(status_code=400, detail="Không thể tách đơn Bấm đơn đã ghép từ nhiều nguồn.")
+    if is_manual_order and _manual_order_in_active_delivery(db, source_order_number):
+        raise HTTPException(status_code=409, detail=f"Đơn {source_order_number} đã nằm trong yêu cầu xuất hàng, không thể tách.")
 
     _enforce_today_only_for_non_admin(source_rows, is_admin=is_admin, action_label="tách đơn")
 
@@ -973,6 +983,7 @@ def _prepare_split_vinamilk_order(
     return {
         "source_order_number": source_order_number,
         "source_rows": source_rows,
+        "is_manual_order": is_manual_order,
         "source_by_id": source_by_id,
         "effective_splits": effective_splits,
         "alloc_by_split": alloc_by_split,
@@ -999,6 +1010,7 @@ def _split_vinamilk_order(
         actor_username=actor,
     )
     source_order_number: str = prepared["source_order_number"]
+    is_manual_order: bool = prepared["is_manual_order"]
     source_by_id: dict[int, VinamilkOrderSnapshot] = prepared["source_by_id"]
     alloc_by_split: list[dict[int, tuple[float, float]]] = prepared["alloc_by_split"]
     new_order_numbers: list[str] = prepared["new_order_numbers"]
@@ -1026,6 +1038,9 @@ def _split_vinamilk_order(
                 if q <= 0 and p <= 0:
                     continue
             base_raw = dict(s_row.raw_payload) if isinstance(s_row.raw_payload, dict) else {}
+            base_raw.pop("_manual_order", None)
+            if is_manual_order:
+                base_raw["_split_from_manual_order"] = True
             fmt_q = _format_qty_value(q)
             fmt_p = _format_qty_value(p)
             fmt_val = _format_qty_value(val)
@@ -1265,8 +1280,46 @@ def _merge_vinamilk_orders(
     missing = [num for num in order_nums if num not in found_orders]
     if missing:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy đơn hàng: {', '.join(missing)}.")
-    if any(getattr(row, "is_synthetic", False) for row in source_rows):
+    manual_order_rows = [
+        row
+        for row in source_rows
+        if isinstance(row.raw_payload, dict) and row.raw_payload.get("_manual_order") is True
+    ]
+    is_manual_order_merge = len(manual_order_rows) == len(source_rows)
+    if any(getattr(row, "is_synthetic", False) for row in source_rows) and not is_manual_order_merge:
         raise HTTPException(status_code=400, detail="Không thể gộp các đơn đã là Đơn Tách hoặc Đơn Gộp.")
+    if manual_order_rows and not is_manual_order_merge:
+        raise HTTPException(status_code=400, detail="Chỉ có thể gộp các đơn Bấm đơn cùng loại.")
+    if is_manual_order_merge:
+        customer_codes = {(row.customer_code or "").strip().upper() for row in source_rows}
+        order_dates = {row.order_created_date for row in source_rows}
+        distributor_codes = {
+            str((row.raw_payload or {}).get("Mã NPP") or "").strip().upper()
+            for row in source_rows
+        }
+        order_types = {
+            str(
+                (row.raw_payload or {}).get("Trạng thái tạo đơn")
+                or (row.raw_payload or {}).get("orderType")
+                or "001-Xuất hàng"
+            ).strip().upper()
+            for row in source_rows
+        }
+        if len(customer_codes) != 1 or len(order_dates) != 1 or len(distributor_codes) != 1 or len(order_types) != 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Chỉ gộp được đơn Bấm đơn cùng khách hàng, ngày, loại đơn và Nhà phân phối.",
+            )
+        active_delivery_orders = [
+            row.order_number
+            for row in source_rows
+            if row.order_number and _manual_order_in_active_delivery(db, row.order_number)
+        ]
+        if active_delivery_orders:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Đơn đã nằm trong yêu cầu xuất hàng, không thể gộp: {', '.join(active_delivery_orders)}.",
+            )
 
     _enforce_today_only_for_non_admin(source_rows, is_admin=is_admin, action_label="gộp đơn")
 
@@ -1383,6 +1436,9 @@ def _merge_vinamilk_orders(
     for line_idx, ((prod_code, promo_code), group_info) in enumerate(grouped.items(), start=1):
         t_row: VinamilkOrderSnapshot = group_info["template_row"]
         merged_raw = dict(group_info["template_raw"])
+        merged_raw.pop("_manual_order", None)
+        if is_manual_order_merge:
+            merged_raw["_merged_from_manual_order"] = True
         for h_key in header_keys:
             if h_key in rep_raw:
                 merged_raw[h_key] = rep_raw[h_key]
@@ -1498,15 +1554,15 @@ def _revert_split_or_merge_order(
 
     all_replacements = [
         item for item in db.scalars(select(VinamilkOrderReplacement)).all()
-        if getattr(item, "replacement_type", "MANUAL") in ("SPLIT", "MERGE")
+        if getattr(item, "replacement_type", "MANUAL") in ("SPLIT", "MERGE", "RETURN_NEGATIVE")
     ]
     matched_replacements: list[VinamilkOrderReplacement] = []
     direct = next((item for item in all_replacements if item.new_order_number == target), None)
     if direct is not None:
-        if getattr(direct, "replacement_type", "") == "SPLIT":
+        if getattr(direct, "replacement_type", "") in ("SPLIT", "RETURN_NEGATIVE"):
             matched_replacements = [
                 item for item in all_replacements
-                if getattr(item, "replacement_type", "") == "SPLIT"
+                if getattr(item, "replacement_type", "") == getattr(direct, "replacement_type", "")
                 and item.replaced_order_number == direct.replaced_order_number
             ]
         else:
@@ -1541,6 +1597,10 @@ def _revert_split_or_merge_order(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    is_return_negative_undo = all(
+        getattr(item, "replacement_type", "") == "RETURN_NEGATIVE"
+        for item in matched_replacements
+    )
     for item in matched_replacements:
         db.delete(item)
 
@@ -1557,8 +1617,8 @@ def _revert_split_or_merge_order(
         sync_dos_after_split_or_merge(
             db,
             old_order_numbers=synthetic_orders,
-            new_order_numbers=restored_orders,
-            reason=f"Hoàn tác tách/gộp đơn {', '.join(synthetic_orders)}",
+            new_order_numbers=[] if is_return_negative_undo else restored_orders,
+            reason=f"Hoàn tác tách/gộp/trả âm dương đơn {', '.join(synthetic_orders)}",
             performed_by="Hệ thống",
             commit=True,
         )
@@ -3449,6 +3509,502 @@ def split_vinamilk_order(
     )
 
 
+class FullOrderVarianceRequest(BaseModel):
+    source_order_number: str = Field(min_length=1, max_length=120)
+    mode: str = Field(description="RETURN_POSITIVE | RETURN_NEGATIVE")
+    staff_code: str | None = Field(default=None, max_length=60)
+    staff_name: str | None = Field(default=None, max_length=255)
+    customer_code: str | None = Field(default=None, max_length=120)
+    customer_name: str | None = Field(default=None, max_length=255)
+    customer_address: str | None = Field(default=None, max_length=500)
+    note: str | None = Field(default=None, max_length=500)
+
+
+def _next_unique_snapshot_order_number(db: Session, base_code: str, used: set[str] | None = None) -> str:
+    used_set = used if used is not None else set()
+    candidate = base_code
+    suffix = 1
+    while candidate in used_set or db.scalar(
+        select(VinamilkOrderSnapshot.id).where(VinamilkOrderSnapshot.order_number == candidate).limit(1)
+    ) is not None:
+        suffix += 1
+        candidate = f"{base_code}-{suffix:02d}"
+    used_set.add(candidate)
+    return candidate
+
+
+def _full_order_variance(
+    db: Session,
+    payload: FullOrderVarianceRequest,
+    performed_by: str | None = None,
+    is_admin: bool = True,
+) -> dict[str, Any]:
+    """Xử lý Trả Dương kho nguyên đơn (không xuất kho, -SL) hoặc Trả Âm kho nguyên đơn (xuất kho giao bù, +SL)."""
+    source_order_number = (payload.source_order_number or "").strip()
+    mode = (payload.mode or "").strip().upper()
+    if not source_order_number:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn mã đơn hàng nguồn.")
+    if mode not in ("RETURN_POSITIVE", "RETURN_NEGATIVE"):
+        raise HTTPException(
+            status_code=400,
+            detail="Loại xử lý không hợp lệ. Chỉ hỗ trợ RETURN_POSITIVE (Trả Dương kho) hoặc RETURN_NEGATIVE (Trả Âm kho).",
+        )
+
+    source_rows = db.scalars(
+        select(VinamilkOrderSnapshot)
+        .where(VinamilkOrderSnapshot.order_number == source_order_number)
+        .order_by(VinamilkOrderSnapshot.id.asc())
+    ).all()
+    if not source_rows:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy đơn hàng {source_order_number}.")
+
+    first_row = source_rows[0]
+    first_raw = first_row.raw_payload if isinstance(first_row.raw_payload, dict) else {}
+    is_source_variance = (
+        (first_row.status or "").strip() == "Đơn Âm_Dương"
+        or (first_row.processing_status or "").strip() == "Đơn Âm_Dương"
+        or bool(first_raw.get("_is_variance_order"))
+    )
+
+    staff_code = (payload.staff_code or "").strip()
+    staff_name = (payload.staff_name or "").strip()
+    if staff_code or staff_name:
+        actor = f"{staff_code} - {staff_name}".strip(" -")
+    elif mode == "RETURN_NEGATIVE" and is_source_variance and (first_row.performed_by or "").strip():
+        actor = (first_row.performed_by or "").strip()
+    else:
+        actor = (performed_by or "").strip() or "Hệ thống"
+
+    now = datetime.now(timezone.utc)
+    note_text = (payload.note or "").strip()
+    used_codes: set[str] = set()
+
+    if mode == "RETURN_POSITIVE":
+        if is_source_variance:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Đơn {source_order_number} đã là Đơn Âm_Dương, không thể thực hiện Trả Dương kho nguyên đơn.",
+            )
+        existing_rep = db.scalar(
+            select(VinamilkOrderReplacement)
+            .where(
+                VinamilkOrderReplacement.replaced_order_number == source_order_number,
+                VinamilkOrderReplacement.replacement_type.in_(("SPLIT", "MERGE")),
+            )
+            .limit(1)
+        )
+        if existing_rep is not None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Đơn {source_order_number} đã được tách/gộp trước đó ({existing_rep.new_order_number}).",
+            )
+        try:
+            from app.services.delivery_order_service import ensure_orders_not_dispatched_in_do
+            ensure_orders_not_dispatched_in_do(db, [source_order_number], action_label="trả dương kho nguyên đơn")
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        ad_order_num = _next_unique_snapshot_order_number(db, f"AD-{source_order_number}", used_codes)
+        cust_code = f"AMDUONG-{staff_code}" if staff_code else "AMDUONG"
+        cust_name = f"NVBH: {actor} — Trả Dương kho nguyên đơn"
+        cust_addr = "Trả Dương kho nguyên đơn (Không xuất kho)"
+
+        total_var_qty = 0.0
+        total_var_amt = 0.0
+        for s_row in source_rows:
+            raw = s_row.raw_payload if isinstance(s_row.raw_payload, dict) else {}
+            orig_qty = _float_from_payload(raw, ("Số lượng", "quantity", "qty"))
+            orig_promo = _float_from_payload(raw, ("Số lượng KM", "promotionQuantity", "freeQuantity", "giftQuantity"))
+            orig_val = _float_from_payload(raw, ("Giá trị", "totalValue", "total", "amount"))
+            orig_disc = _float_from_payload(raw, ("Số tiền CK", "totalDiscount", "discountAmount"))
+            orig_net = round(orig_val - orig_disc, 2)
+
+            neg_q = round(-orig_qty, 4)
+            neg_p = round(-orig_promo, 4)
+            neg_val = round(-orig_val, 2)
+            neg_disc = round(-orig_disc, 2)
+            neg_net = round(-orig_net, 2)
+            total_var_qty = round(total_var_qty + neg_q + neg_p, 4)
+            total_var_amt = round(total_var_amt + neg_net, 2)
+
+            base_raw = dict(raw)
+            base_raw["Số đơn hàng"] = ad_order_num
+            base_raw["orderNumber"] = ad_order_num
+            base_raw["orderNo"] = ad_order_num
+            base_raw["Mã KH"] = cust_code
+            base_raw["customerCode"] = cust_code
+            base_raw["shopCode"] = cust_code
+            base_raw["Tên KH"] = cust_name
+            base_raw["customerName"] = cust_name
+            base_raw["shopName"] = cust_name
+            base_raw["Địa chỉ"] = cust_addr
+            base_raw["address"] = cust_addr
+            base_raw["customerAddress"] = cust_addr
+            base_raw["Số lượng"] = f"{neg_q:g}"
+            base_raw["quantity"] = f"{neg_q:g}"
+            base_raw["qty"] = f"{neg_q:g}"
+            base_raw["Số lượng KM"] = f"{neg_p:g}"
+            base_raw["promotionQuantity"] = f"{neg_p:g}"
+            base_raw["Giá trị"] = f"{neg_val:g}"
+            base_raw["totalValue"] = f"{neg_val:g}"
+            base_raw["Số tiền CK"] = f"{neg_disc:g}"
+            base_raw["totalDiscount"] = f"{neg_disc:g}"
+            base_raw["orderStatus"] = "Đơn Âm_Dương"
+            base_raw["status"] = "Đơn Âm_Dương"
+            base_raw["_is_variance_order"] = True
+            base_raw["_variance_mode"] = "RETURN_POSITIVE"
+            base_raw["_variance_qty"] = neg_q
+            base_raw["_variance_promo_qty"] = neg_p
+            base_raw["_variance_amount"] = neg_net
+            base_raw["Lượng Âm_Dương"] = neg_q
+            base_raw["Người thực hiện"] = actor
+            base_raw["performedBy"] = actor
+            if note_text:
+                base_raw["Ghi chú"] = note_text
+
+            remote_key = hashlib.sha256(f"FULL_VAR_POS|{ad_order_num}|{s_row.id}".encode()).hexdigest()
+            db.add(
+                VinamilkOrderSnapshot(
+                    remote_key=remote_key,
+                    order_number=ad_order_num,
+                    original_order_number=source_order_number,
+                    customer_code=cust_code,
+                    customer_name=cust_name,
+                    product_code=s_row.product_code,
+                    product_name=s_row.product_name,
+                    status="Đơn Âm_Dương",
+                    processing_status="Đơn Âm_Dương",
+                    performed_by=actor,
+                    is_synthetic=True,
+                    warehouse_updated=s_row.warehouse_updated,
+                    returned=s_row.returned,
+                    order_created_date=s_row.order_created_date,
+                    delivery_date=s_row.delivery_date,
+                    synced_from=s_row.synced_from,
+                    synced_to=s_row.synced_to,
+                    synced_at=now,
+                    raw_payload=base_raw,
+                )
+            )
+
+        db.add(
+            VinamilkOrderReplacement(
+                new_order_number=ad_order_num,
+                replaced_order_number=source_order_number,
+                replacement_type="SPLIT",
+                performed_by=actor,
+                updated_at=now,
+            )
+        )
+        db.commit()
+        try:
+            from app.services.delivery_order_service import sync_dos_after_split_or_merge
+            sync_dos_after_split_or_merge(
+                db,
+                old_order_numbers=[source_order_number],
+                new_order_numbers=[],
+                reason=f"Trả Dương kho nguyên đơn {source_order_number} -> {ad_order_num} (không xuất kho)",
+                performed_by=actor,
+                commit=True,
+            )
+        except Exception:
+            db.rollback()
+
+        return {
+            "mode": mode,
+            "source_order_number": source_order_number,
+            "variance_order_number": ad_order_num,
+            "delivery_order_number": None,
+            "performed_by": actor,
+            "total_variance_qty": total_var_qty,
+            "total_variance_amount": total_var_amt,
+        }
+
+    # mode == "RETURN_NEGATIVE": Trả Âm kho nguyên đơn (xuất kho giao bù + ghi +SL vào Sổ Âm_Dương)
+    existing_ret = db.scalar(
+        select(VinamilkOrderReplacement)
+        .where(
+            VinamilkOrderReplacement.replaced_order_number == source_order_number,
+            VinamilkOrderReplacement.replacement_type == "RETURN_NEGATIVE",
+        )
+        .limit(1)
+    )
+    if existing_ret is not None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Đơn {source_order_number} đã được trả Âm kho nguyên đơn trước đó ({existing_ret.new_order_number}).",
+        )
+
+    if is_source_variance:
+        total_src_var = 0.0
+        for s_row in source_rows:
+            raw = s_row.raw_payload if isinstance(s_row.raw_payload, dict) else {}
+            vq = float(raw.get("_variance_qty") if raw.get("_variance_qty") is not None else _float_from_payload(raw, ("Lượng Âm_Dương", "Số lượng", "quantity", "qty")))
+            vp = float(raw.get("_variance_promo_qty") if raw.get("_variance_promo_qty") is not None else _float_from_payload(raw, ("Số lượng KM", "promotionQuantity")))
+            total_src_var += vq + vp
+        if total_src_var >= -1e-6:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Đơn {source_order_number} không có số lượng Âm kho để xuất trả.",
+            )
+
+    # Xác định khách hàng nhận hàng khi xuất bù Âm kho
+    deliv_cust_code = (payload.customer_code or "").strip()
+    deliv_cust_name = (payload.customer_name or "").strip()
+    deliv_cust_addr = (payload.customer_address or "").strip()
+    if not deliv_cust_code and is_source_variance and first_row.original_order_number:
+        orig_snap = db.scalar(
+            select(VinamilkOrderSnapshot)
+            .where(VinamilkOrderSnapshot.order_number == first_row.original_order_number)
+            .order_by(VinamilkOrderSnapshot.id.asc())
+            .limit(1)
+        )
+        if orig_snap:
+            deliv_cust_code = (orig_snap.customer_code or "").strip()
+            deliv_cust_name = deliv_cust_name or (orig_snap.customer_name or "").strip()
+            if not deliv_cust_addr and isinstance(orig_snap.raw_payload, dict):
+                deliv_cust_addr = (_field(orig_snap.raw_payload, ("Địa chỉ", "address", "customerAddress", "shipTo")) or "").strip()
+    if not deliv_cust_code and not is_source_variance:
+        deliv_cust_code = (first_row.customer_code or "").strip()
+        deliv_cust_name = deliv_cust_name or (first_row.customer_name or "").strip()
+        if not deliv_cust_addr:
+            deliv_cust_addr = (_field(first_raw, ("Địa chỉ", "address", "customerAddress", "shipTo")) or "").strip()
+    if not deliv_cust_code:
+        deliv_cust_code = f"KH-TRA-{staff_code}" if staff_code else "KH-TRA-AMKHO"
+    if not deliv_cust_name:
+        deliv_cust_name = f"Khách nhận trả Âm kho ({actor})"
+
+    delivery_order_num = _next_unique_snapshot_order_number(db, f"TRA-{source_order_number}", used_codes)
+    ad_order_num = _next_unique_snapshot_order_number(db, f"AD-TRA-{source_order_number}", used_codes)
+    ad_cust_code = f"AMDUONG-{staff_code}" if staff_code else "AMDUONG"
+    ad_cust_name = f"NVBH: {actor} — Trả Âm kho nguyên đơn"
+    ad_cust_addr = f"Trả Âm kho nguyên đơn -> Xuất theo {delivery_order_num}"
+
+    today_d = date.today()
+    total_var_qty = 0.0
+    total_var_amt = 0.0
+    created_item_count = 0
+
+    for s_row in source_rows:
+        raw = s_row.raw_payload if isinstance(s_row.raw_payload, dict) else {}
+        if is_source_variance:
+            raw_q = float(raw.get("_variance_qty") if raw.get("_variance_qty") is not None else _float_from_payload(raw, ("Lượng Âm_Dương", "Số lượng", "quantity", "qty")))
+            raw_p = float(raw.get("_variance_promo_qty") if raw.get("_variance_promo_qty") is not None else _float_from_payload(raw, ("Số lượng KM", "promotionQuantity")))
+            raw_val = _float_from_payload(raw, ("Giá trị", "totalValue", "total", "amount"))
+            raw_disc = _float_from_payload(raw, ("Số tiền CK", "totalDiscount", "discountAmount"))
+            raw_net = float(raw.get("_variance_amount")) if raw.get("_variance_amount") is not None else (raw_val - raw_disc)
+            # Chỉ lấy các dòng đang âm nếu là Đơn Âm_Dương
+            pos_q = round(abs(raw_q), 4) if raw_q < -1e-6 else 0.0
+            pos_p = round(abs(raw_p), 4) if raw_p < -1e-6 else 0.0
+            pos_val = round(abs(raw_val), 2)
+            pos_disc = round(abs(raw_disc), 2)
+            pos_net = round(abs(raw_net), 2)
+            if pos_val <= 1e-6 and pos_net > 1e-6:
+                pos_val = pos_net
+        else:
+            pos_q = round(abs(_float_from_payload(raw, ("Số lượng", "quantity", "qty"))), 4)
+            pos_p = round(abs(_float_from_payload(raw, ("Số lượng KM", "promotionQuantity", "freeQuantity", "giftQuantity"))), 4)
+            pos_val = round(abs(_float_from_payload(raw, ("Giá trị", "totalValue", "total", "amount"))), 2)
+            pos_disc = round(abs(_float_from_payload(raw, ("Số tiền CK", "totalDiscount", "discountAmount"))), 2)
+            pos_net = round(max(0.0, pos_val - pos_disc), 2)
+
+        if pos_q <= 1e-6 and pos_p <= 1e-6:
+            continue
+        created_item_count += 1
+        total_var_qty = round(total_var_qty + pos_q + pos_p, 4)
+        total_var_amt = round(total_var_amt + pos_net, 2)
+
+        # 1. Dòng đơn giao hàng thực tế (sinh DO xuất kho)
+        deliv_raw = dict(raw)
+        deliv_raw.pop("_is_variance_order", None)
+        deliv_raw.pop("_variance_qty", None)
+        deliv_raw.pop("_variance_promo_qty", None)
+        deliv_raw.pop("_variance_amount", None)
+        deliv_raw.pop("Lượng Âm_Dương", None)
+        deliv_raw["Số đơn hàng"] = delivery_order_num
+        deliv_raw["orderNumber"] = delivery_order_num
+        deliv_raw["orderNo"] = delivery_order_num
+        deliv_raw["Mã KH"] = deliv_cust_code
+        deliv_raw["customerCode"] = deliv_cust_code
+        deliv_raw["shopCode"] = deliv_cust_code
+        deliv_raw["Tên KH"] = deliv_cust_name
+        deliv_raw["customerName"] = deliv_cust_name
+        deliv_raw["shopName"] = deliv_cust_name
+        if deliv_cust_addr:
+            deliv_raw["Địa chỉ"] = deliv_cust_addr
+            deliv_raw["address"] = deliv_cust_addr
+            deliv_raw["customerAddress"] = deliv_cust_addr
+        deliv_raw["Số lượng"] = f"{pos_q:g}"
+        deliv_raw["quantity"] = f"{pos_q:g}"
+        deliv_raw["qty"] = f"{pos_q:g}"
+        deliv_raw["Số lượng KM"] = f"{pos_p:g}"
+        deliv_raw["promotionQuantity"] = f"{pos_p:g}"
+        deliv_raw["Giá trị"] = f"{pos_val:g}"
+        deliv_raw["totalValue"] = f"{pos_val:g}"
+        deliv_raw["Số tiền CK"] = f"{pos_disc:g}"
+        deliv_raw["totalDiscount"] = f"{pos_disc:g}"
+        deliv_raw["orderStatus"] = "Đã duyệt kho"
+        deliv_raw["status"] = "Đã duyệt kho"
+        deliv_raw["_is_negative_return_delivery"] = True
+        deliv_raw["_exclude_from_einvoice_in_dms_mode"] = True
+        deliv_raw["_variance_mode"] = "RETURN_NEGATIVE"
+        deliv_raw["Người thực hiện"] = actor
+        deliv_raw["performedBy"] = actor
+        if note_text:
+            deliv_raw["Ghi chú"] = note_text
+
+        db.add(
+            VinamilkOrderSnapshot(
+                remote_key=hashlib.sha256(f"FULL_VAR_NEG_DELIV|{delivery_order_num}|{s_row.id}".encode()).hexdigest(),
+                order_number=delivery_order_num,
+                original_order_number=first_row.original_order_number or source_order_number,
+                customer_code=deliv_cust_code,
+                customer_name=deliv_cust_name,
+                product_code=s_row.product_code,
+                product_name=s_row.product_name,
+                status="Đã duyệt kho",
+                processing_status="Đã duyệt kho",
+                performed_by=actor,
+                is_synthetic=True,
+                warehouse_updated=False,
+                returned=False,
+                order_created_date=today_d,
+                delivery_date=today_d,
+                synced_from=today_d,
+                synced_to=today_d,
+                synced_at=now,
+                raw_payload=deliv_raw,
+            )
+        )
+
+        # 2. Dòng Đơn Âm_Dương đối ứng (+SL) để cấn trừ Sổ NVBH về 0
+        ad_raw = dict(raw)
+        ad_raw["Số đơn hàng"] = ad_order_num
+        ad_raw["orderNumber"] = ad_order_num
+        ad_raw["orderNo"] = ad_order_num
+        ad_raw["Mã KH"] = ad_cust_code
+        ad_raw["customerCode"] = ad_cust_code
+        ad_raw["shopCode"] = ad_cust_code
+        ad_raw["Tên KH"] = ad_cust_name
+        ad_raw["customerName"] = ad_cust_name
+        ad_raw["shopName"] = ad_cust_name
+        ad_raw["Địa chỉ"] = ad_cust_addr
+        ad_raw["address"] = ad_cust_addr
+        ad_raw["customerAddress"] = ad_cust_addr
+        ad_raw["Số lượng"] = f"{pos_q:g}"
+        ad_raw["quantity"] = f"{pos_q:g}"
+        ad_raw["qty"] = f"{pos_q:g}"
+        ad_raw["Số lượng KM"] = f"{pos_p:g}"
+        ad_raw["promotionQuantity"] = f"{pos_p:g}"
+        ad_raw["Giá trị"] = f"{pos_val:g}"
+        ad_raw["totalValue"] = f"{pos_val:g}"
+        ad_raw["Số tiền CK"] = f"{pos_disc:g}"
+        ad_raw["totalDiscount"] = f"{pos_disc:g}"
+        ad_raw["orderStatus"] = "Đơn Âm_Dương"
+        ad_raw["status"] = "Đơn Âm_Dương"
+        ad_raw["_is_variance_order"] = True
+        ad_raw["_variance_mode"] = "RETURN_NEGATIVE"
+        ad_raw["_variance_qty"] = pos_q
+        ad_raw["_variance_promo_qty"] = pos_p
+        ad_raw["_variance_amount"] = pos_net
+        ad_raw["Lượng Âm_Dương"] = pos_q
+        ad_raw["Người thực hiện"] = actor
+        ad_raw["performedBy"] = actor
+        if note_text:
+            ad_raw["Ghi chú"] = note_text
+
+        db.add(
+            VinamilkOrderSnapshot(
+                remote_key=hashlib.sha256(f"FULL_VAR_NEG_AD|{ad_order_num}|{s_row.id}".encode()).hexdigest(),
+                order_number=ad_order_num,
+                original_order_number=source_order_number,
+                customer_code=ad_cust_code,
+                customer_name=ad_cust_name,
+                product_code=s_row.product_code,
+                product_name=s_row.product_name,
+                status="Đơn Âm_Dương",
+                processing_status="Đơn Âm_Dương",
+                performed_by=actor,
+                is_synthetic=True,
+                warehouse_updated=False,
+                returned=False,
+                order_created_date=today_d,
+                delivery_date=today_d,
+                synced_from=today_d,
+                synced_to=today_d,
+                synced_at=now,
+                raw_payload=ad_raw,
+            )
+        )
+
+    if created_item_count == 0:
+        raise HTTPException(status_code=400, detail=f"Đơn {source_order_number} không có dòng sản phẩm hợp lệ để trả Âm kho.")
+
+    db.add(
+        VinamilkOrderReplacement(
+            new_order_number=delivery_order_num,
+            replaced_order_number=source_order_number,
+            replacement_type="RETURN_NEGATIVE",
+            performed_by=actor,
+            updated_at=now,
+        )
+    )
+    db.add(
+        VinamilkOrderReplacement(
+            new_order_number=ad_order_num,
+            replaced_order_number=source_order_number,
+            replacement_type="RETURN_NEGATIVE",
+            performed_by=actor,
+            updated_at=now,
+        )
+    )
+    db.commit()
+
+    try:
+        from app.services.delivery_order_service import sync_dos_after_split_or_merge
+        sync_dos_after_split_or_merge(
+            db,
+            old_order_numbers=[],
+            new_order_numbers=[delivery_order_num],
+            reason=f"Trả Âm kho nguyên đơn {source_order_number} -> tạo DO xuất bù {delivery_order_num}",
+            performed_by=actor,
+            commit=True,
+        )
+    except Exception:
+        db.rollback()
+
+    return {
+        "mode": mode,
+        "source_order_number": source_order_number,
+        "variance_order_number": ad_order_num,
+        "delivery_order_number": delivery_order_num,
+        "performed_by": actor,
+        "total_variance_qty": total_var_qty,
+        "total_variance_amount": total_var_amt,
+    }
+
+
+@router.post("/vinamilk-orders/full-order-variance")
+def full_order_variance_endpoint(
+    payload: FullOrderVarianceRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    actor_label = getattr(current_user, "username", None)
+    emp_id = getattr(current_user, "employee_id", None)
+    if emp_id:
+        emp_obj = db.get(Employee, emp_id)
+        if emp_obj:
+            emp_name = getattr(emp_obj, "name", None) or getattr(emp_obj, "full_name", None) or ""
+            actor_label = f"{emp_obj.code} - {emp_name}".strip(" -") or actor_label
+    return _full_order_variance(
+        db,
+        payload,
+        performed_by=actor_label,
+        is_admin=_is_admin_user(current_user),
+    )
+
+
 @router.get("/vinamilk-orders/variance-summary")
 def get_vinamilk_order_variance_summary(
     performed_by: str | None = Query(default=None),
@@ -3471,6 +4027,13 @@ def get_vinamilk_order_variance_summary(
         stmt = stmt.where(VinamilkOrderSnapshot.order_created_date <= date_to)
 
     rows = db.scalars(stmt).all()
+    returned_negative_orders = set(
+        db.scalars(
+            select(VinamilkOrderReplacement.replaced_order_number).where(
+                VinamilkOrderReplacement.replacement_type == "RETURN_NEGATIVE"
+            )
+        ).all()
+    )
     # Map username -> "Mã NV - Tên NV" nếu tài khoản đã được gắn với Employee
     username_to_emp_label: dict[str, str] = {}
     try:
@@ -3535,6 +4098,8 @@ def get_vinamilk_order_variance_summary(
                 "product_name": pname,
                 "variance_qty": qty,
                 "variance_amount": amt,
+                "variance_mode": raw.get("_variance_mode"),
+                "is_returned": row.order_number in returned_negative_orders,
             }
         )
 

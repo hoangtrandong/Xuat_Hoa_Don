@@ -222,6 +222,7 @@ def consolidate_dms_orders_for_invoicing(
     snapshots = list(db.scalars(stmt).all())
 
     # Lọc bỏ các dòng Đơn Âm_Dương (chỉ dùng theo dõi sổ NVBH, tuyệt đối không gom lên HĐĐT)
+    # và lọc bỏ đơn giao trả Âm kho ở chế độ DMS_ORDERS (vì đơn gốc đã được xuất HĐĐT)
     if snapshots:
         snapshots = [
             s
@@ -229,6 +230,11 @@ def consolidate_dms_orders_for_invoicing(
             if not (
                 (s.customer_code or "").strip().upper().startswith("AMDUONG-")
                 or (isinstance(s.raw_payload, dict) and s.raw_payload.get("_is_variance_order"))
+                or (
+                    invoice_source_mode != "ACTUAL_DELIVERY"
+                    and isinstance(s.raw_payload, dict)
+                    and s.raw_payload.get("_exclude_from_einvoice_in_dms_mode")
+                )
             )
         ]
 

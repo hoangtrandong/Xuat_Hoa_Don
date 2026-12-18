@@ -1,0 +1,596 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowDownCircle,
+  ArrowUpCircle,
+  CheckCircle2,
+  Loader2,
+  Scale,
+  Search,
+  X,
+} from "lucide-react";
+import { API_URL, apiFetch } from "@/lib/api";
+import { formatNumber, formatVNDFull } from "@/lib/format";
+
+export type FullOrderVarianceMode = "RETURN_POSITIVE" | "RETURN_NEGATIVE";
+
+export interface VarianceOrderItemOption {
+  productCode: string;
+  productName: string;
+  quantity: number;
+  promoQuantity: number;
+  netAmount: number;
+}
+
+export interface VarianceOrderOption {
+  orderNumber: string;
+  orderDate: string;
+  customerCode: string;
+  customerName: string;
+  customerAddress?: string;
+  status: string;
+  isVarianceOrder: boolean;
+  isAlreadySplit?: boolean;
+  isAlreadyReturned?: boolean;
+  performedBy?: string;
+  items: VarianceOrderItemOption[];
+}
+
+interface EmployeeOpt {
+  id: number;
+  code: string;
+  name?: string;
+  full_name?: string;
+  position?: string | null;
+}
+
+interface FullOrderVarianceModalProps {
+  open: boolean;
+  orders: VarianceOrderOption[];
+  initialOrderNumber?: string;
+  initialMode?: FullOrderVarianceMode;
+  lockOrderSelection?: boolean;
+  onClose: () => void;
+  onSuccess: (message: string) => void;
+}
+
+const inputCls =
+  "w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:bg-slate-100";
+
+export default function FullOrderVarianceModal({
+  open,
+  orders,
+  initialOrderNumber,
+  initialMode = "RETURN_POSITIVE",
+  lockOrderSelection = false,
+  onClose,
+  onSuccess,
+}: FullOrderVarianceModalProps) {
+  const [mode, setMode] = useState<FullOrderVarianceMode>(initialMode);
+  const [orderSearch, setOrderSearch] = useState("");
+  const [selectedOrderNumber, setSelectedOrderNumber] = useState<string>(initialOrderNumber || "");
+  const [employees, setEmployees] = useState<EmployeeOpt[]>([]);
+  const [selectedStaffCode, setSelectedStaffCode] = useState<string>("");
+  const [customerCode, setCustomerCode] = useState("");
+  const [customerName, setCustomerName] = useState("");
+  const [customerAddress, setCustomerAddress] = useState("");
+  const [note, setNote] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    setMode(initialMode);
+    setSelectedOrderNumber(initialOrderNumber || "");
+    setOrderSearch("");
+    setError("");
+    setNote("");
+    let active = true;
+    (async () => {
+      try {
+        const res = await apiFetch(`${API_URL}/employees/?status=active&limit=1000`);
+        if (active && res.ok) {
+          const data = await res.json();
+          setEmployees(Array.isArray(data) ? data : data.items || []);
+        }
+      } catch {
+        // Bỏ qua lỗi tải danh sách NVBH, vẫn dùng được người đăng nhập hiện tại
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [open, initialMode, initialOrderNumber]);
+
+  const eligibleOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase();
+    const list = orders.filter((o) => {
+      if (mode === "RETURN_POSITIVE") {
+        if (o.isVarianceOrder || o.isAlreadySplit) return false;
+      } else {
+        if (o.isAlreadyReturned) return false;
+        if (o.isVarianceOrder) {
+          const totalVar = o.items.reduce((s, it) => s + Number(it.quantity || 0) + Number(it.promoQuantity || 0), 0);
+          if (totalVar >= -1e-6) return false;
+        }
+      }
+      if (!q) return true;
+      return (
+        o.orderNumber.toLowerCase().includes(q) ||
+        o.customerCode.toLowerCase().includes(q) ||
+        o.customerName.toLowerCase().includes(q) ||
+        (o.performedBy || "").toLowerCase().includes(q)
+      );
+    });
+    if (mode === "RETURN_NEGATIVE") {
+      // Ưu tiên hiển thị Đơn Âm_Dương đang âm lên đầu
+      list.sort((a, b) => Number(b.isVarianceOrder) - Number(a.isVarianceOrder));
+    }
+    return list;
+  }, [orders, mode, orderSearch]);
+
+  const selectedOrder = useMemo(() => {
+    if (!selectedOrderNumber) return null;
+    return orders.find((o) => o.orderNumber === selectedOrderNumber) || null;
+  }, [orders, selectedOrderNumber]);
+
+  useEffect(() => {
+    if (!selectedOrder) {
+      setCustomerCode("");
+      setCustomerName("");
+      setCustomerAddress("");
+      return;
+    }
+    if (!selectedOrder.isVarianceOrder) {
+      setCustomerCode(selectedOrder.customerCode || "");
+      setCustomerName(selectedOrder.customerName || "");
+      setCustomerAddress(selectedOrder.customerAddress || "");
+    } else {
+      setCustomerCode("");
+      setCustomerName("");
+      setCustomerAddress("");
+    }
+    // Tự động chọn NVBH nếu đơn có thông tin performedBy khớp mã nhân viên
+    if (selectedOrder.performedBy && employees.length > 0) {
+      const pb = selectedOrder.performedBy.toLowerCase();
+      const matched = employees.find(
+        (e) => pb.includes(e.code.toLowerCase()) || pb.includes((e.full_name || e.name || "").toLowerCase())
+      );
+      if (matched) setSelectedStaffCode(matched.code);
+    }
+  }, [selectedOrder, employees]);
+
+  const previewRows = useMemo(() => {
+    if (!selectedOrder) return [];
+    const sign = mode === "RETURN_POSITIVE" ? -1 : 1;
+    return selectedOrder.items
+      .map((it) => {
+        const baseQ = selectedOrder.isVarianceOrder
+          ? it.quantity < 0
+            ? Math.abs(it.quantity)
+            : 0
+          : Math.abs(it.quantity);
+        const baseP = selectedOrder.isVarianceOrder
+          ? it.promoQuantity < 0
+            ? Math.abs(it.promoQuantity)
+            : 0
+          : Math.abs(it.promoQuantity);
+        const baseNet = Math.abs(it.netAmount);
+        return {
+          ...it,
+          baseQ,
+          baseP,
+          varianceQty: sign * (baseQ + baseP),
+          varianceNet: sign * baseNet,
+        };
+      })
+      .filter((r) => r.baseQ > 0 || r.baseP > 0);
+  }, [selectedOrder, mode]);
+
+  const totalVarianceQty = useMemo(
+    () => previewRows.reduce((s, r) => s + r.varianceQty, 0),
+    [previewRows]
+  );
+  const totalVarianceNet = useMemo(
+    () => previewRows.reduce((s, r) => s + r.varianceNet, 0),
+    [previewRows]
+  );
+
+  if (!open) return null;
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedOrder) {
+      setError("Vui lòng chọn đơn hàng để xử lý Trả Âm / Dương kho nguyên đơn.");
+      return;
+    }
+    setSubmitting(true);
+    setError("");
+    try {
+      const empObj = employees.find((emp) => emp.code === selectedStaffCode);
+      const res = await apiFetch(`${API_URL}/sync/vinamilk-orders/full-order-variance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_order_number: selectedOrder.orderNumber,
+          mode,
+          staff_code: empObj?.code || undefined,
+          staff_name: empObj ? empObj.full_name || empObj.name || undefined : undefined,
+          customer_code: mode === "RETURN_NEGATIVE" ? customerCode.trim() || undefined : undefined,
+          customer_name: mode === "RETURN_NEGATIVE" ? customerName.trim() || undefined : undefined,
+          customer_address: mode === "RETURN_NEGATIVE" ? customerAddress.trim() || undefined : undefined,
+          note: note.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail ?? "Không thể thực hiện Trả Âm / Dương kho nguyên đơn.");
+      }
+      const msg =
+        mode === "RETURN_POSITIVE"
+          ? `Đã Trả Dương kho nguyên đơn ${data.source_order_number} -> tạo Đơn Âm_Dương ${data.variance_order_number} (Không xuất kho, đã hủy DO nháp nếu có).`
+          : `Đã Trả Âm kho nguyên đơn ${data.source_order_number} -> tạo DO xuất bù ${data.delivery_order_number} & cấn trừ Sổ Âm_Dương ${data.variance_order_number}.`;
+      onSuccess(msg);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Lỗi xử lý Trả Âm / Dương kho nguyên đơn.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3">
+      <form
+        onSubmit={handleSubmit}
+        className="flex max-h-[92vh] w-full max-w-4xl flex-col border border-slate-400 bg-white shadow-lg"
+      >
+        {/* Header chuẩn CreateOrderForm */}
+        <div className="flex items-center justify-between bg-[#14263d] px-3 py-2 text-white">
+          <div className="flex items-center gap-2">
+            <Scale size={17} className="text-red-500" />
+            <h2 className="text-xs font-bold uppercase tracking-wide text-white">
+              Trả Âm / Dương Kho Nguyên Đơn
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded p-1 text-white hover:bg-white/10"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto">
+          {error && (
+            <div className="mx-3 mt-2.5 flex items-center gap-2 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
+              <AlertTriangle size={14} className="shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {/* Section 1: Chọn loại xử lý */}
+          <div className="border-b border-slate-200 px-3 py-2.5">
+            <label className="mb-1 block text-[10px] font-semibold uppercase text-slate-600">
+              1. Chọn nghiệp vụ xử lý nguyên đơn
+            </label>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                disabled={lockOrderSelection && initialMode !== "RETURN_POSITIVE"}
+                onClick={() => {
+                  setMode("RETURN_POSITIVE");
+                  if (!lockOrderSelection) setSelectedOrderNumber("");
+                  setError("");
+                }}
+                className={`flex items-start gap-2 rounded border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  mode === "RETURN_POSITIVE"
+                    ? "border-rose-500 bg-rose-50/70 ring-1 ring-rose-500"
+                    : "border-slate-300 bg-white hover:bg-slate-50"
+                }`}
+              >
+                <ArrowDownCircle
+                  size={16}
+                  className={`mt-0.5 shrink-0 ${mode === "RETURN_POSITIVE" ? "text-rose-600" : "text-slate-400"}`}
+                />
+                <div>
+                  <div className="text-xs font-bold text-slate-800">
+                    Trả Dương kho nguyên đơn (-SL)
+                  </div>
+                  <div className="text-[10px] text-slate-600">
+                    Không xuất kho (hủy DO nháp). Đẩy 100% nguyên đơn vào Sổ Âm_Dương với dấu âm để cấn trừ hàng đã xuất Dương trước đó (hoặc treo Âm kho).
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                disabled={lockOrderSelection && initialMode !== "RETURN_NEGATIVE"}
+                onClick={() => {
+                  setMode("RETURN_NEGATIVE");
+                  if (!lockOrderSelection) setSelectedOrderNumber("");
+                  setError("");
+                }}
+                className={`flex items-start gap-2 rounded border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  mode === "RETURN_NEGATIVE"
+                    ? "border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-600"
+                    : "border-slate-300 bg-white hover:bg-slate-50"
+                }`}
+              >
+                <ArrowUpCircle
+                  size={16}
+                  className={`mt-0.5 shrink-0 ${mode === "RETURN_NEGATIVE" ? "text-emerald-600" : "text-slate-400"}`}
+                />
+                <div>
+                  <div className="text-xs font-bold text-slate-800">
+                    Trả Âm kho nguyên đơn (+SL)
+                  </div>
+                  <div className="text-[10px] text-slate-600">
+                    Xuất kho giao bù 100% nguyên đơn (tự động tạo DO xuất kho cho thủ kho) và ghi đối ứng +SL vào Sổ Âm_Dương NVBH.
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          {/* Section 2: Thông tin đơn nguồn & NVBH */}
+          <div className="border-b border-slate-200 px-3 py-2.5">
+            <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2 xl:grid-cols-4">
+              {!lockOrderSelection ? (
+                <>
+                  <div>
+                    <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                      Tìm nhanh đơn hàng
+                    </label>
+                    <div className="relative">
+                      <Search size={12} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        value={orderSearch}
+                        onChange={(e) => setOrderSearch(e.target.value)}
+                        placeholder="Mã đơn, Mã KH, Tên KH..."
+                        className={`${inputCls} pl-6`}
+                      />
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                      Chọn đơn hàng nguyên đơn * ({eligibleOrders.length} đơn khả dụng)
+                    </label>
+                    <select
+                      required
+                      value={selectedOrderNumber}
+                      onChange={(e) => setSelectedOrderNumber(e.target.value)}
+                      className={inputCls}
+                    >
+                      <option value="">-- Chọn đơn hàng --</option>
+                      {eligibleOrders.map((o) => (
+                        <option key={o.orderNumber} value={o.orderNumber}>
+                          {o.isVarianceOrder ? "[Đơn Âm_Dương] " : ""}
+                          {o.orderNumber} · {o.customerCode} - {o.customerName} ({o.orderDate})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              ) : (
+                <div className="sm:col-span-2 xl:col-span-3">
+                  <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                    Đơn hàng đang xử lý
+                  </label>
+                  <input
+                    type="text"
+                    disabled
+                    value={
+                      selectedOrder
+                        ? `${selectedOrder.orderNumber} · ${selectedOrder.customerName} (${selectedOrder.orderDate})`
+                        : selectedOrderNumber
+                    }
+                    className={inputCls}
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                  NVBH ghi nhận Sổ Âm_Dương
+                </label>
+                <select
+                  value={selectedStaffCode}
+                  onChange={(e) => setSelectedStaffCode(e.target.value)}
+                  className={inputCls}
+                >
+                  <option value="">-- Theo NV mặc định / đăng nhập --</option>
+                  {employees.map((emp) => (
+                    <option key={emp.id} value={emp.code}>
+                      {emp.code} - {emp.full_name || emp.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {mode === "RETURN_NEGATIVE" && (
+              <div className="mt-2 grid gap-x-3 gap-y-2 sm:grid-cols-3">
+                <div>
+                  <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                    Mã KH nhận hàng trả bù (để trống lấy theo đơn gốc)
+                  </label>
+                  <input
+                    type="text"
+                    value={customerCode}
+                    onChange={(e) => setCustomerCode(e.target.value)}
+                    placeholder="VD: KH001"
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                    Tên KH nhận hàng trả bù
+                  </label>
+                  <input
+                    type="text"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="Mặc định theo đơn gốc"
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                    Ghi chú
+                  </label>
+                  <input
+                    type="text"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="VD: Trả âm kho đợt trước..."
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+            )}
+
+            {mode === "RETURN_POSITIVE" && (
+              <div className="mt-2">
+                <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                  Ghi chú
+                </label>
+                <input
+                  type="text"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="VD: Đơn trả dương kho đã giao trước ngày..."
+                  className={inputCls}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Section 3: Bảng chi tiết sản phẩm */}
+          <div>
+            <div className="border-b border-sky-100 bg-sky-50/60 px-3 py-2 text-[11px] font-bold uppercase text-sky-800">
+              Chi tiết sản phẩm nguyên đơn ({previewRows.length} dòng)
+            </div>
+            <div className="max-h-60 overflow-x-auto overflow-y-auto">
+              <table className="w-full border-collapse text-left">
+                <thead className="sticky top-0 bg-slate-100 text-[10px] font-semibold text-slate-600">
+                  <tr>
+                    <th className="px-2.5 py-1.5">Mã SP</th>
+                    <th className="px-2.5 py-1.5">Tên sản phẩm</th>
+                    <th className="px-2.5 py-1.5 text-center">SL bán</th>
+                    <th className="px-2.5 py-1.5 text-center">SL KM</th>
+                    <th className="px-2.5 py-1.5 text-center">Ghi Sổ Âm_Dương</th>
+                    <th className="px-2.5 py-1.5 text-right">Thực thu Âm_Dương</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {previewRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-3 py-6 text-center text-xs text-slate-400">
+                        Chọn đơn hàng phía trên để xem chi tiết sản phẩm.
+                      </td>
+                    </tr>
+                  ) : (
+                    previewRows.map((r, idx) => (
+                      <tr
+                        key={`${r.productCode}-${idx}`}
+                        className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50"
+                      >
+                        <td className="px-2.5 py-1.5 font-mono font-semibold text-slate-700">
+                          {r.productCode}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-slate-800">{r.productName}</td>
+                        <td className="px-2.5 py-1.5 text-center font-semibold">
+                          {formatNumber(r.baseQ)}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-center font-semibold text-slate-600">
+                          {r.baseP > 0 ? formatNumber(r.baseP) : "—"}
+                        </td>
+                        <td
+                          className={`px-2.5 py-1.5 text-center font-mono font-bold ${
+                            r.varianceQty < 0 ? "text-rose-600" : "text-emerald-700"
+                          }`}
+                        >
+                          {r.varianceQty > 0 ? `+${formatNumber(r.varianceQty)}` : formatNumber(r.varianceQty)}
+                        </td>
+                        <td
+                          className={`px-2.5 py-1.5 text-right font-medium ${
+                            r.varianceNet < 0 ? "text-rose-600" : "text-emerald-700"
+                          }`}
+                        >
+                          {r.varianceNet > 0 ? "+" : ""}
+                          {formatVNDFull(r.varianceNet)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                {previewRows.length > 0 && (
+                  <tfoot className="border-t border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-600">
+                    <tr>
+                      <td colSpan={4} className="px-2.5 py-1.5 text-right uppercase">
+                        Tổng cộng ghi Sổ Âm_Dương:
+                      </td>
+                      <td
+                        className={`px-2.5 py-1.5 text-center font-mono text-xs font-bold ${
+                          totalVarianceQty < 0 ? "text-rose-700" : "text-emerald-700"
+                        }`}
+                      >
+                        {totalVarianceQty > 0 ? `+${formatNumber(totalVarianceQty)}` : formatNumber(totalVarianceQty)}
+                      </td>
+                      <td
+                        className={`px-2.5 py-1.5 text-right text-xs font-bold ${
+                          totalVarianceNet < 0 ? "text-rose-700" : "text-emerald-700"
+                        }`}
+                      >
+                        {totalVarianceNet > 0 ? "+" : ""}
+                        {formatVNDFull(totalVarianceNet)}
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          </div>
+        </div>
+
+        {/* Footer chuẩn CreateOrderForm */}
+        <div className="flex items-center justify-between gap-3 border-t border-slate-300 bg-slate-100 px-3 py-2">
+          <span className="text-[10px] text-slate-500">
+            {mode === "RETURN_POSITIVE"
+              ? "HĐĐT của đơn gốc vẫn được giữ nguyên. Không tạo Lệnh Giao Hàng (DO)."
+              : "Tự động tạo 1 Lệnh Giao Hàng (DO) xuất bù và ghi +SL đối ứng vào Sổ Âm_Dương (không xuất trùng HĐĐT)."}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded bg-red-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-800"
+            >
+              Đóng
+            </button>
+            <button
+              type="submit"
+              disabled={submitting || !selectedOrder || previewRows.length === 0}
+              className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+            >
+              {submitting ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <CheckCircle2 size={13} />
+              )}
+              {mode === "RETURN_POSITIVE"
+                ? "Xác nhận Trả Dương kho nguyên đơn"
+                : "Xác nhận Trả Âm kho nguyên đơn"}
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}

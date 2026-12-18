@@ -13,6 +13,7 @@ import {
   Split,
   Merge,
   RotateCcw,
+  Scale,
   ClipboardCheck,
   XCircle,
   Download,
@@ -32,6 +33,9 @@ import DataTable, { Column } from "@/components/ui/DataTable";
 import Drawer from "@/components/ui/Drawer";
 import OrderActionModal from "@/components/ui/OrderActionModal";
 import CreateOrderForm from "@/components/sales/CreateOrderForm";
+import FullOrderVarianceModal, {
+  type VarianceOrderOption,
+} from "@/components/sales/FullOrderVarianceModal";
 import OrderDetailReplacementPanel from "@/components/sales/OrderDetailReplacementPanel";
 import OrderSyncProgressPanel, {
   type SyncProgressLogEntry,
@@ -557,6 +561,7 @@ export default function SalesOrdersPage() {
 
   const [toast, setToast] = useState("");
   const [isCreateOrderOpen, setIsCreateOrderOpen] = useState(false);
+  const [isFullOrderVarianceOpen, setIsFullOrderVarianceOpen] = useState(false);
   const [editingManualOrderNumber, setEditingManualOrderNumber] = useState<string | null>(null);
   const [deletingManualOrder, setDeletingManualOrder] = useState(false);
   const [selectedSummaryKeys, setSelectedSummaryKeys] = useState<Set<string>>(new Set());
@@ -1004,6 +1009,54 @@ export default function SalesOrdersPage() {
 }
 return Array.from(map.values());
   }, [workflowOrders, effectiveIsAdmin, todayInputStr]);
+
+  const fullVarianceOrderOptions = useMemo<VarianceOrderOption[]>(() => {
+    const map = new Map<string, VarianceOrderOption>();
+    for (const row of workflowOrders) {
+      const orderNum = displayRemoteValue(row["Số đơn hàng"]).trim();
+      if (!orderNum) continue;
+      const statusText = displayRemoteValue(row["Trạng thái"]).trim();
+      const isVar = statusText === "Đơn Âm_Dương" || row["_is_variance_order"] === true;
+      const isAlreadySplit =
+        Array.isArray(row["_replaced_by_order_numbers"]) &&
+        row["_replaced_by_order_numbers"].length > 0;
+      let opt = map.get(orderNum);
+      if (!opt) {
+        opt = {
+          orderNumber: orderNum,
+          orderDate:
+            formatVinamilkDate(row["Ngày tạo"], false) ||
+            displayRemoteValue(row["_order_created_date"]).trim() ||
+            "—",
+          customerCode: displayRemoteValue(row["Mã KH"]).trim(),
+          customerName: displayRemoteValue(row["Tên KH"]).trim(),
+          customerAddress: displayRemoteValue(row["Địa chỉ"]).trim(),
+          status: statusText,
+          isVarianceOrder: isVar,
+          isAlreadySplit,
+          performedBy: displayRemoteValue(row["Người thực hiện"]).trim(),
+          items: [],
+        };
+        map.set(orderNum, opt);
+      }
+      const q = numericValue(row["_variance_qty"] ?? row["Số lượng"]);
+      const p = numericValue(row["_variance_promo_qty"] ?? row["Số lượng KM"]);
+      const val = numericValue(row["Giá trị"]);
+      const disc = numericValue(row["Số tiền CK"]);
+      const net =
+        row["_variance_amount"] !== undefined && row["_variance_amount"] !== null
+          ? numericValue(row["_variance_amount"])
+          : val - disc;
+      opt.items.push({
+        productCode: displayRemoteValue(row["Mã SP"] ?? row["Mã sản phẩm"]).trim(),
+        productName: displayRemoteValue(row["Tên SP"] ?? row["Tên sản phẩm"]).trim(),
+        quantity: q,
+        promoQuantity: p,
+        netAmount: net,
+      });
+    }
+    return Array.from(map.values());
+  }, [workflowOrders]);
 
   const selectedSplitOrderGroup = useMemo(
     () =>
@@ -3755,6 +3808,15 @@ return Array.from(map.values());
             >
               <Split size={14} />
               Tách đơn
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsFullOrderVarianceOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100"
+              title="Trả Dương kho nguyên đơn (không xuất kho) hoặc Trả Âm kho nguyên đơn (xuất kho giao bù)"
+            >
+              <Scale size={14} />
+              Trả Âm/Dương nguyên đơn
             </button>
             <button
               type="button"
@@ -6559,6 +6621,16 @@ return Array.from(map.values());
           </div>
         </dialog>
       )}
+
+      <FullOrderVarianceModal
+        open={isFullOrderVarianceOpen}
+        orders={fullVarianceOrderOptions}
+        onClose={() => setIsFullOrderVarianceOpen(false)}
+        onSuccess={(msg) => {
+          setToast(msg);
+          void loadLocalOrders().catch(() => {});
+        }}
+      />
 
     </div>
   );

@@ -1,10 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, Download, RefreshCw, Scale, Search, Users } from "lucide-react";
+import { ArrowUpCircle, ChevronDown, ChevronRight, Download, RefreshCw, Scale, Search, Users } from "lucide-react";
 import * as XLSX from "xlsx";
 import PageHeader from "@/components/ui/PageHeader";
 import StatCard from "@/components/ui/StatCard";
+import FullOrderVarianceModal, {
+  type VarianceOrderOption,
+} from "@/components/sales/FullOrderVarianceModal";
 import { API_URL, apiFetch } from "@/lib/api";
 import { formatNumber } from "@/lib/format";
 
@@ -25,6 +28,8 @@ interface VarianceHistoryRow {
   product_name: string;
   variance_qty: number;
   variance_amount: number;
+  variance_mode?: string | null;
+  is_returned?: boolean;
 }
 
 interface VarianceEmployeeRow {
@@ -63,6 +68,8 @@ export default function SalesStockVariancePage() {
   const [dateTo, setDateTo] = useState("");
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
   const [empTabMap, setEmpTabMap] = useState<Record<string, "SUMMARY" | "HISTORY">>({});
+  const [returnTarget, setReturnTarget] = useState<VarianceOrderOption | null>(null);
+  const [toast, setToast] = useState("");
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -159,8 +166,41 @@ export default function SalesStockVariancePage() {
     filteredEmployees.length > 0 &&
     filteredEmployees.every((e) => Boolean(expandedMap[e.employee_username]));
 
+  function openReturnNegativeModal(emp: VarianceEmployeeRow, orderNumber: string) {
+    const orderRows = (emp.history ?? []).filter((row) => row.order_number === orderNumber);
+    if (orderRows.length === 0) return;
+    setReturnTarget({
+      orderNumber,
+      orderDate: orderRows[0].order_date || "—",
+      customerCode: "",
+      customerName: emp.employee_username,
+      status: "Đơn Âm_Dương",
+      isVarianceOrder: true,
+      performedBy: emp.employee_username,
+      items: orderRows.map((row) => ({
+        productCode: row.product_code,
+        productName: row.product_name,
+        quantity: row.variance_qty,
+        promoQuantity: 0,
+        netAmount: row.variance_amount,
+      })),
+    });
+  }
+
   return (
     <div className="space-y-4">
+      {toast && (
+        <div className="flex items-center justify-between rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+          <span>{toast}</span>
+          <button
+            type="button"
+            onClick={() => setToast("")}
+            className="ml-2 text-emerald-700 hover:underline"
+          >
+            Đóng
+          </button>
+        </div>
+      )}
       <PageHeader
         title="Quản lý Hàng Âm_Dương theo NVBH"
         subtitle="Theo dõi tích lũy Lượng Âm_Dương (SL bán + SL KM) và Giá trị Thực thu chênh lệch của toàn bộ nhân viên bán hàng"
@@ -432,10 +472,17 @@ export default function SalesStockVariancePage() {
                               <th className="px-3 py-1.5">Tên sản phẩm</th>
                               <th className="w-24 px-3 py-1.5 text-right">Số lượng</th>
                               <th className="w-32 px-3 py-1.5 text-right">Thành tiền</th>
+                              <th className="w-36 px-3 py-1.5 text-center">Thao tác</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {(emp.history ?? []).map((h) => (
+                            {(emp.history ?? []).map((h, idx, arr) => {
+                              const isFirstOfOrder =
+                                arr.findIndex((x) => x.order_number === h.order_number) === idx;
+                              const orderTotalQty = arr
+                                .filter((x) => x.order_number === h.order_number)
+                                .reduce((s, x) => s + Number(x.variance_qty || 0), 0);
+                              return (
                               <tr
                                 key={h.id}
                                 className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50"
@@ -477,8 +524,29 @@ export default function SalesStockVariancePage() {
                                   {h.variance_amount > 0 ? "+" : ""}
                                   {formatNumber(h.variance_amount)}
                                 </td>
+                                <td className="px-3 py-1.5 text-center">
+                                  {isFirstOfOrder && orderTotalQty < -1e-6 ? (
+                                    h.is_returned ? (
+                                      <span className="inline-block rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                        Đã trả Âm kho
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => openReturnNegativeModal(emp, h.order_number)}
+                                        className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-700"
+                                      >
+                                        <ArrowUpCircle size={11} />
+                                        Trả Âm kho nguyên đơn
+                                      </button>
+                                    )
+                                  ) : (
+                                    <span className="text-[10px] text-slate-400">—</span>
+                                  )}
+                                </td>
                               </tr>
-                            ))}
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -497,6 +565,18 @@ export default function SalesStockVariancePage() {
           })}
         </div>
       )}
+      <FullOrderVarianceModal
+        open={returnTarget !== null}
+        orders={returnTarget ? [returnTarget] : []}
+        initialOrderNumber={returnTarget?.orderNumber}
+        initialMode="RETURN_NEGATIVE"
+        lockOrderSelection
+        onClose={() => setReturnTarget(null)}
+        onSuccess={(msg) => {
+          setToast(msg);
+          void loadData();
+        }}
+      />
     </div>
   );
 }

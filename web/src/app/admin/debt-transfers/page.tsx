@@ -4,16 +4,19 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
+  ArrowRightLeft,
   Camera,
   CheckCircle2,
   Clock,
   ExternalLink,
   Loader2,
+  Plus,
   RefreshCw,
   ShieldCheck,
   X,
   XCircle,
 } from "lucide-react";
+import CreateDebtTransferModal from "@/components/finance/CreateDebtTransferModal";
 import { API_URL, apiFetch } from "@/lib/api";
 import { formatDateTime, formatVND } from "@/lib/format";
 
@@ -55,21 +58,32 @@ type StoreDebtSummary = {
   store_id: number;
   code: string;
   name: string;
+  phone?: string | null;
+  owner_name?: string | null;
+  address?: string | null;
+  credit_limit?: number | null;
   current_debt: number;
 };
 
 type TabStatus = "PENDING_APPROVAL" | "COMPLETED" | "REJECTED";
+type DirectionFilter = "ALL" | "EMPLOYEE_TO_EMPLOYEE" | "EMPLOYEE_TO_STORE";
 
 export default function DebtTransfersApprovalPage() {
   const [activeTab, setActiveTab] = useState<TabStatus>("PENDING_APPROVAL");
+  const [directionFilter, setDirectionFilter] = useState<DirectionFilter>("ALL");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [transfers, setTransfers] = useState<DebtTransferRecord[]>([]);
   const [pendingCount, setPendingCount] = useState<number>(0);
+  const [employeesList, setEmployeesList] = useState<EmployeeDebtSummary[]>([]);
+  const [storesList, setStoresList] = useState<StoreDebtSummary[]>([]);
   const [empMap, setEmpMap] = useState<Record<number, EmployeeDebtSummary>>({});
   const [storeMap, setStoreMap] = useState<Record<number, StoreDebtSummary>>({});
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [showCreateModal, setShowCreateModal] = useState(false);
 
   // Approve modal state
   const [approveTarget, setApproveTarget] = useState<DebtTransferRecord | null>(null);
@@ -84,8 +98,12 @@ export default function DebtTransfersApprovalPage() {
     setLoading(true);
     setError("");
     try {
+      const qs = new URLSearchParams({ status: tab });
+      if (directionFilter !== "ALL") qs.set("direction", directionFilter);
+      if (dateFrom) qs.set("date_from", dateFrom);
+      if (dateTo) qs.set("date_to", dateTo);
       const [resList, resPending, resEmps, resStores] = await Promise.all([
-        apiFetch(`${API_URL}/debt-transfers?status=${tab}`),
+        apiFetch(`${API_URL}/debt-transfers?${qs.toString()}`),
         apiFetch(`${API_URL}/debt-transfers?status=PENDING_APPROVAL`),
         apiFetch(`${API_URL}/employee-debts`),
         apiFetch(`${API_URL}/store-debts`),
@@ -101,12 +119,14 @@ export default function DebtTransfersApprovalPage() {
       }
       if (resEmps.ok) {
         const emps = (await resEmps.json()) as EmployeeDebtSummary[];
+        setEmployeesList(emps);
         const next: Record<number, EmployeeDebtSummary> = {};
         for (const e of emps) next[e.employee_id] = e;
         setEmpMap(next);
       }
       if (resStores.ok) {
         const stores = (await resStores.json()) as StoreDebtSummary[];
+        setStoresList(stores);
         const next: Record<number, StoreDebtSummary> = {};
         for (const s of stores) next[s.store_id] = s;
         setStoreMap(next);
@@ -116,7 +136,7 @@ export default function DebtTransfersApprovalPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [directionFilter, dateFrom, dateTo]);
 
   useEffect(() => {
     void loadData(activeTab);
@@ -215,22 +235,32 @@ export default function DebtTransfersApprovalPage() {
     <div className="p-3">
       <div className="border border-slate-400 bg-white shadow-lg">
         {/* Header chuẩn CreateOrderForm */}
-        <header className="flex items-center justify-between bg-[#14263d] px-3 py-2 text-white">
+        <header className="flex flex-wrap items-center justify-between gap-2 bg-[#14263d] px-3 py-2 text-white">
           <div className="flex items-center gap-2">
             <ShieldCheck size={17} className="text-red-500" />
             <h1 className="text-xs font-bold uppercase tracking-wide text-white">
-              Duyệt Yêu Cầu Chuyển Công Nợ (NVGH → Cửa Hàng · Kèm POD)
+              Quản Lý &amp; Duyệt Chuyển Công Nợ (NV → NV · NV → Khách Hàng)
             </h1>
           </div>
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void loadData(activeTab)}
-            className="inline-flex items-center gap-1 rounded bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/20"
-          >
-            <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
-            Làm mới
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(true)}
+              className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-700"
+            >
+              <Plus size={12} />
+              Tạo phiếu chuyển nợ
+            </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void loadData(activeTab)}
+              className="inline-flex items-center gap-1 rounded bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/20"
+            >
+              <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
+              Làm mới
+            </button>
+          </div>
         </header>
 
         {/* Thanh Tabs & Bộ lọc */}
@@ -279,14 +309,40 @@ export default function DebtTransfersApprovalPage() {
             </button>
           </div>
 
-          <div className="w-full sm:w-72">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={directionFilter}
+              onChange={(e) => setDirectionFilter(e.target.value as DirectionFilter)}
+              className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 focus:border-sky-500 focus:outline-none"
+            >
+              <option value="ALL">Tất cả chiều chuyển</option>
+              <option value="EMPLOYEE_TO_EMPLOYEE">Nhân viên → Nhân viên</option>
+              <option value="EMPLOYEE_TO_STORE">Nhân viên → Khách hàng / CH</option>
+            </select>
             <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tìm mã phiếu, NVGH, cửa hàng, lý do..."
-              className={inputCls}
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              aria-label="Từ ngày"
+              className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 focus:border-sky-500 focus:outline-none"
             />
+            <span className="text-xs text-slate-400">–</span>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              aria-label="Đến ngày"
+              className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 focus:border-sky-500 focus:outline-none"
+            />
+            <div className="w-full sm:w-60">
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Tìm mã phiếu, NV, cửa hàng, lý do..."
+                className={inputCls}
+              />
+            </div>
           </div>
         </div>
 
@@ -314,8 +370,9 @@ export default function DebtTransfersApprovalPage() {
             <thead className="bg-slate-100 text-[10px] font-semibold uppercase text-slate-600">
               <tr className="border-b border-slate-200">
                 <th className="px-3 py-2">Mã phiếu / Thời gian</th>
-                <th className="px-3 py-2">Bên chuyển (NVGH)</th>
-                <th className="px-3 py-2">Bên nhận (Cửa hàng)</th>
+                <th className="px-3 py-2">Chiều chuyển</th>
+                <th className="px-3 py-2">Bên chuyển (Nhân viên)</th>
+                <th className="px-3 py-2">Bên nhận (NV / Khách hàng)</th>
                 <th className="px-3 py-2 text-right">Số tiền chuyển</th>
                 <th className="px-3 py-2">Ảnh ký nhận (POD)</th>
                 <th className="px-3 py-2">Lý do / Ghi chú</th>
@@ -325,14 +382,14 @@ export default function DebtTransfersApprovalPage() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="px-3 py-8 text-center text-xs text-slate-500">
+                  <td colSpan={8} className="px-3 py-8 text-center text-xs text-slate-500">
                     <Loader2 size={18} className="mx-auto animate-spin text-sky-600" />
                   </td>
                 </tr>
               ) : filteredTransfers.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-3 py-8 text-center text-xs text-slate-500">
-                    Không có yêu cầu chuyển công nợ nào ở trạng thái này.
+                  <td colSpan={8} className="px-3 py-8 text-center text-xs text-slate-500">
+                    Không có phiếu chuyển công nợ nào ở trạng thái này.
                   </td>
                 </tr>
               ) : (
@@ -349,6 +406,17 @@ export default function DebtTransfersApprovalPage() {
                         <div className="text-[10px] text-slate-500">{formatDateTime(trf.created_at)}</div>
                         {trf.requested_by && (
                           <div className="text-[10px] text-slate-400">Gửi bởi: {trf.requested_by}</div>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2">
+                        {trf.to_party_type === "EMPLOYEE" ? (
+                          <span className="inline-flex items-center gap-1 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                            <ArrowRightLeft size={10} /> NV → NV
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                            <ArrowRightLeft size={10} /> NV → KH/CH
+                          </span>
                         )}
                       </td>
                       <td className="px-3 py-2">
@@ -634,6 +702,18 @@ export default function DebtTransfersApprovalPage() {
           </div>
         </div>
       )}
+
+      {/* Modal tạo phiếu chuyển công nợ (NV -> NV & NV -> Khách hàng/Cửa hàng) */}
+      <CreateDebtTransferModal
+        open={showCreateModal}
+        onClose={() => setShowCreateModal(false)}
+        employees={employeesList}
+        stores={storesList}
+        onSuccess={(msg) => {
+          setNotice(msg);
+          void loadData(activeTab);
+        }}
+      />
     </div>
   );
 }

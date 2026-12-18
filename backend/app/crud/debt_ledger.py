@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 from sqlalchemy import case, func, select
@@ -150,6 +150,7 @@ def list_store_debt_summaries(db: Session) -> list[dict]:
             "owner_name": st.owner_name,
             "address": st.address,
             "city": st.city,
+            "credit_limit": float(st.credit_limit) if st.credit_limit is not None else None,
             "customer_count": cust_counts.get(st.id, 0),
             "current_debt": current_debt,
             "total_debit": total_debit,
@@ -332,6 +333,25 @@ def _check_recipient_credit_limit(
     return False, float(limit_val)
 
 
+def get_pending_transfer_out_amount(
+    db: Session,
+    party_type: str,
+    party_id: int,
+    exclude_transfer_id: int | None = None,
+) -> float:
+    stmt = (
+        select(func.coalesce(func.sum(DebtTransfer.amount), 0))
+        .where(
+            DebtTransfer.from_party_type == party_type,
+            DebtTransfer.from_party_id == party_id,
+            DebtTransfer.status == "PENDING_APPROVAL",
+        )
+    )
+    if exclude_transfer_id is not None:
+        stmt = stmt.where(DebtTransfer.id != exclude_transfer_id)
+    return float(db.scalar(stmt) or 0.0)
+
+
 def create_debt_transfer(
     db: Session,
     from_party_type: str,
@@ -345,18 +365,21 @@ def create_debt_transfer(
     pod_image_url: str | None = None,
     require_approval: bool = False,
     is_admin: bool = False,
+    allow_without_pod: bool = False,
     override_limit_reason: str | None = None,
 ) -> DebtTransfer:
     if amount <= 0:
         raise ValueError("Số tiền chuyển phải lớn hơn 0.")
     from_type = from_party_type.upper()
     to_type = to_party_type.upper()
-    if from_type not in ("EMPLOYEE", "STORE") or to_type not in ("EMPLOYEE", "STORE"):
-        raise ValueError("Đối tượng chuyển và nhận chỉ có thể là nhân viên hoặc cửa hàng.")
+    if from_type != "EMPLOYEE" or to_type not in ("EMPLOYEE", "STORE"):
+        raise ValueError(
+            "Chỉ hỗ trợ chuyển công nợ theo 2 chiều: Nhân viên → Nhân viên hoặc Nhân viên → Khách hàng/Cửa hàng."
+        )
     if (from_type, from_party_id) == (to_type, to_party_id):
         raise ValueError("Đối tượng chuyển và nhận công nợ phải khác nhau.")
 
-    if require_approval and from_type == "EMPLOYEE" and to_type == "STORE":
+    if require_approval and from_type == "EMPLOYEE" and to_type == "STORE" and not allow_without_pod:
         if not (pod_image_url or "").strip():
             raise ValueError("Chuyển công nợ từ nhân viên sang cửa hàng bắt buộc đính kèm ảnh ký nhận (POD).")
 
@@ -375,13 +398,16 @@ def create_debt_transfer(
     recipient = locked_map[(to_type, to_party_id)]
     from app.services.accounting_period_service import ensure_period_not_locked
     ensure_period_not_locked(db, datetime.utcnow().date(), action_label="tạo chuyển công nợ")
-    source_balance = (
-        get_employee_balance(db, from_party_id)
-        if from_type == "EMPLOYEE"
-        else get_store_balance(db, from_party_id)
-    )
+    source_balance = get_employee_balance(db, from_party_id)
+    pending_out = get_pending_transfer_out_amount(db, from_type, from_party_id)
+    available_balance = max(0.0, source_balance - pending_out)
     transfer_amount = Decimal(str(amount))
-    if transfer_amount > Decimal(str(max(0.0, source_balance))) + Decimal("0.01"):
+    if transfer_amount > Decimal(str(available_balance)) + Decimal("0.01"):
+        if pending_out > 0.01:
+            raise ValueError(
+                f"Số tiền chuyển vượt công nợ khả dụng của bên chuyển "
+                f"({available_balance:,.0f}đ; dư nợ {max(0.0, source_balance):,.0f}đ, đang chờ duyệt {pending_out:,.0f}đ)."
+            )
         raise ValueError(
             f"Số tiền chuyển vượt công nợ hiện tại của bên chuyển ({max(0.0, source_balance):,.0f}đ)."
         )
@@ -496,6 +522,9 @@ def approve_debt_transfer(
     if not source or not recipient:
         raise ValueError("Không tìm thấy đối tượng chuyển hoặc nhận công nợ.")
 
+    from app.services.accounting_period_service import ensure_period_not_locked
+    ensure_period_not_locked(db, datetime.utcnow().date(), action_label="duyệt chuyển công nợ")
+
     source_balance = (
         get_employee_balance(db, transfer.from_party_id)
         if transfer.from_party_type == "EMPLOYEE"
@@ -583,12 +612,39 @@ def reject_debt_transfer(
     return transfer
 
 
-def list_debt_transfers(db: Session, status: str | None = None) -> list[DebtTransfer]:
+def list_debt_transfers(
+    db: Session,
+    status: str | None = None,
+    direction: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> list[DebtTransfer]:
     stmt = select(DebtTransfer).order_by(DebtTransfer.created_at.desc())
     if status:
         stmt = stmt.where(DebtTransfer.status == status.upper())
     else:
         stmt = stmt.where(DebtTransfer.status == "COMPLETED")
+    if direction:
+        dir_u = direction.strip().upper()
+        if dir_u == "EMPLOYEE_TO_EMPLOYEE":
+            stmt = stmt.where(
+                DebtTransfer.from_party_type == "EMPLOYEE",
+                DebtTransfer.to_party_type == "EMPLOYEE",
+            )
+        elif dir_u == "EMPLOYEE_TO_STORE":
+            stmt = stmt.where(
+                DebtTransfer.from_party_type == "EMPLOYEE",
+                DebtTransfer.to_party_type == "STORE",
+            )
+    vn_offset = timedelta(hours=7)
+    if date_from:
+        stmt = stmt.where(
+            DebtTransfer.created_at >= datetime.combine(date_from, datetime.min.time()) - vn_offset
+        )
+    if date_to:
+        stmt = stmt.where(
+            DebtTransfer.created_at < datetime.combine(date_to + timedelta(days=1), datetime.min.time()) - vn_offset
+        )
     return db.scalars(stmt).all()
 
 

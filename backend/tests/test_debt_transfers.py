@@ -52,8 +52,6 @@ def db():
     [
         ("EMPLOYEE", "STORE"),
         ("EMPLOYEE", "EMPLOYEE"),
-        ("STORE", "EMPLOYEE"),
-        ("STORE", "STORE"),
     ],
 )
 def test_transfer_moves_debt_between_supported_party_types(
@@ -174,3 +172,92 @@ def test_transfer_history_hides_legacy_requests_without_debt_movement(db):
     assert [transfer.code for transfer in list_debt_transfers(session)] == [
         "TRF-COMPLETED"
     ]
+
+
+@pytest.mark.parametrize(
+    ("source_type", "destination_type"),
+    [
+        ("STORE", "EMPLOYEE"),
+        ("STORE", "STORE"),
+    ],
+)
+def test_transfer_rejects_store_as_source_party(db, source_type, destination_type):
+    session, employee_one, _, store_one, store_two = db
+    dest_id = employee_one.id if destination_type == "EMPLOYEE" else store_two.id
+    with pytest.raises(ValueError, match="Chỉ hỗ trợ chuyển công nợ theo 2 chiều"):
+        create_debt_transfer(
+            session,
+            from_party_type=source_type,
+            from_party_id=store_one.id,
+            to_party_type=destination_type,
+            to_party_id=dest_id,
+            amount=500,
+            reason="Invalid direction",
+            created_by="admin",
+        )
+
+
+def test_pending_transfer_reserves_balance_and_filters_by_direction(db):
+    session, employee_one, employee_two, store_one, _ = db
+    session.add(DebtLedgerEntry(
+        party_type="EMPLOYEE",
+        party_id=employee_one.id,
+        entry_type="ADJUSTMENT",
+        amount=Decimal("1000"),
+        source_type="MANUAL",
+    ))
+    session.commit()
+
+    # 1. NV gửi yêu cầu chờ duyệt 700đ sang NV2 (không bắt buộc POD)
+    t1 = create_debt_transfer(
+        session,
+        from_party_type="EMPLOYEE",
+        from_party_id=employee_one.id,
+        to_party_type="EMPLOYEE",
+        to_party_id=employee_two.id,
+        amount=700,
+        reason="Bàn giao tuyến",
+        created_by="nv1",
+        require_approval=True,
+    )
+    assert t1.status == "PENDING_APPROVAL"
+
+    # 2. Tạo thêm yêu cầu 400đ -> bị chặn vì khả dụng chỉ còn 300đ
+    with pytest.raises(ValueError, match="vượt công nợ khả dụng"):
+        create_debt_transfer(
+            session,
+            from_party_type="EMPLOYEE",
+            from_party_id=employee_one.id,
+            to_party_type="STORE",
+            to_party_id=store_one.id,
+            amount=400,
+            reason="Chuyển vượt khả dụng",
+            created_by="admin",
+            require_approval=True,
+            allow_without_pod=True,
+        )
+
+    # 3. Kế toán/Admin tạo chờ duyệt NV -> Cửa hàng 300đ không cần POD -> thành công
+    t2 = create_debt_transfer(
+        session,
+        from_party_type="EMPLOYEE",
+        from_party_id=employee_one.id,
+        to_party_type="STORE",
+        to_party_id=store_one.id,
+        amount=300,
+        reason="Chuyển công nợ sang cửa hàng",
+        created_by="accountant",
+        require_approval=True,
+        allow_without_pod=True,
+    )
+    assert t2.status == "PENDING_APPROVAL"
+
+    # 4. Lọc theo chiều chuyển
+    emp_to_emp = list_debt_transfers(
+        session, status="PENDING_APPROVAL", direction="EMPLOYEE_TO_EMPLOYEE"
+    )
+    emp_to_store = list_debt_transfers(
+        session, status="PENDING_APPROVAL", direction="EMPLOYEE_TO_STORE"
+    )
+    assert [t.code for t in emp_to_emp] == [t1.code]
+    assert [t.code for t in emp_to_store] == [t2.code]

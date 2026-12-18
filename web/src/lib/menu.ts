@@ -52,7 +52,7 @@ export const menuItems: MenuItem[] = [
     href: "/finance/debts",
     children: [
       { key: "finance-debts-overview", label: "Công nợ NV & Khách hàng", icon: "CreditCard", href: "/finance/debts" },
-      { key: "admin-debt-transfers", label: "Duyệt chuyển công nợ (POD)", icon: "ArrowRightLeft", href: "/admin/debt-transfers" },
+      { key: "admin-debt-transfers", label: "Chuyển & Duyệt công nợ", icon: "ArrowRightLeft", href: "/admin/debt-transfers" },
     ],
   },
   {

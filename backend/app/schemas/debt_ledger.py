@@ -57,6 +57,7 @@ class StoreDebtSummary(BaseModel):
     owner_name: Optional[str] = None
     address: Optional[str] = None
     city: Optional[str] = None
+    credit_limit: Optional[float] = None
     customer_count: int = 0
     current_debt: float = 0.0
     total_debit: float = 0.0

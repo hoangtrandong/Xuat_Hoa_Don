@@ -32,6 +32,7 @@ import CashReceiptsTab, {
 import CashReceiptModal, {
   type CashReceiptTarget,
 } from "@/components/finance/CashReceiptModal";
+import CreateDebtTransferModal from "@/components/finance/CreateDebtTransferModal";
 import DebtLedgerModal, {
   type DebtLedgerParty,
 } from "@/components/finance/DebtLedgerModal";
@@ -64,6 +65,7 @@ interface StoreDebtSummary {
   owner_name: string | null;
   address: string | null;
   city: string | null;
+  credit_limit?: number | null;
   customer_count: number;
   current_debt: number;
   total_debit: number;
@@ -106,6 +108,8 @@ export default function FinanceDebtsPage() {
   const [ledgerParty, setLedgerParty] = useState<DebtLedgerParty | null>(null);
   const [receiptTarget, setReceiptTarget] = useState<CashReceiptTarget | null>(null);
   const [showBankUploadModal, setShowBankUploadModal] = useState(false);
+  const [showTransferModal, setShowTransferModal] = useState(false);
+  const [transferFromEmpId, setTransferFromEmpId] = useState<number | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -229,7 +233,18 @@ export default function FinanceDebtsPage() {
         title="Quản lý Công nợ Nhân viên & Khách hàng"
         subtitle="Theo dõi dư nợ xuất kho giao hàng của NVGH, công nợ cửa hàng/khách hàng, sổ cái Nợ/Có và lập phiếu thu tiền mặt"
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setTransferFromEmpId(null);
+                setShowTransferModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+            >
+              <ArrowRightLeft size={13} />
+              Chuyển công nợ
+            </button>
             <button
               type="button"
               onClick={() => setShowBankUploadModal(true)}
@@ -243,7 +258,7 @@ export default function FinanceDebtsPage() {
               className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               <ArrowRightLeft size={13} />
-              Duyệt chuyển công nợ (POD)
+              Quản lý &amp; Duyệt chuyển nợ
             </Link>
             <button
               type="button"
@@ -571,6 +586,23 @@ export default function FinanceDebtsPage() {
                             </button>
                             <button
                               type="button"
+                              disabled={Number(emp.current_debt || 0) <= 0.01}
+                              onClick={() => {
+                                setTransferFromEmpId(emp.employee_id);
+                                setShowTransferModal(true);
+                              }}
+                              title={
+                                Number(emp.current_debt || 0) > 0.01
+                                  ? "Chuyển công nợ từ nhân viên này sang NV khác hoặc Khách hàng/Cửa hàng"
+                                  : "Nhân viên hiện không có dư nợ để chuyển"
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              <ArrowRightLeft size={12} />
+                              Chuyển nợ
+                            </button>
+                            <button
+                              type="button"
                               onClick={() =>
                                 setReceiptTarget({
                                   partyType: "EMPLOYEE",
@@ -763,6 +795,22 @@ export default function FinanceDebtsPage() {
         target={receiptTarget}
         onClose={() => setReceiptTarget(null)}
         onCreated={(msg) => {
+          setToast(msg);
+          void loadAll();
+        }}
+      />
+
+      {/* Modal Chuyển công nợ (NV -> NV & NV -> Khách hàng/Cửa hàng) */}
+      <CreateDebtTransferModal
+        open={showTransferModal}
+        onClose={() => {
+          setShowTransferModal(false);
+          setTransferFromEmpId(null);
+        }}
+        employees={employeeDebts}
+        stores={storeDebts}
+        initialFromEmployeeId={transferFromEmpId}
+        onSuccess={(msg) => {
           setToast(msg);
           void loadAll();
         }}

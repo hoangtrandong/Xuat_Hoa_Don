@@ -1,9 +1,14 @@
+from datetime import date
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.auth import get_current_user, require_admin_or_accountant
+from app.core.auth import (
+    get_current_user,
+    is_admin_or_accountant_user,
+    require_admin_or_accountant,
+)
 from app.crud import debt_ledger as crud
 from app.models.user import User
 from app.schemas.debt_ledger import (
@@ -29,9 +34,18 @@ def _is_admin_user(user: User) -> bool:
 @router.get("", response_model=List[DebtTransferOut])
 def get_debt_transfers(
     status: Optional[str] = None,
+    direction: Optional[str] = None,
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
     db: Session = Depends(get_db),
 ):
-    return crud.list_debt_transfers(db, status=status)
+    return crud.list_debt_transfers(
+        db,
+        status=status,
+        direction=direction,
+        date_from=date_from,
+        date_to=date_to,
+    )
 
 
 @router.post("", response_model=DebtTransferOut)
@@ -40,6 +54,12 @@ def create_debt_transfer(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    is_privileged = is_admin_or_accountant_user(current_user)
+    if not payload.require_approval and not is_privileged:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Chỉ Quản trị viên hoặc Kế toán mới được chuyển công nợ trực tiếp. Nhân viên vui lòng gửi yêu cầu chờ duyệt.",
+        )
     try:
         return crud.create_debt_transfer(
             db,
@@ -54,6 +74,7 @@ def create_debt_transfer(
             pod_image_url=payload.pod_image_url,
             require_approval=payload.require_approval,
             is_admin=_is_admin_user(current_user),
+            allow_without_pod=is_privileged,
             override_limit_reason=payload.override_limit_reason,
         )
     except ValueError as exc:

@@ -99,7 +99,21 @@ function formatISODateVN(isoDate: string | null | undefined): string {
   return `${parts[2]}/${parts[1]}/${parts[0]}`;
 }
 
-function getDOMergeDate(o: DeliveryOrderRecord): string {
+function getDOMergeDate(
+  o: { planned_date?: string | null; created_at?: string | null },
+  dateField: DateFieldType = "planned_date"
+): string {
+  if (dateField === "created_at" && o.created_at) {
+    const raw =
+      o.created_at.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(o.created_at)
+        ? o.created_at
+        : `${o.created_at}Z`;
+    const dt = new Date(raw);
+    if (!Number.isNaN(dt.getTime())) {
+      const vn = new Date(dt.getTime() + 7 * 60 * 60 * 1000);
+      return vn.toISOString().slice(0, 10);
+    }
+  }
   if (o.planned_date) return o.planned_date.slice(0, 10);
   if (o.created_at) {
     const raw =
@@ -113,6 +127,29 @@ function getDOMergeDate(o: DeliveryOrderRecord): string {
     }
   }
   return "";
+}
+
+function formatSuggestionDateLabel(
+  sg: MergeSuggestionGroup,
+  dateField: DateFieldType
+): string {
+  const dates = Array.from(
+    new Set(
+      (sg.delivery_orders || [])
+        .map((d) => getDOMergeDate(d, dateField))
+        .filter(Boolean)
+    )
+  ).sort();
+  if (dates.length === 0) return formatISODateVN(sg.merge_date);
+  if (dates.length === 1) return formatISODateVN(dates[0]);
+  const first = dates[0];
+  const last = dates[dates.length - 1];
+  const firstParts = first.split("-");
+  const lastParts = last.split("-");
+  if (firstParts[0] === lastParts[0]) {
+    return `${firstParts[2]}/${firstParts[1]} – ${lastParts[2]}/${lastParts[1]}/${lastParts[0]}`;
+  }
+  return `${formatISODateVN(first)} – ${formatISODateVN(last)}`;
 }
 
 function getDatePresetRange(preset: Exclude<DatePreset, "CUSTOM">): { from: string; to: string } {
@@ -410,6 +447,7 @@ export default function DeliveryOrdersPage() {
       const sugParams = new URLSearchParams();
       if (dateFrom) sugParams.set("date_from", dateFrom);
       if (dateTo) sugParams.set("date_to", dateTo);
+      if (dateFrom || dateTo) sugParams.set("date_field", dateField);
       const sugQs = sugParams.toString();
       const [doRes, sugRes] = await Promise.all([
         apiFetch(`${API_URL}/delivery-orders?${params.toString()}`),
@@ -728,23 +766,20 @@ export default function DeliveryOrdersPage() {
 
   const mergeableSelectedGroups = useMemo(() => {
     const allowed = new Set(["DRAFT", "ASSIGNED", "IN_TRANSIT"]);
-    const map = new Map<string, { key: string; label: string; mergeDate: string; ids: number[] }>();
+    const map = new Map<string, { key: string; label: string; ids: number[] }>();
     for (const o of selectedRecords) {
       if (!allowed.has(o.status)) continue;
       const storeKey = getStoreMergeKey(o);
       if (!storeKey) continue;
-      const mergeDate = getDOMergeDate(o);
       const drPart = o.delivery_request_id != null ? String(o.delivery_request_id) : "NONE";
-      const gKey = `${storeKey}|DATE:${mergeDate}|DR:${drPart}`;
+      const gKey = `${storeKey}|DR:${drPart}`;
       const existing = map.get(gKey);
       if (existing) {
         existing.ids.push(o.id);
       } else {
-        const baseLabel = o.store_name || o.customer_name || o.customer_code || "Cửa hàng";
         map.set(gKey, {
           key: gKey,
-          label: mergeDate ? `${baseLabel} (${formatISODateVN(mergeDate)})` : baseLabel,
-          mergeDate,
+          label: o.store_name || o.customer_name || o.customer_code || "Cửa hàng",
           ids: [o.id],
         });
       }
@@ -774,10 +809,10 @@ export default function DeliveryOrdersPage() {
 
   const smartMergeButtonLabel =
     mergeableSelectedGroups.length === 0
-      ? "Ghép DO Tổng (0 nhóm cùng KH & ngày)"
+      ? "Ghép DO Tổng (0 nhóm cùng KH)"
       : mergeableSelectedGroups.length === 1 && selectedRecords.length === mergeableSelectedDOCount
         ? `Ghép DO Tổng (${mergeableSelectedDOCount} DO)`
-        : `Ghép DO Tổng (${mergeableSelectedGroups.length} nhóm · ${mergeableSelectedDOCount} DO)`;
+        : `Ghép DO Tổng (${mergeableSelectedGroups.length} KH · ${mergeableSelectedDOCount} DO)`;
 
   function toggleSelect(id: number) {
     setSelectedIds((prev) =>
@@ -868,6 +903,7 @@ export default function DeliveryOrdersPage() {
       const sugParams = new URLSearchParams();
       if (dateFrom) sugParams.set("date_from", dateFrom);
       if (dateTo) sugParams.set("date_to", dateTo);
+      if (dateFrom || dateTo) sugParams.set("date_field", dateField);
       const sugQs = sugParams.toString();
       const res = await apiFetch(
         `${API_URL}/delivery-orders/merge-all-suggestions${sugQs ? `?${sugQs}` : ""}`,
@@ -927,7 +963,7 @@ export default function DeliveryOrdersPage() {
                 type="button"
                 disabled={merging}
                 onClick={() => void handleMergeSelectedGroups()}
-                title="Tự động gộp các DO cùng Cửa hàng, cùng ngày & cùng Phiếu xuất kho trong danh sách đã chọn"
+                title="Tự động gộp các DO cùng Cửa hàng & cùng Phiếu xuất kho trong khoảng ngày đang lọc"
                 className="inline-flex items-center gap-1.5 rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
               >
                 {merging ? <Loader2 size={13} className="animate-spin" /> : <Merge size={13} />}
@@ -1209,7 +1245,17 @@ export default function DeliveryOrdersPage() {
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
             <span className="inline-flex items-center gap-1.5 font-bold text-amber-900">
               <Sparkles size={14} className="shrink-0 text-amber-600" />
-              Gợi ý gộp DO Tổng (cùng ngày): {suggestions.length} nhóm
+              Gợi ý gộp DO Tổng (
+              {dateFrom && dateTo
+                ? dateFrom === dateTo
+                  ? formatISODateVN(dateFrom)
+                  : `${formatISODateVN(dateFrom)} – ${formatISODateVN(dateTo)}`
+                : dateFrom
+                  ? `từ ${formatISODateVN(dateFrom)}`
+                  : dateTo
+                    ? `đến ${formatISODateVN(dateTo)}`
+                    : "theo từng ngày"}
+              ): {suggestions.length} nhóm
             </span>
             <span className="text-[11px] font-medium text-amber-900 dark:text-amber-200">
               ({formatNumber(suggestionSummary.totalDOs)} DO lẻ ·{" "}
@@ -2004,7 +2050,7 @@ export default function DeliveryOrdersPage() {
                             <td className="px-2.5 py-1.5 text-center text-slate-500">{idx + 1}</td>
                             <td className="whitespace-nowrap px-2.5 py-1.5 text-center">
                               <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
-                                {formatISODateVN(sg.merge_date)}
+                                {formatSuggestionDateLabel(sg, dateField)}
                               </span>
                             </td>
                             <td className="px-2.5 py-1.5">
@@ -2253,7 +2299,7 @@ export default function DeliveryOrdersPage() {
             {/* Footer Action Bar chuẩn CreateOrderForm */}
             <div className="flex items-center justify-between gap-3 border-t border-slate-300 bg-slate-100 px-3 py-2">
               <span className="text-[10px] text-slate-500">
-                Chỉ gộp các DO lẻ cùng Cửa hàng trong cùng 1 ngày thành 1 DO Tổng để xếp xe &amp; giao hàng tập trung.
+                Gộp các DO lẻ cùng Cửa hàng trong khoảng ngày đang lọc (hoặc tách theo từng ngày khi chọn Tất cả) thành 1 DO Tổng.
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -2321,8 +2367,8 @@ export default function DeliveryOrdersPage() {
                 onClick={() => void handleMergeSelectedGroups()}
                 title={
                   canMergeSelected
-                    ? `Ghép ${mergeableSelectedDOCount} DO hợp lệ thuộc ${mergeableSelectedGroups.length} nhóm (cùng Cửa hàng & cùng ngày) thành DO Tổng`
-                    : "Chỉ ghép được từ 2 DO trở lên của CÙNG 1 Cửa hàng / Khách hàng trong CÙNG 1 ngày (và cùng Phiếu xuất kho)"
+                    ? `Ghép ${mergeableSelectedDOCount} DO hợp lệ thuộc ${mergeableSelectedGroups.length} cửa hàng thành DO Tổng`
+                    : "Chỉ ghép được từ 2 DO trở lên của CÙNG 1 Cửa hàng / Khách hàng (và cùng Phiếu xuất kho)"
                 }
                 className="inline-flex items-center gap-1.5 rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-amber-700 disabled:cursor-not-allowed disabled:bg-slate-600 disabled:text-slate-300"
               >

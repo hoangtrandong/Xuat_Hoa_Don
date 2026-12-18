@@ -80,8 +80,18 @@ def get_pending_orders_for_do(
 
 
 @router.get("/merge-suggestions", response_model=List[MergeSuggestionGroupOut])
-def get_merge_suggestions(db: Session = Depends(get_db)):
-    return service.list_merge_suggestions(db)
+def get_merge_suggestions(
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    date_field: str = "planned_date",
+    db: Session = Depends(get_db),
+):
+    return service.list_merge_suggestions(
+        db,
+        date_from=date_from,
+        date_to=date_to,
+        date_field=date_field,
+    )
 
 
 @router.post("/from-orders", response_model=List[DeliveryOrderOut])
@@ -123,10 +133,19 @@ def merge_delivery_orders(
 
 @router.post("/merge-all-suggestions", response_model=List[DeliveryOrderOut])
 def merge_all_suggested_dos(
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    date_field: str = "planned_date",
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return service.merge_all_suggestions(db, performed_by=current_user.username)
+    return service.merge_all_suggestions(
+        db,
+        performed_by=current_user.username,
+        date_from=date_from,
+        date_to=date_to,
+        date_field=date_field,
+    )
 
 
 @router.post("/{do_id}/unmerge", response_model=List[DeliveryOrderOut])

@@ -192,7 +192,7 @@ export default function CreateDeliveryOrdersModal({
                   className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
                 />
                 <span>
-                  <strong>Tự động gộp thành DO Tổng</strong> cho các đơn cùng Cửa hàng / Khách hàng
+                  <strong>Tự động gộp thành DO Tổng</strong> cho các đơn cùng Cửa hàng / Khách hàng trong cùng ngày
                 </span>
               </label>
             </div>

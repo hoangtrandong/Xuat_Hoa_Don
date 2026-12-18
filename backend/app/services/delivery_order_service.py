@@ -621,12 +621,24 @@ def create_dos_from_orders(
     return [_get_do(db, did) for did in created_ids]
 
 
+def _do_date_for_field(d: DeliveryOrder, date_field: str = "planned_date") -> date:
+    """Lấy ngày của DO theo trường lọc (created_at theo giờ VN UTC+7 hoặc planned_date)."""
+    if date_field == "created_at" and d.created_at is not None:
+        return (d.created_at + VN_OFFSET).date()
+    return _do_merge_date(d)
+
+
 def list_merge_suggestions(
     db: Session,
     date_from: date | None = None,
     date_to: date | None = None,
+    date_field: str = "planned_date",
 ) -> list[dict[str, Any]]:
-    """Tự động phát hiện các Cửa hàng đang có >= 2 Lệnh Giao Hàng lẻ trong CÙNG 1 ngày có thể gộp thành 1 DO Tổng."""
+    """Tự động phát hiện các Cửa hàng đang có >= 2 Lệnh Giao Hàng lẻ có thể gộp thành 1 DO Tổng.
+    - Nếu người dùng lọc theo khoảng ngày (date_from / date_to): chỉ xét các DO trong khoảng ngày đó
+      và cho phép gộp các DO cùng Cửa hàng trong khoảng ngày đang lọc.
+    - Nếu không lọc ngày (Tất cả): tự động tách nhóm gợi ý theo từng ngày để tránh gộp nhầm đơn cũ.
+    """
     dos = db.scalars(
         _eager_do_query()
         .where(DeliveryOrder.status.in_(("DRAFT", "ASSIGNED", "IN_TRANSIT")))
@@ -635,20 +647,28 @@ def list_merge_suggestions(
     ).all()
     _enrich_dos_with_invoice_products(db, dos)
 
+    has_date_filter = date_from is not None or date_to is not None
     groups: dict[str, tuple[date, list[DeliveryOrder]]] = {}
     for d in dos:
         key = _store_group_key(d.store_id, d.customer_code)
         if not key or key == "CUST:":
             continue
-        merge_date = _do_merge_date(d)
-        if date_from and merge_date < date_from:
+        do_date = _do_date_for_field(d, date_field)
+        if date_from and do_date < date_from:
             continue
-        if date_to and merge_date > date_to:
+        if date_to and do_date > date_to:
             continue
         dr_part = d.delivery_request_id or "NONE"
-        gkey = f"{key}|DATE:{merge_date.isoformat()}|DR:{dr_part}"
+        if has_date_filter:
+            gkey = f"{key}|DR:{dr_part}"
+        else:
+            gkey = f"{key}|DATE:{do_date.isoformat()}|DR:{dr_part}"
         if gkey not in groups:
-            groups[gkey] = (merge_date, [])
+            groups[gkey] = (do_date, [])
+        else:
+            prev_date, prev_list = groups[gkey]
+            if do_date > prev_date:
+                groups[gkey] = (do_date, prev_list)
         groups[gkey][1].append(d)
 
     suggestions: list[dict[str, Any]] = []
@@ -748,13 +768,7 @@ def merge_delivery_orders(
     if len(store_keys) > 1:
         raise ValueError("Chỉ được gộp các Lệnh Giao Hàng thuộc CÙNG 1 Cửa hàng / Khách hàng.")
 
-    # Kiểm tra cùng ngày (chỉ cho phép gộp theo ngày)
     merge_dates = {_do_merge_date(d) for d in dos}
-    if len(merge_dates) > 1:
-        dates_str = ", ".join(dt.strftime("%d/%m/%Y") for dt in sorted(merge_dates))
-        raise ValueError(
-            f"Chỉ được gộp các Lệnh Giao Hàng trong CÙNG 1 ngày (đang chọn nhiều ngày: {dates_str})."
-        )
 
     # Kiểm tra cùng Phiếu xuất kho (nếu đã xếp xe)
     dr_ids = {d.delivery_request_id for d in dos if d.delivery_request_id is not None}
@@ -790,7 +804,7 @@ def merge_delivery_orders(
         total_amount=round(sum(float(d.total_amount or 0) for d in dos), 2),
         total_qty=sum(int(d.total_qty or 0) for d in dos),
         order_count=sum(int(d.order_count or len(d.sources) or 1) for d in dos),
-        planned_date=next(iter(merge_dates)),
+        planned_date=max(merge_dates) if merge_dates else (lead.planned_date or date.today()),
         note=note or f"Gộp từ: {', '.join(d.code for d in dos)}",
         created_by=performed_by,
         created_at=now,
@@ -2175,9 +2189,15 @@ def merge_all_suggestions(
     performed_by: str | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    date_field: str = "planned_date",
 ) -> list[DeliveryOrder]:
-    """Gộp toàn bộ các nhóm gợi ý (cửa hàng có >= 2 DO lẻ trong cùng 1 ngày) thành các DO Tổng trong 1 thao tác."""
-    suggestions = list_merge_suggestions(db, date_from=date_from, date_to=date_to)
+    """Gộp toàn bộ các nhóm gợi ý (trong khoảng ngày đang lọc, hoặc tách theo từng ngày nếu không lọc) thành các DO Tổng."""
+    suggestions = list_merge_suggestions(
+        db,
+        date_from=date_from,
+        date_to=date_to,
+        date_field=date_field,
+    )
     merged: list[DeliveryOrder] = []
     for sg in suggestions:
         try:

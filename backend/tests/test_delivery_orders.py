@@ -476,7 +476,7 @@ def test_dispatch_requires_assigned_delivery_employee(db):
     assert dispatched["delivery_request_status"] == "SUBMITTED"
 
 
-def test_merge_delivery_orders_only_allows_same_day(db):
+def test_merge_delivery_orders_respects_date_filter_and_date_range(db):
     session, _ = db
     today = date.today()
     yesterday = today - timedelta(days=1)
@@ -525,7 +525,7 @@ def test_merge_delivery_orders_only_allows_same_day(db):
         created_by="admin",
     )
 
-    # 2. Gợi ý gộp phải tách thành 2 nhóm theo ngày (không gộp chéo ngày)
+    # 2. Không lọc ngày -> gợi ý gộp tách thành 2 nhóm theo từng ngày (không gom chéo ngày)
     suggestions = list_merge_suggestions(session)
     assert len(suggestions) == 2
     by_date = {sg["merge_date"]: sg for sg in suggestions}
@@ -533,24 +533,28 @@ def test_merge_delivery_orders_only_allows_same_day(db):
     assert set(by_date[today]["delivery_order_ids"]) == {d.id for d in today_dos}
     assert set(by_date[yesterday]["delivery_order_ids"]) == {d.id for d in yday_dos}
 
-    # 3. Lọc gợi ý gộp theo khoảng ngày chỉ trả đúng ngày đó
+    # 3. Lọc đúng 1 ngày (hôm nay) -> chỉ gợi ý 2 DO hôm nay
     today_only = list_merge_suggestions(session, date_from=today, date_to=today)
     assert len(today_only) == 1
-    assert today_only[0]["merge_date"] == today
+    assert set(today_only[0]["delivery_order_ids"]) == {d.id for d in today_dos}
 
-    # 4. Cố tình gộp 1 DO hôm nay + 1 DO hôm qua của cùng cửa hàng -> bị chặn
-    with pytest.raises(ValueError, match="CÙNG 1 ngày"):
-        merge_delivery_orders(session, [today_dos[0].id, yday_dos[0].id], performed_by="admin")
+    # 4. Lọc theo khoảng ngày (hôm qua -> hôm nay) -> cho phép gợi ý gộp cả 4 DO cùng cửa hàng trong khoảng ngày đó
+    range_suggestions = list_merge_suggestions(session, date_from=yesterday, date_to=today)
+    assert len(range_suggestions) == 1
+    assert set(range_suggestions[0]["delivery_order_ids"]) == {d.id for d in today_dos + yday_dos}
 
-    # 5. Gộp tất cả gợi ý chỉ cho ngày hôm nay -> chỉ gộp nhóm hôm nay, giữ nguyên 2 DO hôm qua
-    merged_today = merge_all_suggestions(session, performed_by="admin", date_from=today, date_to=today)
-    assert len(merged_today) == 1
-    assert merged_today[0].planned_date == today
-    assert merged_today[0].order_count == 2
-
-    remaining = list_merge_suggestions(session)
-    assert len(remaining) == 1
-    assert remaining[0]["merge_date"] == yesterday
+    # 5. Gộp tất cả gợi ý trong khoảng ngày (hôm qua -> hôm nay) -> tạo 1 DO Tổng gồm cả 4 đơn
+    merged_range = merge_all_suggestions(
+        session,
+        performed_by="admin",
+        date_from=yesterday,
+        date_to=today,
+    )
+    assert len(merged_range) == 1
+    assert merged_range[0].is_master is True
+    assert merged_range[0].order_count == 4
+    assert merged_range[0].planned_date == today
+    assert list_merge_suggestions(session) == []
 
 
 def test_create_dos_from_orders_auto_merge_splits_by_order_date(db):

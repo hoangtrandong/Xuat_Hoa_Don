@@ -4,12 +4,15 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Calendar,
+  CheckCircle2,
   ClipboardList,
   Eye,
   Loader2,
+  Merge,
   Pencil,
   Plus,
   RefreshCw,
+  Scissors,
   X,
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
@@ -19,6 +22,16 @@ import { type MobileCurrentUser, todayInputDate } from "@/lib/mobile-sales";
 import { cn } from "@/lib/utils";
 
 type RemoteRow = Record<string, unknown>;
+
+type MobileSplitAllocation = {
+  snapshotId: number;
+  productCode: string;
+  productName: string;
+  quantity: number;
+  promoQuantity: number;
+  firstQuantity: number;
+  firstPromoQuantity: number;
+};
 
 function strVal(row: RemoteRow, ...keys: string[]): string {
   for (const k of keys) {
@@ -53,6 +66,7 @@ export default function MobileOrdersPage() {
   const [toDate, setToDate] = useState(todayInputDate());
   const [ownStaffCode, setOwnStaffCode] = useState("");
   const [onlyMyOrders, setOnlyMyOrders] = useState(true);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   const [orders, setOrders] = useState<RemoteRow[]>([]);
   const [totalOrders, setTotalOrders] = useState(0);
@@ -66,14 +80,27 @@ export default function MobileOrdersPage() {
   const [detailOrderNo, setDetailOrderNo] = useState<string | null>(null);
   const [detailLines, setDetailLines] = useState<RemoteRow[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [mergeSelectionMode, setMergeSelectionMode] = useState(false);
+  const [selectedMergeOrderNumbers, setSelectedMergeOrderNumbers] = useState<string[]>([]);
+  const [mergeSubmitting, setMergeSubmitting] = useState(false);
+  const [mergeError, setMergeError] = useState("");
+  const [mergeConfirmOpen, setMergeConfirmOpen] = useState(false);
+  const [splitSourceOrderNumber, setSplitSourceOrderNumber] = useState<string | null>(null);
+  const [splitCustomerCode, setSplitCustomerCode] = useState("");
+  const [splitCustomerName, setSplitCustomerName] = useState("");
+  const [splitAllocations, setSplitAllocations] = useState<MobileSplitAllocation[]>([]);
+  const [splitSubmitting, setSplitSubmitting] = useState(false);
+  const [splitError, setSplitError] = useState("");
+  const [orderNotice, setOrderNotice] = useState("");
 
   // Load current user employee_code
   useEffect(() => {
     apiFetch(`${API_URL}/auth/me`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((me: MobileCurrentUser | null) => {
+      .then((me: MobileCurrentUser & { is_admin?: boolean } | null) => {
         const code = me?.employee_code?.trim() || "";
         setOwnStaffCode(code);
+        setIsAdmin(Boolean(me?.is_admin));
         if (!code) setOnlyMyOrders(false);
       })
       .catch(() => {});
@@ -133,6 +160,10 @@ export default function MobileOrdersPage() {
   }, [fromDate, toDate, onlyMyOrders, ownStaffCode, session.distributorCode, refreshTick]);
 
   function selectPreset(preset: "today" | "yesterday" | "7d") {
+    setMergeSelectionMode(false);
+    setMergeConfirmOpen(false);
+    setSelectedMergeOrderNumbers([]);
+    setMergeError("");
     setRangePreset(preset);
     if (preset === "today") {
       const t = todayInputDate();
@@ -148,9 +179,71 @@ export default function MobileOrdersPage() {
     }
   }
 
-  async function openDetail(orderNo: string) {
-    setDetailOrderNo(orderNo);
-    setDetailLines([]);
+  function isEligibleManualOrder(row: RemoteRow): boolean {
+    const orderNo = strVal(row, "Số đơn hàng", "orderNumber", "order_number");
+    const replacementType = strVal(row, "_replacement_type");
+    const replacedBy = row["_replaced_by_order_numbers"];
+    const pendingRequestId = row["_pending_split_request_id"];
+    const deliveryStatus = strVal(row, "_delivery_status", "Tình trạng xuất kho");
+    return (
+      orderNo.toUpperCase().startsWith("TC-") &&
+      strVal(row, "_processing_status", "Tình trạng xử lý đơn hàng").trim().toLowerCase() !== "đã hủy" &&
+      !replacementType &&
+      (!Array.isArray(replacedBy) || replacedBy.length === 0) &&
+      pendingRequestId == null &&
+      ["chưa yêu cầu", "đã hủy yêu cầu"].includes(deliveryStatus.trim().toLowerCase())
+    );
+  }
+
+  function selectedManualOrders(): RemoteRow[] {
+    return selectedMergeOrderNumbers
+      .map((number) =>
+        orders.find((row) => strVal(row, "Số đơn hàng", "orderNumber", "order_number") === number),
+      )
+      .filter((row): row is RemoteRow => Boolean(row));
+  }
+
+  function toggleMergeOrder(row: RemoteRow) {
+    const orderNo = strVal(row, "Số đơn hàng", "orderNumber", "order_number");
+    setMergeError("");
+    if (selectedMergeOrderNumbers.includes(orderNo)) {
+      setSelectedMergeOrderNumbers((current) => current.filter((number) => number !== orderNo));
+      return;
+    }
+    if (selectedMergeOrderNumbers.length > 0) {
+      const first = orders.find(
+        (item) =>
+          strVal(item, "Số đơn hàng", "orderNumber", "order_number") ===
+          selectedMergeOrderNumbers[0],
+      );
+      if (first) {
+        const sameCustomer =
+          strVal(first, "Mã khách hàng", "customerCode", "customer_code").toUpperCase() ===
+          strVal(row, "Mã khách hàng", "customerCode", "customer_code").toUpperCase();
+        const sameDate =
+          strVal(first, "_order_created_date", "Ngày đơn hàng", "order_date") ===
+          strVal(row, "_order_created_date", "Ngày đơn hàng", "order_date");
+        const sameType =
+          strVal(first, "_order_type", "Trạng thái tạo đơn", "orderType") ===
+          strVal(row, "_order_type", "Trạng thái tạo đơn", "orderType");
+        const sameDistributor =
+          strVal(first, "_distributor_code", "NPP").toUpperCase() ===
+          strVal(row, "_distributor_code", "NPP").toUpperCase();
+        if (!sameCustomer || !sameDate || !sameType || !sameDistributor) {
+          setMergeError("Chỉ ghép được đơn cùng khách hàng, ngày, loại đơn và Nhà phân phối.");
+          return;
+        }
+      }
+    }
+    const orderDate = strVal(row, "_order_created_date", "Ngày đơn hàng", "order_date");
+    if (!isAdmin && orderDate && orderDate !== todayInputDate()) {
+      setMergeError("Nhân viên chỉ được ghép đơn trong ngày hôm nay.");
+      return;
+    }
+    setSelectedMergeOrderNumbers((current) => [...current, orderNo]);
+  }
+
+  async function fetchOrderLines(orderNo: string): Promise<RemoteRow[]> {
     setDetailLoading(true);
     try {
       const params = new URLSearchParams({
@@ -166,17 +259,148 @@ export default function MobileOrdersPage() {
       );
       const payload = (await res.json().catch(() => ({}))) as {
         rows?: RemoteRow[];
+        detail?: string;
       };
-      if (res.ok && Array.isArray(payload.rows)) {
-        setDetailLines(
-          payload.rows.filter(
-            (r) =>
-              strVal(r, "Số đơn hàng", "orderNumber", "order_number") === orderNo,
-          ),
-        );
+      if (!res.ok || !Array.isArray(payload.rows)) {
+        throw new Error(payload.detail || "Không thể tải chi tiết đơn hàng.");
       }
+      return payload.rows.filter(
+        (row) => strVal(row, "Số đơn hàng", "orderNumber", "order_number") === orderNo,
+      );
     } finally {
       setDetailLoading(false);
+    }
+  }
+
+  async function openDetail(orderNo: string) {
+    setDetailOrderNo(orderNo);
+    setDetailLines([]);
+    try {
+      setDetailLines(await fetchOrderLines(orderNo));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không thể tải chi tiết đơn hàng.");
+    }
+  }
+
+  async function openSplitOrder(row: RemoteRow) {
+    const orderNo = strVal(row, "Số đơn hàng", "orderNumber", "order_number");
+    setSplitError("");
+    setSplitSourceOrderNumber(orderNo);
+    setSplitCustomerCode(strVal(row, "Mã khách hàng", "customerCode", "customer_code"));
+    setSplitCustomerName(strVal(row, "Tên khách hàng", "customerName", "customer_name"));
+    setSplitAllocations([]);
+    try {
+      const lines = await fetchOrderLines(orderNo);
+      const allocations = lines.map((line) => {
+        const quantity = numVal(line, "Số lượng", "quantity");
+        const promoQuantity = numVal(line, "SL khuyến mãi", "promoQuantity", "promo_quantity");
+        const snapshotId = numVal(line, "_local_id");
+        if (!snapshotId) throw new Error("Thiếu mã dòng đơn hàng, vui lòng tải lại danh sách.");
+        return {
+          snapshotId,
+          productCode: strVal(line, "Mã sản phẩm", "productCode", "product_code"),
+          productName: strVal(line, "Tên sản phẩm", "productName", "product_name", "Sản phẩm"),
+          quantity,
+          promoQuantity,
+          firstQuantity: Math.round((quantity / 2) * 100) / 100,
+          firstPromoQuantity: Math.round((promoQuantity / 2) * 100) / 100,
+        };
+      });
+      if (!allocations.length) throw new Error("Đơn không có dòng sản phẩm để chia.");
+      setSplitAllocations(allocations);
+      setSplitError("");
+    } catch (err) {
+      setSplitError(err instanceof Error ? err.message : "Không thể tải chi tiết đơn hàng.");
+    }
+  }
+
+  async function submitSplitOrder() {
+    if (!splitSourceOrderNumber) return;
+    const firstItems = splitAllocations.map((line) => ({
+      snapshot_id: line.snapshotId,
+      quantity: line.firstQuantity,
+      promo_quantity: line.firstPromoQuantity,
+    }));
+    const secondItems = splitAllocations.map((line) => ({
+      snapshot_id: line.snapshotId,
+      quantity: Math.max(0, line.quantity - line.firstQuantity),
+      promo_quantity: Math.max(0, line.promoQuantity - line.firstPromoQuantity),
+    }));
+    const hasItems = (items: typeof firstItems) =>
+      items.some((item) => item.quantity > 0 || item.promo_quantity > 0);
+    if (!hasItems(firstItems) || !hasItems(secondItems)) {
+      setSplitError("Mỗi đơn sau khi chia phải có ít nhất một sản phẩm hoặc sản phẩm khuyến mãi.");
+      return;
+    }
+
+    setSplitSubmitting(true);
+    setSplitError("");
+    try {
+      const endpoint = isAdmin
+        ? `${API_URL}/sync/vinamilk-orders/split`
+        : `${API_URL}/sync/vinamilk-orders/split-requests`;
+      const response = await apiFetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          order_number: splitSourceOrderNumber,
+          splits: [
+            { customer_code: splitCustomerCode, customer_name: splitCustomerName, items: firstItems },
+            { customer_code: splitCustomerCode, customer_name: splitCustomerName, items: secondItems },
+          ],
+        }),
+      });
+      const result = (await response.json().catch(() => ({}))) as {
+        id?: number;
+        source_order_number?: string;
+        new_order_numbers?: string[];
+        detail?: string;
+      };
+      if (!response.ok) throw new Error(result.detail || "Không thể gửi yêu cầu chia đơn.");
+      setSplitSourceOrderNumber(null);
+      setRefreshTick((tick) => tick + 1);
+      setOrderNotice(
+        isAdmin
+          ? `Đã chia đơn ${result.source_order_number || splitSourceOrderNumber} thành ${(result.new_order_numbers || []).join(", ")}.`
+          : `Đã gửi yêu cầu chia đơn ${result.source_order_number || splitSourceOrderNumber} chờ Admin/Kế toán duyệt.`,
+      );
+    } catch (err) {
+      setSplitError(err instanceof Error ? err.message : "Không thể gửi yêu cầu chia đơn.");
+    } finally {
+      setSplitSubmitting(false);
+    }
+  }
+
+  async function submitMergeOrders() {
+    if (selectedMergeOrderNumbers.length < 2) {
+      setMergeError("Chọn ít nhất 2 đơn để ghép.");
+      return;
+    }
+    setMergeSubmitting(true);
+    setMergeError("");
+    try {
+      const response = await apiFetch(`${API_URL}/sync/vinamilk-orders/merge`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_order_numbers: selectedMergeOrderNumbers,
+          representative_order_number: selectedMergeOrderNumbers[0],
+        }),
+      });
+      const result = (await response.json().catch(() => ({}))) as {
+        new_order_number?: string;
+        detail?: string;
+      };
+      if (!response.ok) throw new Error(result.detail || "Không thể ghép đơn.");
+      setMergeSelectionMode(false);
+      setMergeConfirmOpen(false);
+      setSelectedMergeOrderNumbers([]);
+      setRefreshTick((tick) => tick + 1);
+      setOrderNotice(`Đã ghép thành đơn ${result.new_order_number || "mới"}.`);
+    } catch (err) {
+      setMergeError(err instanceof Error ? err.message : "Không thể ghép đơn.");
+    } finally {
+      setMergeSubmitting(false);
     }
   }
 
@@ -209,14 +433,33 @@ export default function MobileOrdersPage() {
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setRefreshTick((t) => t + 1)}
-            className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 active:scale-95"
-            aria-label="Tải lại"
-          >
-            <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setMergeSelectionMode((active) => !active);
+                setSelectedMergeOrderNumbers([]);
+                setMergeError("");
+              }}
+              className={cn(
+                "inline-flex h-8 items-center gap-1 rounded-xl border px-2 text-[11px] font-semibold",
+                mergeSelectionMode
+                  ? "border-slate-700 bg-[#14263d] text-white"
+                  : "border-amber-200 bg-amber-50 text-amber-800",
+              )}
+            >
+              <Merge size={13} />
+              {mergeSelectionMode ? "Hủy ghép" : "Ghép đơn"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setRefreshTick((t) => t + 1)}
+              className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 active:scale-95"
+              aria-label="Tải lại"
+            >
+              <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+            </button>
+          </div>
         </div>
 
         {/* Own orders toggle */}
@@ -227,7 +470,12 @@ export default function MobileOrdersPage() {
             </span>
             <button
               type="button"
-              onClick={() => setOnlyMyOrders((v) => !v)}
+              onClick={() => {
+                setOnlyMyOrders((v) => !v);
+                setMergeSelectionMode(false);
+                setSelectedMergeOrderNumbers([]);
+                setMergeConfirmOpen(false);
+              }}
               className="font-semibold text-sky-600 underline"
             >
               {onlyMyOrders ? "Đang xem: Đơn của tôi" : "Đang xem: Toàn NPP"}
@@ -265,6 +513,17 @@ export default function MobileOrdersPage() {
             {error}
           </div>
         )}
+        {orderNotice && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-medium text-emerald-800">
+            {orderNotice}
+            <button type="button" onClick={() => setOrderNotice("")} className="ml-2 underline">Đóng</button>
+          </div>
+        )}
+        {mergeError && (
+          <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700">
+            {mergeError}
+          </div>
+        )}
 
         {loading ? (
           <div className="flex items-center justify-center py-12 text-slate-500">
@@ -293,6 +552,8 @@ export default function MobileOrdersPage() {
             const productCount = numVal(row, "_product_count", "Số sản phẩm");
             const value = numVal(row, "Tổng tiền", "Thành tiền", "totalAmount", "total_amount", "amount");
             const isManual = orderNo.toUpperCase().startsWith("TC-");
+            const canManage = isEligibleManualOrder(row);
+            const isMergeSelected = selectedMergeOrderNumbers.includes(orderNo);
 
             return (
               <article
@@ -300,6 +561,21 @@ export default function MobileOrdersPage() {
                 className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-[#2a3547] dark:bg-[#151d2b]"
               >
                 <div className="flex items-start justify-between gap-2">
+                  {mergeSelectionMode && canManage && (
+                    <button
+                      type="button"
+                      onClick={() => toggleMergeOrder(row)}
+                      aria-label={isMergeSelected ? `Bỏ chọn ${orderNo}` : `Chọn ${orderNo} để ghép`}
+                      className={cn(
+                        "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border",
+                        isMergeSelected
+                          ? "border-sky-600 bg-sky-600 text-white"
+                          : "border-slate-300 bg-white text-transparent",
+                      )}
+                    >
+                      <CheckCircle2 size={14} />
+                    </button>
+                  )}
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="rounded bg-[#14263d] px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
@@ -345,12 +621,226 @@ export default function MobileOrdersPage() {
                       <Pencil size={14} /> Sửa đơn
                     </Link>
                   )}
+                  {canManage && (
+                    <button
+                      type="button"
+                      disabled={detailLoading}
+                      onClick={() => void openSplitOrder(row)}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 py-2 text-xs font-bold text-indigo-700 active:scale-95 disabled:opacity-50"
+                    >
+                      {detailLoading ? <Loader2 size={14} className="animate-spin" /> : <Scissors size={14} />}
+                      Chia đơn
+                    </button>
+                  )}
                 </div>
               </article>
             );
           })
         )}
       </div>
+
+      {mergeSelectionMode && (
+        <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-1/2 z-40 flex w-[calc(100%-1.5rem)] max-w-xl -translate-x-1/2 items-center justify-between gap-3 rounded-2xl bg-[#14263d] px-4 py-3 text-white shadow-2xl">
+          <div className="min-w-0">
+            <div className="text-xs font-bold">{selectedMergeOrderNumbers.length} đơn được chọn</div>
+            <div className="truncate text-[10px] text-slate-300">Chỉ ghép đơn cùng khách hàng, ngày và loại đơn</div>
+          </div>
+          <button
+            type="button"
+            disabled={selectedMergeOrderNumbers.length < 2}
+            onClick={() => {
+              setMergeError("");
+              setMergeConfirmOpen(true);
+            }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-2 text-xs font-bold text-white disabled:cursor-not-allowed disabled:bg-slate-600"
+          >
+            <Merge size={14} /> Ghép
+          </button>
+        </div>
+      )}
+
+      {mergeConfirmOpen && (
+        <div className="fixed inset-0 z-[60] flex flex-col justify-end bg-black/55">
+          <div className="flex-1" onClick={() => !mergeSubmitting && setMergeConfirmOpen(false)} />
+          <div className="mx-auto flex max-h-[75dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl dark:bg-[#151d2b]">
+            <div className="flex items-center justify-between bg-[#14263d] px-4 py-3 text-white">
+              <div>
+                <div className="text-xs font-bold uppercase tracking-wide">Xác nhận ghép đơn</div>
+                <div className="mt-0.5 text-[10px] text-slate-300">{selectedMergeOrderNumbers.length} đơn cùng khách hàng</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMergeConfirmOpen(false)}
+                disabled={mergeSubmitting}
+                className="rounded-lg p-1.5 hover:bg-white/10 disabled:opacity-50"
+                aria-label="Đóng"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="flex-1 space-y-2 overflow-y-auto p-3">
+              {selectedManualOrders().map((row) => {
+                const orderNo = strVal(row, "Số đơn hàng", "orderNumber", "order_number");
+                return (
+                  <div key={orderNo} className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-mono font-bold text-slate-800">{orderNo}</div>
+                      <div className="truncate text-[10px] text-slate-500">{strVal(row, "Tên khách hàng", "customerName", "customer_name")}</div>
+                    </div>
+                    <div className="font-bold text-sky-700">{formatVNDFull(numVal(row, "Tổng tiền", "totalValue", "total_amount"))}</div>
+                  </div>
+                );
+              })}
+              <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900">
+                Các đơn gốc sẽ được đánh dấu đã ghép; hệ thống tạo một đơn mới và giữ nguyên tổng số lượng, khuyến mãi, giá trị và chiết khấu.
+              </p>
+              {mergeError && <p role="alert" className="rounded-lg bg-red-50 p-2 text-xs text-red-700">{mergeError}</p>}
+            </div>
+            <div className="flex gap-2 border-t border-slate-200 bg-slate-50 p-3">
+              <button
+                type="button"
+                onClick={() => setMergeConfirmOpen(false)}
+                disabled={mergeSubmitting}
+                className="flex-1 rounded-xl bg-red-700 px-3 py-2.5 text-xs font-bold text-white disabled:opacity-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => void submitMergeOrders()}
+                disabled={mergeSubmitting || selectedMergeOrderNumbers.length < 2}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-3 py-2.5 text-xs font-bold text-white disabled:bg-slate-300"
+              >
+                {mergeSubmitting ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                {mergeSubmitting ? "Đang ghép..." : "Xác nhận ghép đơn"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {splitSourceOrderNumber && (
+        <div className="fixed inset-0 z-[60] flex flex-col justify-end bg-black/55">
+          <div className="flex-1" onClick={() => !splitSubmitting && setSplitSourceOrderNumber(null)} />
+          <div className="mx-auto flex max-h-[88dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl dark:bg-[#151d2b]">
+            <div className="flex items-center justify-between bg-[#14263d] px-4 py-3 text-white">
+              <div className="min-w-0">
+                <div className="text-xs font-bold uppercase tracking-wide">Chia đơn · {splitSourceOrderNumber}</div>
+                <div className="truncate text-[10px] text-slate-300">{splitCustomerName} · {splitCustomerCode}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSplitSourceOrderNumber(null)}
+                disabled={splitSubmitting}
+                className="rounded-lg p-1.5 hover:bg-white/10 disabled:opacity-50"
+                aria-label="Đóng"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="flex-1 space-y-2 overflow-y-auto p-3">
+              <p className="rounded-xl border border-sky-200 bg-sky-50 p-2.5 text-[11px] text-sky-900">
+                Chia thành 2 đơn con cho cùng khách hàng; số lượng và khuyến mãi của từng SKU được phân bổ đủ, giá trị và chiết khấu tự tính theo đơn gốc.
+              </p>
+              {detailLoading && splitAllocations.length === 0 && (
+                <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-500">
+                  <Loader2 size={16} className="animate-spin text-sky-600" /> Đang tải sản phẩm...
+                </div>
+              )}
+              {!isAdmin && (
+                <p className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                  Yêu cầu chia đơn sẽ chờ Admin/Kế toán duyệt. Mỗi sản phẩm và khuyến mãi được phân bổ đủ giữa 2 đơn con.
+                </p>
+              )}
+              {splitAllocations.map((line) => {
+                const secondQuantity = Math.max(0, line.quantity - line.firstQuantity);
+                const secondPromo = Math.max(0, line.promoQuantity - line.firstPromoQuantity);
+                return (
+                  <div key={line.snapshotId} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="text-xs font-bold text-slate-800">{line.productName || line.productCode}</div>
+                    <div className="mt-0.5 text-[10px] text-slate-500">
+                      {line.productCode} · Tổng SL {formatNumber(line.quantity)}
+                      {line.promoQuantity > 0 ? ` · KM ${formatNumber(line.promoQuantity)}` : ""}
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      <label className="text-[10px] font-semibold text-slate-600">
+                        Đơn con 1 · SL
+                        <input
+                          type="number"
+                          min={0}
+                          max={line.quantity}
+                          step="any"
+                          value={line.firstQuantity}
+                          onChange={(event) => {
+                            const value = Math.min(line.quantity, Math.max(0, Number(event.target.value) || 0));
+                            setSplitAllocations((current) => current.map((item) =>
+                              item.snapshotId === line.snapshotId ? { ...item, firstQuantity: value } : item,
+                            ));
+                          }}
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-800"
+                        />
+                      </label>
+                      <div className="text-[10px] font-semibold text-slate-600">
+                        Đơn con 2 · SL
+                        <div className="mt-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700">
+                          {formatNumber(secondQuantity)}
+                        </div>
+                      </div>
+                      {line.promoQuantity > 0 && (
+                        <>
+                          <label className="text-[10px] font-semibold text-emerald-700">
+                            Đơn con 1 · KM
+                            <input
+                              type="number"
+                              min={0}
+                              max={line.promoQuantity}
+                              step="any"
+                              value={line.firstPromoQuantity}
+                              onChange={(event) => {
+                                const value = Math.min(line.promoQuantity, Math.max(0, Number(event.target.value) || 0));
+                                setSplitAllocations((current) => current.map((item) =>
+                                  item.snapshotId === line.snapshotId ? { ...item, firstPromoQuantity: value } : item,
+                                ));
+                              }}
+                              className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2.5 py-2 text-xs text-slate-800"
+                            />
+                          </label>
+                          <div className="text-[10px] font-semibold text-emerald-700">
+                            Đơn con 2 · KM
+                            <div className="mt-1 rounded-lg border border-emerald-100 bg-white px-2.5 py-2 text-xs text-slate-700">
+                              {formatNumber(secondPromo)}
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+              {splitError && <p role="alert" className="rounded-lg bg-red-50 p-2 text-xs text-red-700">{splitError}</p>}
+            </div>
+            <div className="flex gap-2 border-t border-slate-200 bg-slate-50 p-3">
+              <button
+                type="button"
+                onClick={() => setSplitSourceOrderNumber(null)}
+                disabled={splitSubmitting}
+                className="flex-1 rounded-xl bg-red-700 px-3 py-2.5 text-xs font-bold text-white disabled:opacity-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => void submitSplitOrder()}
+                disabled={splitSubmitting || detailLoading || splitAllocations.length === 0}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-3 py-2.5 text-xs font-bold text-white disabled:bg-slate-300"
+              >
+                {splitSubmitting ? <Loader2 size={14} className="animate-spin" /> : <Scissors size={14} />}
+                {splitSubmitting ? "Đang xử lý..." : isAdmin ? "Xác nhận chia đơn" : "Gửi duyệt chia đơn"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Sheet: Chi tiết đơn hàng */}
       {detailOrderNo && (

@@ -27,6 +27,7 @@ from app.api.v1.endpoints.sync import (
     _revert_split_or_merge_order,
     _save_snapshot,
     _split_vinamilk_order,
+    _today_vn,
     _update_order_replacement,
     list_local_vinamilk_orders,
     list_vinamilk_split_order_requests,
@@ -912,3 +913,195 @@ def test_dms_order_default_status_and_split_merge_notes(db):
     assert after_by_num["PO-M2"]["_order_note"] == f"Đã gộp vào đơn: {merged_num}"
     assert after_by_num[merged_num]["_processing_status"] == "Đơn Gộp"
     assert after_by_num[merged_num]["_order_note"] == "Gộp từ đơn: PO-M1, PO-M2"
+
+
+def _add_mobile_manual_order(
+    db: Session,
+    order_number: str,
+    *,
+    customer_code: str = "KH-MOBILE",
+    order_date: date = date(2026, 10, 1),
+    product_code: str = "SKU-1",
+    quantity: float = 10,
+) -> VinamilkOrderSnapshot:
+    row = VinamilkOrderSnapshot(
+        remote_key=f"manual-{order_number}",
+        order_number=order_number,
+        customer_code=customer_code,
+        customer_name="Khách hàng mobile",
+        product_code=product_code,
+        product_name=product_code,
+        status="Đơn Tự Tạo",
+        processing_status="Đơn Tự Tạo",
+        is_synthetic=True,
+        order_created_date=order_date,
+        synced_from=order_date,
+        synced_to=order_date,
+        raw_payload={
+            "_manual_order": True,
+            "Mã NPP": "NPP01",
+            "Trạng thái tạo đơn": "001-Xuất hàng",
+            "Số lượng": quantity,
+            "Số lượng KM": 0,
+            "Giá trị": quantity * 100,
+            "Số tiền CK": 0,
+            "Giảm giá voucher": 0,
+            "Mã KH": customer_code,
+            "Tên KH": "Khách hàng mobile",
+        },
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def test_mobile_manual_order_can_be_split_and_generated_children_cannot_be_split_again(db):
+    source = _add_mobile_manual_order(db, "TC-261001-001")
+
+    result = _split_vinamilk_order(
+        db,
+        SplitOrderRequest(
+            order_number=source.order_number,
+            splits=[
+                SplitOrderTarget(
+                    customer_code=source.customer_code,
+                    items=[SplitOrderItemAllocation(snapshot_id=source.id, quantity=4)],
+                ),
+                SplitOrderTarget(
+                    customer_code=source.customer_code,
+                    items=[SplitOrderItemAllocation(snapshot_id=source.id, quantity=6)],
+                ),
+            ],
+        ),
+    )
+
+    children = db.query(VinamilkOrderSnapshot).filter(
+        VinamilkOrderSnapshot.order_number.in_(result["new_order_numbers"])
+    ).all()
+    assert len(children) == 2
+    assert all(row.raw_payload.get("_manual_order") is not True for row in children)
+    assert all(row.raw_payload.get("_split_from_manual_order") is True for row in children)
+
+    with pytest.raises(HTTPException) as exc_info:
+        _split_vinamilk_order(
+            db,
+            SplitOrderRequest(
+                order_number=result["new_order_numbers"][0],
+                splits=[
+                    SplitOrderTarget(
+                        customer_code=source.customer_code,
+                        items=[SplitOrderItemAllocation(snapshot_id=children[0].id, quantity=2)],
+                    ),
+                    SplitOrderTarget(
+                        customer_code=source.customer_code,
+                        items=[SplitOrderItemAllocation(snapshot_id=children[0].id, quantity=2)],
+                    ),
+                ],
+            ),
+        )
+    assert exc_info.value.status_code == 400
+
+
+def test_mobile_manual_split_request_can_be_approved(db):
+    source = _add_mobile_manual_order(
+        db,
+        "TC-MOBILE-TODAY",
+        order_date=_today_vn(),
+    )
+    request = _create_split_order_request(
+        db,
+        SplitOrderRequest(
+            order_number=source.order_number,
+            splits=[
+                SplitOrderTarget(
+                    customer_code=source.customer_code,
+                    items=[SplitOrderItemAllocation(snapshot_id=source.id, quantity=4)],
+                ),
+                SplitOrderTarget(
+                    customer_code=source.customer_code,
+                    items=[SplitOrderItemAllocation(snapshot_id=source.id, quantity=6)],
+                ),
+            ],
+        ),
+        requested_by="mobile.sales",
+        is_admin=False,
+    )
+    assert request["status"] == "PENDING"
+
+    approved = _approve_split_order_request(
+        db,
+        request["id"],
+        reviewed_by="accountant",
+        is_admin=False,
+    )
+    assert approved["status"] == "APPROVED"
+    assert len(approved["new_order_numbers"]) == 2
+
+
+def test_mobile_manual_orders_can_merge_only_for_same_customer_date_and_order_type(db):
+    first = _add_mobile_manual_order(db, "TC-261001-101", product_code="SKU-1")
+    second = _add_mobile_manual_order(db, "TC-261001-102", product_code="SKU-2")
+
+    result = _merge_vinamilk_orders(
+        db,
+        MergeOrdersRequest(
+            order_numbers=[first.order_number, second.order_number],
+            representative_order_number=first.order_number,
+        ),
+    )
+    merged = db.query(VinamilkOrderSnapshot).filter_by(order_number=result["new_order_number"]).all()
+    assert len(merged) == 2
+    assert all(row.raw_payload.get("_manual_order") is not True for row in merged)
+    assert all(row.raw_payload.get("_merged_from_manual_order") is True for row in merged)
+
+
+def test_mobile_manual_merge_rejects_mixed_customer_and_external_orders(db):
+    first = _add_mobile_manual_order(db, "TC-261001-201")
+    other_customer = _add_mobile_manual_order(db, "TC-261001-202", customer_code="KH-OTHER")
+    other_date = _add_mobile_manual_order(
+        db,
+        "TC-261002-203",
+        order_date=date(2026, 10, 2),
+    )
+    other_type = _add_mobile_manual_order(db, "TC-261001-204")
+    other_type.raw_payload["Trạng thái tạo đơn"] = "002-Dương Số"
+    external = VinamilkOrderSnapshot(
+        remote_key="external-mobile-merge",
+        order_number="VM-EXTERNAL",
+        customer_code=first.customer_code,
+        product_code="SKU-3",
+        order_created_date=first.order_created_date,
+        synced_from=first.order_created_date,
+        synced_to=first.order_created_date,
+        raw_payload={"quantity": 1},
+    )
+    db.add(external)
+    db.flush()
+
+    with pytest.raises(HTTPException) as exc_info:
+        _merge_vinamilk_orders(
+            db,
+            MergeOrdersRequest(order_numbers=[first.order_number, other_customer.order_number]),
+        )
+    assert exc_info.value.status_code == 400
+
+    with pytest.raises(HTTPException) as exc_info:
+        _merge_vinamilk_orders(
+            db,
+            MergeOrdersRequest(order_numbers=[first.order_number, external.order_number]),
+        )
+    assert exc_info.value.status_code == 400
+
+    with pytest.raises(HTTPException) as exc_info:
+        _merge_vinamilk_orders(
+            db,
+            MergeOrdersRequest(order_numbers=[first.order_number, other_date.order_number]),
+        )
+    assert exc_info.value.status_code == 400
+
+    with pytest.raises(HTTPException) as exc_info:
+        _merge_vinamilk_orders(
+            db,
+            MergeOrdersRequest(order_numbers=[first.order_number, other_type.order_number]),
+        )
+    assert exc_info.value.status_code == 400

@@ -3102,6 +3102,7 @@ return Array.from(map.values());
         );
       },
     },
+    ...remoteColumns.filter((column) => column.title === "Thay thế cho đơn"),
     {
       key: "Ghi chú",
       title: "Ghi chú",
@@ -3875,6 +3876,24 @@ return Array.from(map.values());
             >
               <Merge size={14} />
               Gộp đơn
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const selectedOrders = orderSummaries.filter((o) =>
+                  selectedSummaryKeys.has(String(o.id ?? o["Số đơn hàng"] ?? ""))
+                );
+                if (selectedOrders.length !== 1) {
+                  setRemoteError("Vui lòng tick chọn đúng 1 đơn hàng trong bảng để Gán đơn thay thế / Chốt giao 1 phần / Khớp đơn DMS.");
+                  return;
+                }
+                openReplacementEditor(selectedOrders[0]);
+              }}
+              className="inline-flex items-center gap-1.5 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-100"
+              title="Tick chọn 1 đơn hàng rồi bấm để Gán đơn thay thế, Chốt giao 1 phần hoặc Khớp đơn DMS đánh lại"
+            >
+              <RefreshCw size={14} />
+              Gán đơn thay thế
             </button>
             <button type="button" onClick={() => setIsCreateOrderOpen(true)} className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700">
               <Plus size={14} />

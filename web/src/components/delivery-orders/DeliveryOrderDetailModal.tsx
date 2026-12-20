@@ -442,7 +442,7 @@ export default function DeliveryOrderDetailModal({
     const rowsHtml = aggregatedSkuRows
       .map((r, i) => {
         const isCartonUnit = /thùng|thung|carton|ctn/i.test(r.unit_name || "");
-        const { cartons: calcCartons, loose: calcLoose } = splitCartons(r.quantity, r.boxes_per_carton);
+        const { cartons: calcCartons, looseBoxes: calcLoose } = splitCartons(r.quantity, r.boxes_per_carton);
         const cartons = r.boxes_per_carton > 1 ? calcCartons : isCartonUnit ? r.quantity : 0;
         const loose = r.boxes_per_carton > 1 ? calcLoose : isCartonUnit ? 0 : r.quantity;
         const promoTag =
@@ -668,7 +668,7 @@ export default function DeliveryOrderDetailModal({
                         (Number(it.sale_qty || 0) === 0 && Number(it.promo_qty || 0) > 0) ||
                         (Number(it.amount || 0) === 0 && Number(it.unit_price || 0) === 0);
                       const bpc = Number(it.boxes_per_carton || 0);
-                      const { cartons: cQty, loose: lQty } = splitCartons(it.quantity, bpc);
+                      const { cartons: cQty, looseBoxes: lQty } = splitCartons(it.quantity, bpc);
                       return (
                         <tr
                           key={it.id}
@@ -802,7 +802,7 @@ export default function DeliveryOrderDetailModal({
                 <tbody>
                   {aggregatedSkuRows.map((r) => {
                     const isCartonUnit = /thùng|thung|carton|ctn/i.test(r.unit_name || "");
-                    const { cartons: calcCartons, loose: calcLoose } = splitCartons(r.quantity, r.boxes_per_carton);
+                    const { cartons: calcCartons, looseBoxes: calcLoose } = splitCartons(r.quantity, r.boxes_per_carton);
                     const cartons = r.boxes_per_carton > 1 ? calcCartons : isCartonUnit ? r.quantity : 0;
                     const loose = r.boxes_per_carton > 1 ? calcLoose : isCartonUnit ? 0 : r.quantity;
                     const isPromoOnly = r.sale_qty === 0 && r.promo_qty > 0;

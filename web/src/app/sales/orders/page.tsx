@@ -37,6 +37,7 @@ import FullOrderVarianceModal, {
   type VarianceOrderOption,
 } from "@/components/sales/FullOrderVarianceModal";
 import OrderDetailReplacementPanel from "@/components/sales/OrderDetailReplacementPanel";
+import ReconcileReplacedOrderModal from "@/components/sales/ReconcileReplacedOrderModal";
 import OrderSyncProgressPanel, {
   type SyncProgressLogEntry,
   type SyncProgressState,
@@ -604,6 +605,8 @@ export default function SalesOrdersPage() {
   const [statusFilter, setStatusFilter] = useState("Tất cả");
   const [deliveryStatusFilter, setDeliveryStatusFilter] = useState("Tất cả");
   const [editingReplacement, setEditingReplacement] = useState<ReplacementEditForm | null>(null);
+  const [reconcileModalOrder, setReconcileModalOrder] = useState<string | null>(null);
+  const [undoingReconcileOrder, setUndoingReconcileOrder] = useState<string | null>(null);
   const [replacementOptions, setReplacementOptions] = useState<string[]>([]);
   const [isSavingReplacement, setIsSavingReplacement] = useState(false);
   const replacementSearchVersion = useRef(0);
@@ -2713,6 +2716,31 @@ return Array.from(map.values());
               </button>
             );
           }
+          if (replacementType === "RECONCILE_REPLACED") {
+            const isReconcileSource = text.startsWith("Khớp:");
+            return (
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className="truncate text-xs font-semibold text-emerald-700"
+                  title={text}
+                >
+                  {text}
+                </span>
+                {isReconcileSource && (
+                  <button
+                    type="button"
+                    onClick={() => void handleUndoReconcileReplaced(orderNum)}
+                    disabled={undoingReconcileOrder === orderNum}
+                    title="Hoàn tác khớp đơn DMS đánh lại"
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                  >
+                    <RotateCcw size={11} />
+                    Hoàn tác
+                  </button>
+                )}
+              </div>
+            );
+          }
           if (replacementType === "SPLIT" || replacementType === "MERGE") {
             const isBtt = text.startsWith("BTT:");
             const canRevert = effectiveIsAdmin || isOrderToday(order);
@@ -3621,6 +3649,26 @@ return Array.from(map.values());
       search: "",
     });
     void loadReplacementOptions("");
+  }
+
+  async function handleUndoReconcileReplaced(orderNumber: string) {
+    if (!orderNumber) return;
+    setUndoingReconcileOrder(orderNumber);
+    setRemoteError("");
+    try {
+      const response = await apiFetch(
+        `${API_URL}/sync/vinamilk-orders/${encodeURIComponent(orderNumber)}/reconcile-replaced`,
+        { method: "DELETE" }
+      );
+      const result = (await response.json().catch(() => ({}))) as { message?: string; detail?: string };
+      if (!response.ok) throw new Error(result.detail ?? "Không thể hoàn tác khớp đơn giao.");
+      setToast(result.message ?? `Đã hoàn tác khớp đơn giao cho ${orderNumber}.`);
+      await loadLocalOrders();
+    } catch (error) {
+      setRemoteError(error instanceof Error ? error.message : "Lỗi hoàn tác khớp đơn giao.");
+    } finally {
+      setUndoingReconcileOrder(null);
+    }
   }
 
   async function saveOrderReplacement() {
@@ -4858,6 +4906,24 @@ return Array.from(map.values());
                 ))}
               </select>
             </label>
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
+              <p className="text-xs text-emerald-900">
+                <strong>Đơn DMS đánh lại cho các đơn con đã giao thành công (A1 + A2...)?</strong>{" "}
+                Dùng chức năng khớp bù 1–N để tự đối chiếu từng SKU, hủy DO nháp và tránh xuất trùng kho / hóa đơn.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetNew = editingReplacement.newOrderNumber;
+                  setEditingReplacement(null);
+                  setReconcileModalOrder(targetNew);
+                }}
+                className="inline-flex items-center gap-1.5 rounded bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+              >
+                <CheckCircle2 size={13} />
+                Khớp đơn DMS đánh lại (1–N đơn đã giao)
+              </button>
+            </div>
             <div className="flex items-center justify-end gap-2 border-t border-gray-100 pt-4">
               <button
                 onClick={() => setEditingReplacement(null)}
@@ -4877,6 +4943,16 @@ return Array.from(map.values());
           </div>
         )}
       </Drawer>
+
+      <ReconcileReplacedOrderModal
+        isOpen={Boolean(reconcileModalOrder)}
+        onClose={() => setReconcileModalOrder(null)}
+        newOrderNumber={reconcileModalOrder ?? ""}
+        onSuccess={(msg) => {
+          setToast(msg);
+          void loadLocalOrders();
+        }}
+      />
 
       <OrderActionModal
         open={isSplitDrawerOpen}

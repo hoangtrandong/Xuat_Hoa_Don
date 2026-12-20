@@ -238,18 +238,48 @@ def consolidate_dms_orders_for_invoicing(
             )
         ]
 
+    # Loại bỏ các đơn đã bị hủy, đơn gốc đã bị tách/gộp/thay thế (SPLIT, MERGE, PARTIAL_RETURN)
+    # và đơn DMS đánh lại đã khớp bù với các đơn con đã giao (RECONCILE_REPLACED) để chống xuất trùng HĐĐT.
+    if snapshots:
+        from app.models.vinamilk import VinamilkOrderReplacement
+
+        excluded_by_replacement: set[str] = set()
+        for rep in db.scalars(select(VinamilkOrderReplacement)).all():
+            rtype = (getattr(rep, "replacement_type", None) or "MANUAL").strip().upper()
+            if rtype in ("SPLIT", "MERGE", "PARTIAL_RETURN"):
+                for old_part in (rep.replaced_order_number or "").split(","):
+                    if old_part.strip():
+                        excluded_by_replacement.add(old_part.strip().upper())
+            elif rtype == "RECONCILE_REPLACED" and rep.new_order_number:
+                excluded_by_replacement.add(rep.new_order_number.strip().upper())
+
+        def _is_cancelled_snap(snap: VinamilkOrderSnapshot) -> bool:
+            s_low = f"{snap.status or ''} {snap.processing_status or ''}".lower()
+            return "hủy" in s_low or "huy" in s_low or "cancel" in s_low
+
+        snapshots = [
+            s
+            for s in snapshots
+            if not _is_cancelled_snap(s)
+            and (s.order_number or "").strip().upper() not in excluded_by_replacement
+        ]
+
     # Nếu NPP chọn chế độ xuất HĐ theo giao hàng thực tế (ACTUAL_DELIVERY):
-    # Chỉ giữ các đơn DMS thuộc Lệnh giao hàng (DO) đã xuất kho/đã giao thực tế
+    # Chỉ giữ các đơn DMS ĐÃ GIAO HÀNG THÀNH CÔNG (DELIVERED trên DO hoặc DeliveryRequestOrder)
     # và tự động loại bỏ các DO ở trạng thái OFFSET (Bù Dương kho) để không xuất HĐĐT lần 2.
     if invoice_source_mode == "ACTUAL_DELIVERY" and snapshots:
-        from app.models.inventory import DeliveryOrder, DeliveryOrderSource
+        from app.models.inventory import (
+            DeliveryOrder,
+            DeliveryOrderSource,
+            DeliveryRequest,
+            DeliveryRequestOrder,
+        )
 
         cand_orders_upper = {
             (s.order_number or "").strip().upper()
             for s in snapshots
             if (s.order_number or "").strip()
         }
-        shipped_statuses = ("ASSIGNED", "IN_TRANSIT", "DELIVERED", "PARTIAL_DELIVERED")
         delivered_orders_upper: set[str] = set()
         if cand_orders_upper:
             do_rows = db.execute(
@@ -261,7 +291,7 @@ def consolidate_dms_orders_for_invoicing(
                 .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderSource.delivery_order_id)
                 .where(
                     func.upper(DeliveryOrderSource.order_number).in_(list(cand_orders_upper)),
-                    DeliveryOrder.status.in_(shipped_statuses),
+                    DeliveryOrder.status == "DELIVERED",
                 )
             ).all()
             for o_num, do_st, do_vt in do_rows:
@@ -269,6 +299,21 @@ def consolidate_dms_orders_for_invoicing(
                     continue
                 if o_num:
                     delivered_orders_upper.add(o_num.strip().upper())
+
+            # Cũng hỗ trợ các đơn đã giao thành công qua Phiếu xuất kho (DeliveryRequestOrder)
+            dro_nums = db.scalars(
+                select(DeliveryRequestOrder.order_number)
+                .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestOrder.delivery_request_id)
+                .where(
+                    func.upper(func.trim(DeliveryRequestOrder.order_number)).in_(list(cand_orders_upper)),
+                    DeliveryRequest.status == "COMPLETED",
+                    DeliveryRequestOrder.delivery_status == "DELIVERED",
+                )
+            ).all()
+            for o_num in dro_nums:
+                if o_num:
+                    delivered_orders_upper.add(o_num.strip().upper())
+
         snapshots = [
             s
             for s in snapshots

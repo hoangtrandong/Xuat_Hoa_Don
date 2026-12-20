@@ -491,10 +491,21 @@ def _update_order_replacement(
     current = db.get(VinamilkOrderReplacement, new_order_number)
     if replaced_order_number is None:
         if current is not None:
-            if getattr(current, "replacement_type", "MANUAL") in ("SPLIT", "MERGE"):
+            curr_rtype = getattr(current, "replacement_type", "MANUAL")
+            if curr_rtype in ("SPLIT", "MERGE"):
                 raise HTTPException(
                     status_code=400,
                     detail="Đơn Tách/Gộp không thể xóa liên kết thủ công. Hãy dùng chức năng Hoàn tác Tách/Gộp.",
+                )
+            if curr_rtype == "PARTIAL_RETURN":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Đơn Thay thế giao 1 phần có gắn phiếu trả kho, không thể xóa liên kết thủ công.",
+                )
+            if curr_rtype == "RECONCILE_REPLACED":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Đơn Đã khớp đơn giao không thể xóa liên kết thủ công. Hãy dùng chức năng Hoàn tác khớp đơn.",
                 )
             db.delete(current)
         return
@@ -2733,22 +2744,30 @@ def list_local_vinamilk_orders(
         pending_req = pending_split_for.get(order_num)
         rep_type = replacement_type_for.get(order_num)
         if rep_order:
-            replacement_display = f"TT: {rep_order}"
-            if rep_type == "SPLIT":
-                order_note = f"Tách từ đơn: {rep_order}"
-            elif rep_type == "MERGE":
-                order_note = f"Gộp từ đơn: {rep_order}"
+            if rep_type == "RECONCILE_REPLACED":
+                replacement_display = f"Khớp: {rep_order}"
+                order_note = f"Khớp bù đơn đã giao: {rep_order}"
             else:
-                order_note = f"Thay thế đơn: {rep_order}"
+                replacement_display = f"TT: {rep_order}"
+                if rep_type == "SPLIT":
+                    order_note = f"Tách từ đơn: {rep_order}"
+                elif rep_type == "MERGE":
+                    order_note = f"Gộp từ đơn: {rep_order}"
+                else:
+                    order_note = f"Thay thế đơn: {rep_order}"
         elif rep_by_list:
             joined_rep_by = ", ".join(rep_by_list)
-            replacement_display = f"BTT: {joined_rep_by}"
-            if rep_type == "SPLIT":
-                order_note = f"Đã tách thành: {joined_rep_by}"
-            elif rep_type == "MERGE":
-                order_note = f"Đã gộp vào đơn: {joined_rep_by}"
+            if rep_type == "RECONCILE_REPLACED":
+                replacement_display = f"Khớp DMS: {joined_rep_by}"
+                order_note = f"Đã khớp đơn DMS đánh lại: {joined_rep_by}"
             else:
-                order_note = f"Bị thay thế bởi: {joined_rep_by}"
+                replacement_display = f"BTT: {joined_rep_by}"
+                if rep_type == "SPLIT":
+                    order_note = f"Đã tách thành: {joined_rep_by}"
+                elif rep_type == "MERGE":
+                    order_note = f"Đã gộp vào đơn: {joined_rep_by}"
+                else:
+                    order_note = f"Bị thay thế bởi: {joined_rep_by}"
         elif pending_req:
             replacement_display = f"Chờ KT duyệt tách (#{pending_req.id})"
             order_note = f"Chờ KT duyệt tách (#{pending_req.id})"
@@ -2783,6 +2802,8 @@ def list_local_vinamilk_orders(
                     d_status = min(sub_statuses, key=lambda status: progress.get(status, 0))
         if is_merged_source:
             d_status = "Không áp dụng"
+        elif rep_type == "RECONCILE_REPLACED" and rep_order:
+            d_status = "Đã khớp đơn giao"
         elif rep_type == "PARTIAL_RETURN" and rep_order:
             d_status = "Đã giao"
         elif rep_type == "PARTIAL_RETURN" and rep_by_list:
@@ -2792,6 +2813,8 @@ def list_local_vinamilk_orders(
         clean_raw_proc = "" if (raw_proc.upper().startswith("NCC:") or raw_proc == "Đã cập nhật kho") else raw_proc
         if is_merged_source:
             proc_status = "Đã Hủy"
+        elif rep_type == "RECONCILE_REPLACED" and rep_order:
+            proc_status = "Đã khớp đơn giao"
         elif rep_type == "PARTIAL_RETURN" and rep_order:
             proc_status = "Đã giao"
         elif rep_type == "PARTIAL_RETURN" and rep_by_list:
@@ -3638,6 +3661,400 @@ def update_vinamilk_order_replacement(
         "replaced_order_number": payload.replaced_order_number.strip() if payload.replaced_order_number else None,
         "performed_by": actor if payload.replaced_order_number and payload.replaced_order_number.strip() else "Hệ thống",
     }
+
+
+class ReconcileReplacedRequest(BaseModel):
+    new_order_number: str = Field(min_length=1, max_length=120)
+    target_order_numbers: list[str] = Field(min_length=1)
+    note: str | None = Field(default=None, max_length=500)
+
+
+def _compute_reconcile_replaced_preview(
+    db: Session,
+    new_order_number: str,
+    target_order_numbers: list[str],
+) -> dict[str, Any]:
+    clean_new = (new_order_number or "").strip()
+    clean_targets = list(dict.fromkeys(t.strip() for t in target_order_numbers if (t or "").strip()))
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if not clean_new:
+        errors.append("Mã đơn DMS đánh lại không hợp lệ.")
+    if not clean_targets:
+        errors.append("Vui lòng chọn ít nhất 1 đơn con đã giao thành công để khớp.")
+    if clean_new.upper() in {t.upper() for t in clean_targets}:
+        errors.append("Đơn mới không thể tự khớp với chính nó.")
+
+    # Kiểm tra đơn mới tồn tại và chưa bị xuất kho/giao hàng/khớp trước đó
+    new_snaps = list(
+        db.scalars(
+            select(VinamilkOrderSnapshot).where(
+                func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == clean_new.upper()
+            )
+        ).all()
+    )
+    if not new_snaps:
+        errors.append(f"Không tìm thấy đơn hàng {clean_new} trong dữ liệu đã đồng bộ.")
+
+    existing_new_rep = db.get(VinamilkOrderReplacement, clean_new)
+    if existing_new_rep is not None:
+        errors.append(
+            f"Đơn {clean_new} đã có liên kết ({existing_new_rep.replacement_type}: {existing_new_rep.replaced_order_number})."
+        )
+
+    # Kiểm tra đơn mới đã giao/xuất kho chưa
+    new_shipped_do = db.scalar(
+        select(DeliveryOrder.code)
+        .join(DeliveryOrderSource, DeliveryOrderSource.delivery_order_id == DeliveryOrder.id)
+        .where(
+            func.upper(func.trim(DeliveryOrderSource.order_number)) == clean_new.upper(),
+            DeliveryOrder.status.in_(("ASSIGNED", "IN_TRANSIT", "DELIVERED", "PARTIAL_DELIVERED")),
+        )
+        .limit(1)
+    )
+    if new_shipped_do:
+        errors.append(f"Đơn mới {clean_new} đã thuộc Lệnh giao hàng {new_shipped_do} đang/đã giao, không thể khớp bù.")
+
+    # Kiểm tra các đơn target đều đã giao thành công (DELIVERED) và chưa được khớp bởi đơn RECONCILE_REPLACED khác
+    already_reconciled_targets: dict[str, str] = {}
+    for rep in db.scalars(
+        select(VinamilkOrderReplacement).where(
+            VinamilkOrderReplacement.replacement_type == "RECONCILE_REPLACED"
+        )
+    ).all():
+        for part in (rep.replaced_order_number or "").split(","):
+            pu = part.strip().upper()
+            if pu:
+                already_reconciled_targets[pu] = rep.new_order_number
+
+    target_upper_list = [t.upper() for t in clean_targets]
+    delivered_set: set[str] = set()
+    if target_upper_list:
+        for o_num in db.scalars(
+            select(DeliveryOrderSource.order_number)
+            .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderSource.delivery_order_id)
+            .where(
+                func.upper(func.trim(DeliveryOrderSource.order_number)).in_(target_upper_list),
+                DeliveryOrder.status == "DELIVERED",
+            )
+        ).all():
+            if o_num:
+                delivered_set.add(o_num.strip().upper())
+        for o_num in db.scalars(
+            select(DeliveryRequestOrder.order_number)
+            .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestOrder.delivery_request_id)
+            .where(
+                func.upper(func.trim(DeliveryRequestOrder.order_number)).in_(target_upper_list),
+                DeliveryRequest.status == "COMPLETED",
+                DeliveryRequestOrder.delivery_status == "DELIVERED",
+            )
+        ).all():
+            if o_num:
+                delivered_set.add(o_num.strip().upper())
+
+    for t in clean_targets:
+        tu = t.upper()
+        if tu in already_reconciled_targets:
+            errors.append(f"Đơn {t} đã được khớp trước đó với đơn {already_reconciled_targets[tu]}.")
+        elif tu not in delivered_set:
+            errors.append(f"Đơn {t} chưa ở trạng thái Giao thành công (DELIVERED), không thể khớp bù.")
+
+    target_snaps = (
+        list(
+            db.scalars(
+                select(VinamilkOrderSnapshot).where(
+                    func.upper(func.trim(VinamilkOrderSnapshot.order_number)).in_(target_upper_list)
+                )
+            ).all()
+        )
+        if target_upper_list
+        else []
+    )
+
+    def _agg_snaps(snaps: list[VinamilkOrderSnapshot]) -> tuple[dict[str, dict[str, Any]], float, float]:
+        by_sku: dict[str, dict[str, Any]] = {}
+        tot_qty = 0.0
+        tot_amt = 0.0
+        for s in snaps:
+            sku = (s.product_code or "").strip().upper()
+            if not sku:
+                continue
+            raw = s.raw_payload if isinstance(s.raw_payload, dict) else {}
+            sale_q = _float_from_payload(raw, ("Số lượng", "quantity", "qty"))
+            promo_q = _float_from_payload(raw, ("Số lượng KM", "promotionQuantity", "freeQuantity"))
+            q = sale_q + promo_q
+            net_v = _float_from_payload(raw, ("Thành tiền",))
+            gross_v = _float_from_payload(raw, ("Giá trị", "amount", "totalValue"))
+            disc_v = _float_from_payload(raw, ("Số tiền CK", "discountAmount"))
+            amt = net_v if net_v > 0 else max(0.0, gross_v - disc_v)
+            entry = by_sku.setdefault(
+                sku,
+                {
+                    "sku": sku,
+                    "product_name": (s.product_name or str(raw.get("Sản phẩm") or "")).strip(),
+                    "qty": 0.0,
+                    "amount": 0.0,
+                },
+            )
+            entry["qty"] += q
+            entry["amount"] += amt
+            tot_qty += q
+            tot_amt += amt
+        return by_sku, round(tot_qty, 4), round(tot_amt, 2)
+
+    new_by_sku, total_new_qty, total_new_amt = _agg_snaps(new_snaps)
+    tgt_by_sku, total_tgt_qty, total_tgt_amt = _agg_snaps(target_snaps)
+
+    all_skus = sorted(set(new_by_sku.keys()) | set(tgt_by_sku.keys()))
+    comparison_lines: list[dict[str, Any]] = []
+    has_qty_mismatch = False
+    for sku in all_skus:
+        n_item = new_by_sku.get(sku)
+        t_item = tgt_by_sku.get(sku)
+        nq = round(n_item["qty"], 4) if n_item else 0.0
+        tq = round(t_item["qty"], 4) if t_item else 0.0
+        na = round(n_item["amount"], 2) if n_item else 0.0
+        ta = round(t_item["amount"], 2) if t_item else 0.0
+        dq = round(nq - tq, 4)
+        da = round(na - ta, 2)
+        if abs(dq) > 1e-4:
+            has_qty_mismatch = True
+        comparison_lines.append({
+            "sku": sku,
+            "product_name": (n_item["product_name"] if n_item else "") or (t_item["product_name"] if t_item else ""),
+            "new_qty": nq,
+            "target_qty": tq,
+            "diff_qty": dq,
+            "new_amount": na,
+            "target_amount": ta,
+            "diff_amount": da,
+            "is_matched": abs(dq) <= 1e-4 and abs(da) <= 100.0,
+        })
+
+    diff_total_qty = round(total_new_qty - total_tgt_qty, 4)
+    diff_total_amt = round(total_new_amt - total_tgt_amt, 2)
+    if has_qty_mismatch:
+        errors.append(
+            f"Số lượng từng sản phẩm giữa đơn mới {clean_new} ({total_new_qty:g}) và tổng các đơn đã giao ({total_tgt_qty:g}) chưa khớp."
+        )
+    elif abs(diff_total_amt) > 500.0:
+        warnings.append(
+            f"Chênh lệch thành tiền {diff_total_amt:,.0f}đ giữa đơn mới và tổng các đơn đã giao (số lượng đã khớp 100%)."
+        )
+
+    return {
+        "new_order_number": clean_new,
+        "target_order_numbers": clean_targets,
+        "total_new_qty": total_new_qty,
+        "total_target_qty": total_tgt_qty,
+        "diff_qty": diff_total_qty,
+        "total_new_amount": total_new_amt,
+        "total_target_amount": total_tgt_amt,
+        "diff_amount": diff_total_amt,
+        "comparison_lines": comparison_lines,
+        "errors": errors,
+        "warnings": warnings,
+        "can_confirm": len(errors) == 0 and len(comparison_lines) > 0,
+    }
+
+
+@router.get("/vinamilk-orders/reconcile-candidates")
+def list_reconcile_replaced_candidates(
+    new_order_number: str = Query(default="", max_length=120),
+    search: str = Query(default="", max_length=120),
+    limit: int = Query(default=60, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Danh sách các đơn đã giao thành công (DELIVERED) có thể dùng để khớp với 1 đơn DMS đánh lại (1-N)."""
+    # 1. Lấy các đơn đã được khớp RECONCILE_REPLACED trước đó để loại trừ
+    already_reconciled: set[str] = set()
+    split_parent_map: dict[str, str] = {}
+    for rep in db.scalars(select(VinamilkOrderReplacement)).all():
+        rtype = (getattr(rep, "replacement_type", None) or "MANUAL").strip().upper()
+        if rtype == "RECONCILE_REPLACED":
+            for p in (rep.replaced_order_number or "").split(","):
+                if p.strip():
+                    already_reconciled.add(p.strip().upper())
+        elif rtype == "SPLIT" and rep.new_order_number and rep.replaced_order_number:
+            split_parent_map[rep.new_order_number.strip().upper()] = rep.replaced_order_number.strip()
+
+    # 2. Tìm tất cả mã đơn đang ở trạng thái DELIVERED (từ DeliveryOrder và DeliveryRequestOrder)
+    delivered_nums: set[str] = set()
+    for o_num in db.scalars(
+        select(DeliveryOrderSource.order_number)
+        .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderSource.delivery_order_id)
+        .where(DeliveryOrder.status == "DELIVERED")
+    ).all():
+        if o_num:
+            delivered_nums.add(o_num.strip().upper())
+    for o_num in db.scalars(
+        select(DeliveryRequestOrder.order_number)
+        .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestOrder.delivery_request_id)
+        .where(
+            DeliveryRequest.status == "COMPLETED",
+            DeliveryRequestOrder.delivery_status == "DELIVERED",
+        )
+    ).all():
+        if o_num:
+            delivered_nums.add(o_num.strip().upper())
+
+    clean_new_upper = new_order_number.strip().upper()
+    eligible_upper = [n for n in delivered_nums if n not in already_reconciled and n != clean_new_upper]
+    if not eligible_upper:
+        return {"items": []}
+
+    stmt = (
+        select(VinamilkOrderSnapshot)
+        .where(func.upper(func.trim(VinamilkOrderSnapshot.order_number)).in_(eligible_upper))
+        .order_by(VinamilkOrderSnapshot.order_created_date.desc(), VinamilkOrderSnapshot.id.desc())
+    )
+    if search.strip():
+        q = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                VinamilkOrderSnapshot.order_number.ilike(q),
+                VinamilkOrderSnapshot.customer_code.ilike(q),
+                VinamilkOrderSnapshot.customer_name.ilike(q),
+            )
+        )
+
+    snaps = db.scalars(stmt.limit(2000)).all()
+    grouped: dict[str, dict[str, Any]] = {}
+    for s in snaps:
+        ord_num = (s.order_number or "").strip()
+        if not ord_num:
+            continue
+        raw = s.raw_payload if isinstance(s.raw_payload, dict) else {}
+        sale_q = _float_from_payload(raw, ("Số lượng", "quantity", "qty"))
+        promo_q = _float_from_payload(raw, ("Số lượng KM", "promotionQuantity", "freeQuantity"))
+        net_v = _float_from_payload(raw, ("Thành tiền",))
+        gross_v = _float_from_payload(raw, ("Giá trị", "amount", "totalValue"))
+        disc_v = _float_from_payload(raw, ("Số tiền CK", "discountAmount"))
+        amt = net_v if net_v > 0 else max(0.0, gross_v - disc_v)
+        entry = grouped.get(ord_num)
+        if entry is None:
+            parent_num = split_parent_map.get(ord_num.upper())
+            entry = {
+                "order_number": ord_num,
+                "order_date": s.order_created_date.isoformat() if s.order_created_date else None,
+                "customer_code": s.customer_code or "",
+                "customer_name": s.customer_name or "",
+                "parent_order_number": parent_num,
+                "is_split_child": bool(parent_num),
+                "total_qty": 0.0,
+                "total_amount": 0.0,
+                "line_count": 0,
+            }
+            grouped[ord_num] = entry
+        entry["total_qty"] = round(entry["total_qty"] + sale_q + promo_q, 4)
+        entry["total_amount"] = round(entry["total_amount"] + amt, 2)
+        entry["line_count"] += 1
+
+    items = list(grouped.values())
+    # Ưu tiên đơn con tách (SPLIT) lên trước, sau đó theo ngày mới nhất
+    items.sort(
+        key=lambda x: (
+            0 if x["is_split_child"] else 1,
+            x["parent_order_number"] or "",
+            x["order_date"] or "",
+        ),
+        reverse=False,
+    )
+    return {"items": items[:limit]}
+
+
+@router.post("/vinamilk-orders/reconcile-preview")
+def preview_reconcile_replaced_orders(
+    payload: ReconcileReplacedRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return _compute_reconcile_replaced_preview(db, payload.new_order_number, payload.target_order_numbers)
+
+
+@router.post("/vinamilk-orders/reconcile-confirm")
+def confirm_reconcile_replaced_orders(
+    payload: ReconcileReplacedRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    actor = getattr(current_user, "username", None) or "system"
+    preview = _compute_reconcile_replaced_preview(db, payload.new_order_number, payload.target_order_numbers)
+    if not preview["can_confirm"]:
+        raise HTTPException(
+            status_code=400,
+            detail=" ".join(preview["errors"]) or "Không thể xác nhận khớp đơn DMS đánh lại.",
+        )
+
+    clean_new = preview["new_order_number"]
+    joined_targets = ", ".join(preview["target_order_numbers"])
+
+    db.add(
+        VinamilkOrderReplacement(
+            new_order_number=clean_new,
+            replaced_order_number=joined_targets,
+            replacement_type="RECONCILE_REPLACED",
+            performed_by=actor,
+        )
+    )
+
+    # Tự động hủy DO nháp (DRAFT) của đơn mới để chống xuất kho lần 2
+    try:
+        from app.services.delivery_order_service import cancel_draft_dos_for_order
+
+        cancel_draft_dos_for_order(
+            db,
+            clean_new,
+            reason=f"Đơn DMS đánh lại đã khớp bù với các đơn đã giao: {joined_targets}",
+            performed_by=actor,
+            commit=False,
+        )
+    except Exception:
+        pass
+
+    # Đánh dấu trạng thái trên snapshot của đơn mới
+    new_snaps = db.scalars(
+        select(VinamilkOrderSnapshot).where(
+            func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == clean_new.upper()
+        )
+    ).all()
+    for s in new_snaps:
+        s.processing_status = "Đã khớp đơn giao"
+
+    db.commit()
+    return {
+        "new_order_number": clean_new,
+        "target_order_numbers": preview["target_order_numbers"],
+        "replacement_type": "RECONCILE_REPLACED",
+        "performed_by": actor,
+        "message": f"Đã khớp đơn DMS {clean_new} với {len(preview['target_order_numbers'])} đơn đã giao ({joined_targets}).",
+    }
+
+
+@router.delete("/vinamilk-orders/{new_order_number}/reconcile-replaced")
+def undo_reconcile_replaced_order(
+    new_order_number: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    clean_new = (new_order_number or "").strip()
+    rep = db.get(VinamilkOrderReplacement, clean_new)
+    if rep is None or getattr(rep, "replacement_type", None) != "RECONCILE_REPLACED":
+        raise HTTPException(status_code=404, detail="Không tìm thấy liên kết khớp đơn giao cho đơn hàng này.")
+
+    db.delete(rep)
+    new_snaps = db.scalars(
+        select(VinamilkOrderSnapshot).where(
+            func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == clean_new.upper()
+        )
+    ).all()
+    for s in new_snaps:
+        if s.processing_status == "Đã khớp đơn giao":
+            s.processing_status = None
+    db.commit()
+    return {"message": f"Đã hoàn tác khớp đơn giao cho đơn {clean_new}."}
 
 
 @router.post("/vinamilk-orders/split")

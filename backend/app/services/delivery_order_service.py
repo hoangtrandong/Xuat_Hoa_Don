@@ -1814,11 +1814,11 @@ def auto_create_dos_for_orders(
         if num
     }
 
-    # 3. Đơn thay thế PARTIAL_RETURN hoặc đơn gốc SPLIT/MERGE + Đơn chờ duyệt vượt hạn mức công nợ
+    # 3. Đơn thay thế PARTIAL_RETURN / RECONCILE_REPLACED hoặc đơn gốc SPLIT/MERGE + Đơn chờ duyệt vượt hạn mức công nợ
     excluded_replacement_orders: set[str] = set()
     for rep in db.scalars(select(VinamilkOrderReplacement)).all():
         rtype = (getattr(rep, "replacement_type", None) or "MANUAL").upper()
-        if rtype == "PARTIAL_RETURN" and rep.new_order_number:
+        if rtype in ("PARTIAL_RETURN", "RECONCILE_REPLACED") and rep.new_order_number:
             excluded_replacement_orders.add(rep.new_order_number.strip().upper())
         if rtype in ("SPLIT", "MERGE"):
             for old_part in (rep.replaced_order_number or "").split(","):

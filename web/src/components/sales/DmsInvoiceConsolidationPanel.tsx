@@ -1284,96 +1284,180 @@ export default function DmsInvoiceConsolidationPanel({
                                     <th className="px-2 py-1.5 text-center">ĐVT</th>
                                     <th className="px-2 py-1.5 text-center">SL</th>
                                     <th className="px-2 py-1.5 text-right">Đơn giá</th>
-                                    <th className="px-2 py-1.5 text-right">CK trước VAT</th>
                                     <th className="px-2 py-1.5 text-right">Thành tiền</th>
                                     <th className="px-2 py-1.5 text-center">VAT</th>
                                     <th className="px-2 py-1.5 text-right">Tổng tiền</th>
                                   </tr>
                                 </thead>
                                 <tbody>
-                                  {grp.items.map((it) => (
-                                    <tr
-                                      key={`${it.line_number}-${it.product_code}`}
-                                      className={`border-b border-slate-100 ${
-                                        !it.is_registered ? "bg-red-50/60" : ""
-                                      }`}
-                                    >
-                                      <td className="px-2 py-1 text-center">{it.line_number}</td>
-                                      <td className="px-2 py-1 font-mono font-semibold">
-                                        {it.product_code}
-                                        {it.source_product_code && it.source_product_code !== it.product_code && (
-                                          <div className="text-[9px] font-normal text-slate-400">
-                                            DMS: {it.source_product_code}
-                                          </div>
-                                        )}
-                                        {!it.is_registered && (
-                                          <>
-                                            <span className="ml-1.5 rounded bg-red-100 px-1 text-[9px] text-red-700">
-                                              Chưa gán SP xuất HĐ
-                                            </span>
-                                            <a
-                                              href="/products/dms-non-invoice"
-                                              target="_blank"
-                                              rel="noreferrer"
-                                              className="ml-1 text-[9px] font-semibold text-sky-700 underline hover:text-sky-900"
-                                            >
-                                              Gán mã →
-                                            </a>
-                                          </>
-                                        )}
-                                        {it.is_tax_stock_negative && (
-                                          <span
-                                            title={`Tồn kho thuế MST ${grp.company_tax_code}: ${it.tax_balance_qty ?? 0}`}
-                                            className="ml-1.5 rounded border border-red-300 bg-red-100 px-1 text-[9px] font-bold text-red-800"
+                                  {(() => {
+                                    let totalDiscountBeforeTax = 0;
+                                    let totalDiscountAfterTax = 0;
+                                    const discPromoCodes: string[] = [];
+                                    const discPromoNames: string[] = [];
+
+                                    const itemRows = grp.items.map((it) => {
+                                      const discAmt = !it.is_promo ? Number(it.discount_amount || 0) : 0;
+                                      const vatRateNum = Number(it.vat_rate || 0);
+                                      let displayAmt = Number(it.amount_before_tax || 0);
+                                      let displayPrice = Number(it.unit_price || 0);
+                                      let displayTotal = Number(it.total_amount || 0);
+
+                                      if (discAmt > 0) {
+                                        displayAmt = Math.round((displayAmt + discAmt) * 100) / 100;
+                                        displayPrice =
+                                          it.quantity > 0
+                                            ? Math.round((displayAmt / it.quantity) * 10000) / 10000
+                                            : 0;
+                                        const discAfterTax =
+                                          Math.round(discAmt * (1 + vatRateNum / 100) * 100) / 100;
+                                        displayTotal = Math.round((displayTotal + discAfterTax) * 100) / 100;
+                                        totalDiscountBeforeTax += discAmt;
+                                        totalDiscountAfterTax += discAfterTax;
+                                        if (it.promotion_code && !discPromoCodes.includes(it.promotion_code)) {
+                                          discPromoCodes.push(it.promotion_code);
+                                        }
+                                        if (it.promotion_name && !discPromoNames.includes(it.promotion_name)) {
+                                          discPromoNames.push(it.promotion_name);
+                                        }
+                                      }
+
+                                      const isPromoLine = Boolean(it.is_promo) || displayPrice <= 0;
+
+                                      return (
+                                        <tr
+                                          key={`${it.line_number}-${it.product_code}`}
+                                          className={`border-b border-slate-100 ${
+                                            !it.is_registered ? "bg-red-50/60" : ""
+                                          }`}
+                                        >
+                                          <td className="px-2 py-1 text-center">{it.line_number}</td>
+                                          <td className="px-2 py-1 font-mono font-semibold">
+                                            {it.product_code}
+                                            {isPromoLine && (
+                                              <span className="ml-1.5 rounded bg-emerald-100 px-1 text-[9px] font-bold text-emerald-700">
+                                                KM
+                                              </span>
+                                            )}
+                                            {it.source_product_code && it.source_product_code !== it.product_code && (
+                                              <div className="text-[9px] font-normal text-slate-400">
+                                                DMS: {it.source_product_code}
+                                              </div>
+                                            )}
+                                            {!it.is_registered && (
+                                              <>
+                                                <span className="ml-1.5 rounded bg-red-100 px-1 text-[9px] text-red-700">
+                                                  Chưa gán SP xuất HĐ
+                                                </span>
+                                                <a
+                                                  href="/products/dms-non-invoice"
+                                                  target="_blank"
+                                                  rel="noreferrer"
+                                                  className="ml-1 text-[9px] font-semibold text-sky-700 underline hover:text-sky-900"
+                                                >
+                                                  Gán mã →
+                                                </a>
+                                              </>
+                                            )}
+                                            {it.is_tax_stock_negative && (
+                                              <span
+                                                title={`Tồn kho thuế MST ${grp.company_tax_code}: ${it.tax_balance_qty ?? 0}`}
+                                                className="ml-1.5 rounded border border-red-300 bg-red-100 px-1 text-[9px] font-bold text-red-800"
+                                              >
+                                                Âm kho thuế
+                                              </span>
+                                            )}
+                                          </td>
+                                          <td className="px-2 py-1">
+                                            <div>{it.product_name}</div>
+                                            {it.is_converted && (
+                                              <div className="text-[10px] text-amber-700 font-medium">
+                                                Đổi quy cách ({it.conversion_ratio || "ĐVT"}): {it.source_quantity} {it.source_unit} → {it.quantity} {it.unit_name}
+                                              </div>
+                                            )}
+                                          </td>
+                                          <td className="whitespace-nowrap px-2 py-1 font-mono text-[10px] font-semibold text-sky-700">
+                                            {isPromoLine ? it.promotion_code || "—" : "—"}
+                                          </td>
+                                          <td
+                                            className="max-w-[220px] px-2 py-1 text-[10px] text-slate-600"
+                                            title={isPromoLine ? it.promotion_name || undefined : undefined}
                                           >
-                                            Âm kho thuế
-                                          </span>
+                                            {isPromoLine ? it.promotion_name || "—" : "—"}
+                                          </td>
+                                          <td className="px-2 py-1 text-center">{it.unit_name}</td>
+                                          <td className="px-2 py-1 text-center font-semibold">{it.quantity}</td>
+                                          <td className="px-2 py-1 text-right">
+                                            {displayPrice.toLocaleString("vi-VN", { maximumFractionDigits: 4 })}
+                                          </td>
+                                          <td className="px-2 py-1 text-right font-medium">
+                                            {formatNumber(displayAmt)}
+                                          </td>
+                                          <td className="px-2 py-1 text-center">
+                                            {grp.validation_errors.some(
+                                              (e) =>
+                                                e.includes("chưa khai báo thuế suất VAT") &&
+                                                (e.includes(it.product_code) ||
+                                                  (it.source_product_code && e.includes(it.source_product_code)))
+                                            ) ? (
+                                              <span className="rounded bg-red-100 px-1.5 py-0.5 text-[9px] font-bold text-red-700">
+                                                Chưa có VAT
+                                              </span>
+                                            ) : (
+                                              it.vat_label || `${it.vat_rate}%`
+                                            )}
+                                          </td>
+                                          <td className="px-2 py-1 text-right font-semibold">
+                                            {formatNumber(displayTotal)}
+                                          </td>
+                                        </tr>
+                                      );
+                                    });
+
+                                    const roundedDiscBefore = Math.round(totalDiscountBeforeTax * 100) / 100;
+                                    const roundedDiscAfter = Math.round(totalDiscountAfterTax * 100) / 100;
+
+                                    return (
+                                      <>
+                                        {itemRows}
+                                        {roundedDiscBefore > 0 && (
+                                          <tr className="border-b border-amber-200 bg-amber-50/70">
+                                            <td className="px-2 py-1 text-center text-amber-800 font-semibold">
+                                              {grp.items.length + 1}
+                                            </td>
+                                            <td className="px-2 py-1 font-mono font-bold text-amber-800">
+                                              CK
+                                              <span className="ml-1.5 rounded bg-amber-200/80 px-1 text-[9px] font-bold text-amber-900">
+                                                Chiết khấu
+                                              </span>
+                                            </td>
+                                            <td className="px-2 py-1 font-semibold text-amber-900">
+                                              Chiết khấu thương mại
+                                            </td>
+                                            <td className="whitespace-nowrap px-2 py-1 font-mono text-[10px] font-semibold text-amber-800">
+                                              {discPromoCodes.join(", ") || "—"}
+                                            </td>
+                                            <td
+                                              className="max-w-[220px] px-2 py-1 text-[10px] text-amber-900"
+                                              title={discPromoNames.join("; ") || undefined}
+                                            >
+                                              {discPromoNames.join("; ") || "—"}
+                                            </td>
+                                            <td className="px-2 py-1 text-center text-slate-400">—</td>
+                                            <td className="px-2 py-1 text-center text-slate-400">—</td>
+                                            <td className="px-2 py-1 text-right text-slate-400">—</td>
+                                            <td className="px-2 py-1 text-right font-semibold text-amber-800">
+                                              -{formatNumber(roundedDiscBefore)}
+                                            </td>
+                                            <td className="px-2 py-1 text-center font-medium text-amber-800">8%</td>
+                                            <td className="px-2 py-1 text-right font-bold text-amber-900">
+                                              -{formatNumber(roundedDiscAfter)}
+                                            </td>
+                                          </tr>
                                         )}
-                                      </td>
-                                      <td className="px-2 py-1">
-                                        <div>{it.product_name}</div>
-                                        {it.is_converted && (
-                                          <div className="text-[10px] text-amber-700 font-medium">
-                                            Đổi quy cách ({it.conversion_ratio || "ĐVT"}): {it.source_quantity} {it.source_unit} → {it.quantity} {it.unit_name}
-                                          </div>
-                                        )}
-                                      </td>
-                                      <td className="whitespace-nowrap px-2 py-1 font-mono text-[10px] font-semibold text-sky-700">
-                                        {it.promotion_code || "—"}
-                                      </td>
-                                      <td className="max-w-[220px] px-2 py-1 text-[10px] text-slate-600" title={it.promotion_name || undefined}>
-                                        {it.promotion_name || "—"}
-                                      </td>
-                                      <td className="px-2 py-1 text-center">{it.unit_name}</td>
-                                      <td className="px-2 py-1 text-center font-semibold">{it.quantity}</td>
-                                      <td className="px-2 py-1 text-right">
-                                        {Number(it.unit_price || 0).toLocaleString("vi-VN", { maximumFractionDigits: 4 })}
-                                      </td>
-                                      <td className="px-2 py-1 text-right text-amber-600">
-                                        {it.discount_amount > 0 ? formatNumber(it.discount_amount) : "—"}
-                                      </td>
-                                      <td className="px-2 py-1 text-right font-medium">
-                                        {formatNumber(it.amount_before_tax)}
-                                      </td>
-                                      <td className="px-2 py-1 text-center">
-                                        {grp.validation_errors.some(
-                                          (e) =>
-                                            e.includes("chưa khai báo thuế suất VAT") &&
-                                            (e.includes(it.product_code) ||
-                                              (it.source_product_code && e.includes(it.source_product_code)))
-                                        ) ? (
-                                          <span className="rounded bg-red-100 px-1.5 py-0.5 text-[9px] font-bold text-red-700">
-                                            Chưa có VAT
-                                          </span>
-                                        ) : (
-                                          it.vat_label || `${it.vat_rate}%`
-                                        )}
-                                      </td>
-                                      <td className="px-2 py-1 text-right font-semibold">
-                                        {formatNumber(it.total_amount)}
-                                      </td>
-                                    </tr>
-                                  ))}
+                                      </>
+                                    );
+                                  })()}
                                 </tbody>
                               </table>
                             </div>

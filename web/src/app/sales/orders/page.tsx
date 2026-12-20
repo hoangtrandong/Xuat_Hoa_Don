@@ -4927,55 +4927,57 @@ return Array.from(map.values());
                 ))}
               </select>
             </label>
-            <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 space-y-2">
-              <p className="text-xs text-amber-900">
-                <strong>Khách chỉ nhận 1 phần hàng trong Ngày 1 (có hàng chở về kho)?</strong>{" "}
-                Thủ kho nhập SL trả kho → hệ thống tự tính SL thực giao, cho phép sửa tiền CK (nếu đổi bậc CK) và cắt đơn thực giao để xuất HĐĐT ngay.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  const targetOrd = editingReplacement.newOrderNumber;
-                  setEditingReplacement(null);
-                  setPartialSettleModalOrder(targetOrd);
-                }}
-                className="inline-flex items-center gap-1.5 rounded bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
-              >
-                Chốt giao 1 phần (Nhập hàng trả kho)
-              </button>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2 dark:border-amber-500/40 dark:bg-amber-950/35">
+                <p className="text-xs leading-relaxed text-amber-900 dark:text-amber-200">
+                  <strong>Khách chỉ nhận 1 phần hàng (Ngày 1)?</strong>{" "}
+                  Nhập SL thực giao hoặc SL trả kho → tự tính chênh lệch, cho phép sửa tiền CK (nếu đổi bậc CK) và cắt đơn thực giao để xuất HĐĐT ngay.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetOrd = editingReplacement.newOrderNumber;
+                    setEditingReplacement(null);
+                    setPartialSettleModalOrder(targetOrd);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+                >
+                  Chốt giao 1 phần (Nhập hàng trả kho)
+                </button>
+              </div>
+              <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 space-y-2 dark:border-emerald-500/40 dark:bg-emerald-950/35">
+                <p className="text-xs leading-relaxed text-emerald-900 dark:text-emerald-200">
+                  <strong>Đơn DMS đánh lại cho các đơn đã giao (Ngày 2)?</strong>{" "}
+                  Khớp bù 1–N (A1 + A2...) để đối chiếu từng SKU, tự hủy DO nháp và tránh xuất trùng kho / hóa đơn.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetNew = editingReplacement.newOrderNumber;
+                    setEditingReplacement(null);
+                    setReconcileModalOrder(targetNew);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+                >
+                  <CheckCircle2 size={13} />
+                  Khớp đơn DMS đánh lại (1–N đơn đã giao)
+                </button>
+              </div>
             </div>
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
-              <p className="text-xs text-emerald-900">
-                <strong>Đơn DMS đánh lại cho các đơn con đã giao thành công (A1 + A2...)?</strong>{" "}
-                Dùng chức năng khớp bù 1–N để tự đối chiếu từng SKU, hủy DO nháp và tránh xuất trùng kho / hóa đơn.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  const targetNew = editingReplacement.newOrderNumber;
-                  setEditingReplacement(null);
-                  setReconcileModalOrder(targetNew);
-                }}
-                className="inline-flex items-center gap-1.5 rounded bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
-              >
-                <CheckCircle2 size={13} />
-                Khớp đơn DMS đánh lại (1–N đơn đã giao)
-              </button>
-            </div>
-            <div className="flex items-center justify-end gap-2 border-t border-gray-100 pt-4">
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 dark:border-slate-700 pt-3">
               <button
                 onClick={() => setEditingReplacement(null)}
                 disabled={isSavingReplacement}
-                className="rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+                className="rounded bg-red-700 hover:bg-red-800 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50"
               >
                 Hủy
               </button>
               <button
                 onClick={saveOrderReplacement}
                 disabled={isSavingReplacement}
-                className="flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-white hover:bg-sky-600 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-400"
               >
-                <Save size={16} />{isSavingReplacement ? "Đang lưu..." : "Lưu liên kết"}
+                <Save size={13} />{isSavingReplacement ? "Đang lưu..." : "Lưu liên kết"}
               </button>
             </div>
           </div>

@@ -38,6 +38,7 @@ import FullOrderVarianceModal, {
 } from "@/components/sales/FullOrderVarianceModal";
 import OrderDetailReplacementPanel from "@/components/sales/OrderDetailReplacementPanel";
 import ReconcileReplacedOrderModal from "@/components/sales/ReconcileReplacedOrderModal";
+import PartialDeliverySettleModal from "@/components/sales/PartialDeliverySettleModal";
 import OrderSyncProgressPanel, {
   type SyncProgressLogEntry,
   type SyncProgressState,
@@ -606,6 +607,7 @@ export default function SalesOrdersPage() {
   const [deliveryStatusFilter, setDeliveryStatusFilter] = useState("Tất cả");
   const [editingReplacement, setEditingReplacement] = useState<ReplacementEditForm | null>(null);
   const [reconcileModalOrder, setReconcileModalOrder] = useState<string | null>(null);
+  const [partialSettleModalOrder, setPartialSettleModalOrder] = useState<string | null>(null);
   const [undoingReconcileOrder, setUndoingReconcileOrder] = useState<string | null>(null);
   const [replacementOptions, setReplacementOptions] = useState<string[]>([]);
   const [isSavingReplacement, setIsSavingReplacement] = useState(false);
@@ -4906,6 +4908,23 @@ return Array.from(map.values());
                 ))}
               </select>
             </label>
+            <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 space-y-2">
+              <p className="text-xs text-amber-900">
+                <strong>Khách chỉ nhận 1 phần hàng trong Ngày 1 (có hàng chở về kho)?</strong>{" "}
+                Thủ kho nhập SL trả kho → hệ thống tự tính SL thực giao, cho phép sửa tiền CK (nếu đổi bậc CK) và cắt đơn thực giao để xuất HĐĐT ngay.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetOrd = editingReplacement.newOrderNumber;
+                  setEditingReplacement(null);
+                  setPartialSettleModalOrder(targetOrd);
+                }}
+                className="inline-flex items-center gap-1.5 rounded bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+              >
+                Chốt giao 1 phần (Nhập hàng trả kho)
+              </button>
+            </div>
             <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
               <p className="text-xs text-emerald-900">
                 <strong>Đơn DMS đánh lại cho các đơn con đã giao thành công (A1 + A2...)?</strong>{" "}
@@ -4948,6 +4967,16 @@ return Array.from(map.values());
         isOpen={Boolean(reconcileModalOrder)}
         onClose={() => setReconcileModalOrder(null)}
         newOrderNumber={reconcileModalOrder ?? ""}
+        onSuccess={(msg) => {
+          setToast(msg);
+          void loadLocalOrders();
+        }}
+      />
+
+      <PartialDeliverySettleModal
+        isOpen={Boolean(partialSettleModalOrder)}
+        onClose={() => setPartialSettleModalOrder(null)}
+        orderNumber={partialSettleModalOrder ?? ""}
         onSuccess={(msg) => {
           setToast(msg);
           void loadLocalOrders();

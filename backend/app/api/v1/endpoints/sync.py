@@ -4057,6 +4057,412 @@ def undo_reconcile_replaced_order(
     return {"message": f"Đã hoàn tác khớp đơn giao cho đơn {clean_new}."}
 
 
+class PartialDeliveryLineInput(BaseModel):
+    product_code: str = Field(min_length=1, max_length=120)
+    return_sale_qty: float = Field(default=0.0, ge=0.0)
+    return_promo_qty: float = Field(default=0.0, ge=0.0)
+    delivered_discount_amount: float | None = Field(default=None, ge=0.0)
+
+
+class ConfirmPartialDeliveryRequest(BaseModel):
+    lines: list[PartialDeliveryLineInput] = Field(min_length=1)
+    note: str | None = Field(default=None, max_length=500)
+
+
+@router.get("/vinamilk-orders/{order_number}/partial-delivery-context")
+def get_partial_delivery_context(
+    order_number: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Lấy danh sách sản phẩm của đơn hàng để Thủ kho/Kế toán nhập SL hàng trả về kho và chốt đơn thực giao ngay trong ngày."""
+    clean_num = (order_number or "").strip()
+    if not clean_num:
+        raise HTTPException(status_code=400, detail="Số đơn hàng không hợp lệ.")
+
+    snaps = list(
+        db.scalars(
+            select(VinamilkOrderSnapshot)
+            .where(func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == clean_num.upper())
+            .order_by(VinamilkOrderSnapshot.id.asc())
+        ).all()
+    )
+    if not snaps:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy đơn hàng {clean_num}.")
+
+    block_reason = _get_order_replacement_block_reason(db, clean_num)
+    existing_split = db.scalar(
+        select(VinamilkOrderReplacement.new_order_number)
+        .where(
+            VinamilkOrderReplacement.replacement_type.in_(("SPLIT", "MERGE", "PARTIAL_RETURN")),
+            func.upper(VinamilkOrderReplacement.replaced_order_number).like(f"%{clean_num.upper()}%"),
+        )
+        .limit(1)
+    )
+    if existing_split:
+        block_reason = f"Đơn {clean_num} đã được tách/thay thế trước đó ({existing_split})."
+
+    # Gom theo mã sản phẩm để Thủ kho nhập gọn 1 dòng / SKU
+    by_sku: dict[str, dict[str, Any]] = {}
+    for s in snaps:
+        sku = (s.product_code or "").strip().upper()
+        if not sku:
+            continue
+        raw = s.raw_payload if isinstance(s.raw_payload, dict) else {}
+        sale_q = _float_from_payload(raw, ("Số lượng", "quantity", "qty"))
+        promo_q = _float_from_payload(raw, ("Số lượng KM", "promotionQuantity", "freeQuantity"))
+        disc_v = _float_from_payload(raw, ("Số tiền CK", "discountAmount"))
+        net_v = _float_from_payload(raw, ("Thành tiền",))
+        gross_v = _float_from_payload(raw, ("Giá trị", "amount", "totalValue"))
+        price_v = _float_from_payload(raw, ("Giá bán", "unitPrice", "price"))
+        if gross_v <= 0:
+            gross_v = round(net_v + disc_v, 2) if net_v > 0 else round(sale_q * price_v, 2)
+        if net_v <= 0 and gross_v > 0:
+            net_v = max(0.0, round(gross_v - disc_v, 2))
+        unit_name = str(raw.get("ĐVT") or raw.get("unit") or "").strip() or "ĐV"
+
+        entry = by_sku.get(sku)
+        if entry is None:
+            entry = {
+                "product_code": sku,
+                "product_name": (s.product_name or str(raw.get("Sản phẩm") or "")).strip(),
+                "unit_name": unit_name,
+                "sale_qty": 0.0,
+                "promo_qty": 0.0,
+                "gross_amount": 0.0,
+                "discount_amount": 0.0,
+                "net_amount": 0.0,
+                "unit_price": 0.0,
+            }
+            by_sku[sku] = entry
+        entry["sale_qty"] = round(entry["sale_qty"] + sale_q, 4)
+        entry["promo_qty"] = round(entry["promo_qty"] + promo_q, 4)
+        entry["gross_amount"] = round(entry["gross_amount"] + gross_v, 2)
+        entry["discount_amount"] = round(entry["discount_amount"] + disc_v, 2)
+        entry["net_amount"] = round(entry["net_amount"] + net_v, 2)
+
+    lines_out = []
+    for entry in by_sku.values():
+        entry["unit_price"] = (
+            round(entry["gross_amount"] / entry["sale_qty"], 4) if entry["sale_qty"] > 0 else 0.0
+        )
+        lines_out.append(entry)
+
+    first = snaps[0]
+    return {
+        "eligible": block_reason is None,
+        "reason": block_reason,
+        "order_number": first.order_number,
+        "order_date": first.order_created_date.isoformat() if first.order_created_date else None,
+        "customer_code": first.customer_code or "",
+        "customer_name": first.customer_name or "",
+        "total_sale_qty": round(sum(x["sale_qty"] for x in lines_out), 4),
+        "total_promo_qty": round(sum(x["promo_qty"] for x in lines_out), 4),
+        "total_gross_amount": round(sum(x["gross_amount"] for x in lines_out), 2),
+        "total_discount_amount": round(sum(x["discount_amount"] for x in lines_out), 2),
+        "total_net_amount": round(sum(x["net_amount"] for x in lines_out), 2),
+        "lines": lines_out,
+    }
+
+
+@router.post("/vinamilk-orders/{order_number}/confirm-partial-delivery")
+def confirm_partial_delivery_settle(
+    order_number: str,
+    payload: ConfirmPartialDeliveryRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Chốt giao 1 phần bằng cách nhập SL hàng trả về kho (Thủ kho) + điều chỉnh CK thực tế (Kế toán).
+
+    Tự động:
+    1. Cắt ra đơn thực giao (DELIVERED) để xuất HĐĐT ngay trong Ngày 1 (và dùng để khớp đơn DMS ở Ngày 2).
+    2. Loại đơn gốc khỏi danh sách xuất HĐĐT (qua VinamilkOrderReplacement loại SPLIT).
+    3. Tạo phiếu yêu cầu trả hàng về kho (PENDING_WAREHOUSE) cho phần hàng trả (nếu đơn đã xuất kho qua DeliveryRequest).
+    """
+    actor = getattr(current_user, "username", None) or "system"
+    ctx = get_partial_delivery_context(order_number=order_number, db=db, current_user=current_user)
+    if not ctx["eligible"]:
+        raise HTTPException(status_code=400, detail=ctx["reason"] or "Đơn hàng không đủ điều kiện chốt giao 1 phần.")
+
+    clean_num = ctx["order_number"]
+    snaps = list(
+        db.scalars(
+            select(VinamilkOrderSnapshot)
+            .where(func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == clean_num.upper())
+            .order_by(VinamilkOrderSnapshot.id.asc())
+        ).all()
+    )
+    snap_template_by_sku: dict[str, VinamilkOrderSnapshot] = {}
+    for s in snaps:
+        sku = (s.product_code or "").strip().upper()
+        if sku and sku not in snap_template_by_sku:
+            snap_template_by_sku[sku] = s
+
+    input_by_sku = {ln.product_code.strip().upper(): ln for ln in payload.lines}
+    delivered_rows_data: list[dict[str, Any]] = []
+    return_rows_data: list[dict[str, Any]] = []
+    total_delivered_qty = 0.0
+    total_return_qty = 0.0
+    total_delivered_net = 0.0
+
+    for orig in ctx["lines"]:
+        sku = orig["product_code"]
+        inp = input_by_sku.get(sku)
+        ret_sale = round(float(inp.return_sale_qty if inp else 0.0), 4)
+        ret_promo = round(float(inp.return_promo_qty if inp else 0.0), 4)
+        if ret_sale > orig["sale_qty"] + 1e-4:
+            raise HTTPException(
+                status_code=400,
+                detail=f"SKU {sku}: SL trả bán ({ret_sale:g}) vượt quá SL đã xuất ({orig['sale_qty']:g}).",
+            )
+        if ret_promo > orig["promo_qty"] + 1e-4:
+            raise HTTPException(
+                status_code=400,
+                detail=f"SKU {sku}: SL trả KM ({ret_promo:g}) vượt quá SL KM đã xuất ({orig['promo_qty']:g}).",
+            )
+
+        deliv_sale = max(0.0, round(orig["sale_qty"] - ret_sale, 4))
+        deliv_promo = max(0.0, round(orig["promo_qty"] - ret_promo, 4))
+        total_delivered_qty += deliv_sale + deliv_promo
+        total_return_qty += ret_sale + ret_promo
+
+        if deliv_sale > 0 or deliv_promo > 0:
+            deliv_gross = round(orig["unit_price"] * deliv_sale, 2)
+            if inp is not None and inp.delivered_discount_amount is not None:
+                deliv_disc = round(float(inp.delivered_discount_amount), 2)
+            elif orig["sale_qty"] > 0:
+                deliv_disc = round(orig["discount_amount"] * (deliv_sale / orig["sale_qty"]), 2)
+            else:
+                deliv_disc = 0.0
+            deliv_net = max(0.0, round(deliv_gross - deliv_disc, 2))
+            total_delivered_net += deliv_net
+            delivered_rows_data.append({
+                "sku": sku,
+                "orig": orig,
+                "deliv_sale": deliv_sale,
+                "deliv_promo": deliv_promo,
+                "deliv_gross": deliv_gross,
+                "deliv_disc": deliv_disc,
+                "deliv_net": deliv_net,
+            })
+
+        if ret_sale > 0 or ret_promo > 0:
+            return_rows_data.append({
+                "sku": sku,
+                "orig": orig,
+                "ret_sale": ret_sale,
+                "ret_promo": ret_promo,
+                "ret_total_qty": round(ret_sale + ret_promo, 4),
+            })
+
+    if total_return_qty <= 1e-4:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập số lượng hàng trả về kho (> 0).")
+    if total_delivered_qty <= 1e-4:
+        raise HTTPException(
+            status_code=400,
+            detail="Tổng SL thực giao bằng 0 (trả toàn bộ). Vui lòng dùng chức năng Hủy / Trả toàn bộ đơn.",
+        )
+
+    # 1. Sinh mã đơn thực giao duy nhất (VD: DH001-TT1)
+    suffix_idx = 1
+    while True:
+        child_num = f"{clean_num}-TT{suffix_idx}"
+        exists = db.scalar(
+            select(VinamilkOrderSnapshot.id).where(VinamilkOrderSnapshot.order_number == child_num).limit(1)
+        )
+        if exists is None:
+            break
+        suffix_idx += 1
+
+    # 2. Tạo VinamilkOrderSnapshot cho đơn thực giao (child_num)
+    first_snap = snaps[0]
+    for row in delivered_rows_data:
+        tmpl = snap_template_by_sku.get(row["sku"], first_snap)
+        new_payload = dict(tmpl.raw_payload) if isinstance(tmpl.raw_payload, dict) else {}
+        new_payload["Số đơn hàng"] = child_num
+        new_payload["orderNumber"] = child_num
+        new_payload["Số lượng"] = _format_qty_value(row["deliv_sale"])
+        new_payload["quantity"] = _format_qty_value(row["deliv_sale"])
+        new_payload["Số lượng KM"] = _format_qty_value(row["deliv_promo"])
+        new_payload["promotionQuantity"] = _format_qty_value(row["deliv_promo"])
+        new_payload["Giá trị"] = row["deliv_gross"]
+        new_payload["Số tiền CK"] = row["deliv_disc"]
+        new_payload["discountAmount"] = row["deliv_disc"]
+        new_payload["Thành tiền"] = row["deliv_net"]
+        new_payload["amount"] = row["deliv_net"]
+        new_payload["_partial_delivery_from"] = clean_num
+
+        db.add(
+            VinamilkOrderSnapshot(
+                sync_run_id=tmpl.sync_run_id,
+                order_number=child_num,
+                order_created_date=tmpl.order_created_date,
+                delivery_date=tmpl.delivery_date or date.today(),
+                customer_code=tmpl.customer_code,
+                customer_name=tmpl.customer_name,
+                product_code=tmpl.product_code,
+                product_name=tmpl.product_name,
+                status="Đã giao",
+                processing_status="Đã duyệt đơn",
+                distributor_code=tmpl.distributor_code,
+                sync_source=tmpl.sync_source,
+                synced_from=tmpl.synced_from,
+                synced_to=tmpl.synced_to,
+                is_synthetic=True,
+                raw_payload=new_payload,
+            )
+        )
+
+    # 3. Lưu liên kết SPLIT -> đơn gốc (100T) tự động bị loại khỏi HĐĐT & hàng đợi xuất kho
+    db.add(
+        VinamilkOrderReplacement(
+            new_order_number=child_num,
+            replaced_order_number=clean_num,
+            replacement_type="SPLIT",
+            performed_by=actor,
+        )
+    )
+
+    # 4. Cập nhật DO gốc sang PARTIAL_DELIVERED và tạo DO DELIVERED cho đơn thực giao để xuất HĐĐT ngay Ngày 1
+    orig_dos = list(
+        db.scalars(
+            select(DeliveryOrder)
+            .join(DeliveryOrderSource, DeliveryOrderSource.delivery_order_id == DeliveryOrder.id)
+            .where(func.upper(func.trim(DeliveryOrderSource.order_number)) == clean_num.upper())
+        ).all()
+    )
+    ref_do = orig_dos[0] if orig_dos else None
+    for orig_do in orig_dos:
+        if orig_do.status in ("DRAFT", "ASSIGNED", "IN_TRANSIT"):
+            orig_do.status = "PARTIAL_DELIVERED"
+
+    do_code = f"DO-TT-{datetime.utcnow().strftime('%y%m%d%H%M%S')}"
+    settled_do = DeliveryOrder(
+        code=do_code,
+        is_master=False,
+        store_id=ref_do.store_id if ref_do else None,
+        customer_code=first_snap.customer_code,
+        customer_name=first_snap.customer_name,
+        customer_address=ref_do.customer_address if ref_do else None,
+        employee_id=ref_do.employee_id if ref_do else None,
+        employee_code=ref_do.employee_code if ref_do else None,
+        employee_name=ref_do.employee_name if ref_do else None,
+        sales_employee_id=ref_do.sales_employee_id if ref_do else None,
+        sales_employee_code=ref_do.sales_employee_code if ref_do else None,
+        sales_employee_name=ref_do.sales_employee_name if ref_do else None,
+        delivery_request_id=ref_do.delivery_request_id if ref_do else None,
+        status="DELIVERED",
+        variance_type="NORMAL",
+        approval_status="APPROVED",
+        total_amount=round(total_delivered_net, 2),
+        total_qty=int(round(total_delivered_qty)),
+        order_count=1,
+        planned_date=first_snap.delivery_date or date.today(),
+        delivered_at=datetime.utcnow(),
+        note=f"Đơn thực giao cắt từ {clean_num}" + (f" | {payload.note.strip()}" if (payload.note and payload.note.strip()) else ""),
+        created_by=actor,
+    )
+    db.add(settled_do)
+    db.flush()
+    db.add(
+        DeliveryOrderSource(
+            delivery_order_id=settled_do.id,
+            order_number=child_num,
+            order_date=first_snap.order_created_date,
+            customer_code=first_snap.customer_code,
+            customer_name=first_snap.customer_name,
+            amount=round(total_delivered_net, 2),
+            total_qty=int(round(total_delivered_qty)),
+        )
+    )
+
+    # 5. Nếu đơn gốc có DeliveryRequestOrder đã xuất kho -> tạo phiếu trả hàng về kho (PENDING_WAREHOUSE) cho phần hàng trả
+    return_code: str | None = None
+    old_dro = db.scalar(
+        select(DeliveryRequestOrder)
+        .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestOrder.delivery_request_id)
+        .where(
+            func.upper(func.trim(DeliveryRequestOrder.order_number)) == clean_num.upper(),
+            DeliveryRequest.status == "COMPLETED",
+        )
+        .order_by(DeliveryRequestOrder.id.desc())
+        .limit(1)
+    )
+    return_amount_total = max(0.0, round(ctx["total_net_amount"] - total_delivered_net, 2))
+    if old_dro is not None:
+        old_dro.delivery_status = "PARTIAL_DELIVERED"
+        if old_dro.employee_id:
+            from app.crud.debt_ledger import create_delivery_return
+
+            all_prods = db.scalars(select(Product)).all()
+            prod_lookup: dict[str, Product] = {}
+            for p in all_prods:
+                if p.sku:
+                    prod_lookup[p.sku.strip().upper()] = p
+                if getattr(p, "_npp_code", None):
+                    prod_lookup.setdefault(p._npp_code.strip().upper(), p)
+
+            ret_items_payload = []
+            for r in return_rows_data:
+                p_obj = prod_lookup.get(r["sku"])
+                if not p_obj:
+                    continue
+                bpc = max(1, int(p_obj.boxes_per_carton or 1))
+                rq_int = int(round(r["ret_total_qty"]))
+                if rq_int <= 0:
+                    continue
+                line_ret_amt = round(r["orig"]["unit_price"] * r["ret_sale"], 2)
+                ret_items_payload.append({
+                    "product_id": p_obj.id,
+                    "quantity": rq_int,
+                    "cartons": rq_int // bpc if bpc > 1 else 0,
+                    "loose_boxes": rq_int % bpc if bpc > 1 else rq_int,
+                    "unit_price": r["orig"]["unit_price"],
+                    "amount": line_ret_amt,
+                    "reason": f"Giao 1 phần từ {clean_num} -> đơn thực giao {child_num}",
+                    "item_condition": "GOOD",
+                })
+
+            if ret_items_payload:
+                ret_obj = create_delivery_return(
+                    db=db,
+                    delivery_request_id=old_dro.delivery_request_id,
+                    employee_id=old_dro.employee_id,
+                    amount=return_amount_total,
+                    order_id=old_dro.id,
+                    items=ret_items_payload,
+                    restore_stock=True,
+                    note=f"Trả kho giao 1 phần từ {clean_num} (đơn thực giao {child_num})"
+                    + (f" | {payload.note.strip()}" if (payload.note and payload.note.strip()) else ""),
+                    created_by=actor,
+                    auto_receive=False,
+                    settlement_party_type="EMPLOYEE",
+                    settlement_party_id=old_dro.employee_id,
+                    return_type="ORDER_REPLACEMENT",
+                    replacement_order_number=child_num,
+                    commit=False,
+                )
+                return_code = ret_obj.code
+
+    db.commit()
+    return {
+        "source_order_number": clean_num,
+        "delivered_order_number": child_num,
+        "delivery_order_code": do_code,
+        "return_code": return_code,
+        "delivered_qty": round(total_delivered_qty, 4),
+        "return_qty": round(total_return_qty, 4),
+        "delivered_amount": round(total_delivered_net, 2),
+        "return_amount": return_amount_total,
+        "message": (
+            f"Đã chốt giao 1 phần đơn {clean_num} → tạo đơn thực giao {child_num} "
+            f"({total_delivered_qty:g} ĐV · {total_delivered_net:,.0f}đ, sẵn sàng xuất HĐĐT)"
+            + (f" và phiếu trả kho {return_code}" if return_code else "")
+            + "."
+        ),
+    }
+
+
 @router.post("/vinamilk-orders/split")
 def split_vinamilk_order(
     payload: SplitOrderRequest,

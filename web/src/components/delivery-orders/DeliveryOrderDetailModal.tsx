@@ -14,6 +14,7 @@ import {
 import { API_URL, apiFetch } from "@/lib/api";
 import { formatDateTime, formatNumber, splitCartons } from "@/lib/format";
 import { useDistributorContext } from "@/lib/distributor-context";
+import PartialDeliverySettleModal from "@/components/sales/PartialDeliverySettleModal";
 
 const DO_STATUS_LABELS: Record<string, string> = {
   DRAFT: "Mới tạo (Chờ xếp xe)",
@@ -142,6 +143,7 @@ export default function DeliveryOrderDetailModal({
   const [advanceDOs, setAdvanceDOs] = useState<DeliveryOrderRecord[]>([]);
   const [selectedAdvanceId, setSelectedAdvanceId] = useState<string>("");
   const [failReason, setFailReason] = useState("");
+  const [partialSettleOrderNum, setPartialSettleOrderNum] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -977,6 +979,19 @@ export default function DeliveryOrderDetailModal({
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 border-t border-slate-300 bg-slate-100 px-3 py-2">
           <div className="flex flex-wrap items-center gap-2">
+            {["ASSIGNED", "IN_TRANSIT", "PARTIAL_DELIVERED"].includes(record.status) &&
+              record.sources &&
+              record.sources.length > 0 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setPartialSettleOrderNum(record.sources[0].order_number)}
+                  className="inline-flex items-center gap-1 rounded border border-amber-400 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                  title="Nhập SL hàng trả về kho để chốt đơn thực giao & xuất HĐĐT ngay trong ngày"
+                >
+                  Chốt giao 1 phần (Nhập hàng trả)
+                </button>
+              )}
             {record.is_master && ["DRAFT", "ASSIGNED", "IN_TRANSIT"].includes(record.status) && (
               <button
                 type="button"
@@ -1081,6 +1096,17 @@ export default function DeliveryOrderDetailModal({
           </button>
         </div>
       </div>
+
+      <PartialDeliverySettleModal
+        isOpen={Boolean(partialSettleOrderNum)}
+        onClose={() => setPartialSettleOrderNum(null)}
+        orderNumber={partialSettleOrderNum ?? ""}
+        onSuccess={(msg) => {
+          setPartialSettleOrderNum(null);
+          onUpdated(msg);
+          onClose();
+        }}
+      />
     </div>
   );
 }

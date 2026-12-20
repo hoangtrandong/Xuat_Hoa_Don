@@ -92,6 +92,27 @@ def export_orders_to_viettel_sinvoice(
     for c in range(45):
         ws.write(10, c, "")
 
+    def _extract_promo_name(raw_dict: Dict[str, Any], supplier_str: str) -> str:
+        p_code = str(raw_dict.get("Mã CTKM") or raw_dict.get("promotionCode") or "").strip()
+        p_name = str(raw_dict.get("Tên CTKM") or raw_dict.get("promotionName") or "").strip()
+        sup_u = supplier_str.strip().upper()
+        if ("GAUDO" in sup_u or "GAU_DO" in sup_u or "ASIAFOODS" in sup_u or "GẤU ĐỎ" in sup_u) and p_code and not p_name:
+            return p_code
+        return p_name
+
+    def _extract_gross_and_discount(raw_dict: Dict[str, Any], qty_val: float) -> Tuple[float, float]:
+        disc = float(raw_dict.get("Số tiền CK") or raw_dict.get("discountAmount") or 0.0)
+        net_field = float(raw_dict.get("Thành tiền") or 0.0)
+        gross_field = float(raw_dict.get("Giá trị") or raw_dict.get("amount") or raw_dict.get("totalValue") or 0.0)
+        price_val = float(raw_dict.get("Giá bán") or raw_dict.get("unitPrice") or raw_dict.get("price") or 0.0)
+        if gross_field > 0:
+            gross_amt = round(gross_field, 2)
+        elif net_field > 0:
+            gross_amt = round(net_field + disc, 2) if disc > 0 else round(net_field, 2)
+        else:
+            gross_amt = round(qty_val * price_val, 2)
+        return gross_amt, round(disc, 2)
+
     start_row = 10  # Dòng 11 trong Excel (0-indexed: 10)
     current_row = start_row
 
@@ -99,88 +120,99 @@ def export_orders_to_viettel_sinvoice(
         # =========================================================================
         # CHẾ ĐỘ GOM ĐƠN TỰ ĐỘNG CHO KHÁCH LẺ (N ĐƠN -> 1 HÓA ĐƠN TỔNG)
         # =========================================================================
-        # Gom nhóm theo (sku, thuế suất) để không bị trộn lẫn hàng 8% và 10%
-        aggregated_items: Dict[Tuple[str, float], Dict[str, Any]] = defaultdict(lambda: {
+        aggregated_items: Dict[Tuple[str, bool], Dict[str, Any]] = defaultdict(lambda: {
             "item_code": "",
             "item_name": "",
             "item_unit": "",
             "quantity": 0.0,
             "amount_before_tax": 0.0,
-            "unit_price": 0.0,
-            "tax_percentage": float(default_tax),
+            "is_promo": False,
+            "promo_names": [],
         })
 
-        all_order_nums = set()
+        all_order_nums: set[str] = set()
+        total_discount_amt = 0.0
+        discount_promo_names: List[str] = []
+
         for snap in snapshots:
             all_order_nums.add(snap.order_number)
             raw = snap.raw_payload or {}
+            raw_sup = str(raw.get("Nguồn đồng bộ") or raw.get("Nhà cung cấp") or "VINAMILK")
             raw_code = (snap.product_code or "").strip().upper()
             prod = prod_map.get(raw_code)
 
             cqt_sku = prod.sku if prod else raw_code
             cqt_name = prod.name if prod else (snap.product_name or "Hàng hóa")
             cqt_unit = (prod.unit.name if (prod and prod.unit) else None) or raw.get("ĐVT") or "THUNG"
+            promo_name = _extract_promo_name(raw, raw_sup)
 
-            # Xác định thuế suất thực tế của sản phẩm
-            raw_tax = raw.get("Thuế suất") or raw.get("vatRate")
-            if raw_tax is not None:
-                try:
-                    tax_pct = float(str(raw_tax).replace("%", "").strip())
-                except (ValueError, TypeError):
-                    tax_pct = float(prod.vat_rate) if (prod and prod.vat_rate is not None) else float(default_tax)
-            else:
-                tax_pct = float(prod.vat_rate) if (prod and prod.vat_rate is not None) else float(default_tax)
+            qty = float(raw.get("Số lượng") or raw.get("quantity") or 0.0)
+            promo_qty = float(raw.get("Số lượng KM") or raw.get("promotionQuantity") or 0.0)
 
-            # Số lượng và đơn giá
-            qty = float(raw.get("Số lượng") or raw.get("quantity") or 1.0)
-            amount = float(raw.get("Thành tiền") or raw.get("amount") or 0.0)
-            if amount <= 0:
-                price = float(raw.get("Giá bán") or raw.get("price") or 0.0)
-                amount = round(qty * price, 2)
+            if qty > 0:
+                gross_amt, disc_amt = _extract_gross_and_discount(raw, qty)
+                is_zero_promo = gross_amt <= 0
+                agg_key = (cqt_sku, is_zero_promo)
+                agg = aggregated_items[agg_key]
+                agg["item_code"] = cqt_sku
+                agg["item_name"] = cqt_name
+                agg["item_unit"] = cqt_unit
+                agg["quantity"] += qty
+                agg["amount_before_tax"] += gross_amt
+                agg["is_promo"] = is_zero_promo
+                if promo_name and promo_name not in agg["promo_names"]:
+                    agg["promo_names"].append(promo_name)
+                if disc_amt > 0:
+                    total_discount_amt += disc_amt
+                    if promo_name and promo_name not in discount_promo_names:
+                        discount_promo_names.append(promo_name)
 
-            agg_key = (cqt_sku, tax_pct)
-            agg = aggregated_items[agg_key]
-            agg["item_code"] = cqt_sku
-            agg["item_name"] = cqt_name
-            agg["item_unit"] = cqt_unit
-            agg["quantity"] += qty
-            agg["amount_before_tax"] += amount
-            agg["tax_percentage"] = tax_pct
+            if promo_qty > 0:
+                agg_key = (cqt_sku, True)
+                agg = aggregated_items[agg_key]
+                agg["item_code"] = cqt_sku
+                agg["item_name"] = f"{cqt_name} (Hàng khuyến mại không thu tiền)"
+                agg["item_unit"] = cqt_unit
+                agg["quantity"] += promo_qty
+                agg["is_promo"] = True
+                if promo_name and promo_name not in agg["promo_names"]:
+                    agg["promo_names"].append(promo_name)
 
-        note_text = custom_note.strip() or f"Bán lẻ hàng hóa gom theo bảng kê các đơn hàng DMS: {', '.join(sorted(all_order_nums))}"
+        group_label = ", ".join(sorted(all_order_nums)) if all_order_nums else "1"
         retail_address = dist_address or "Việt Nam"
 
-        for idx, item_data in enumerate(aggregated_items.values(), start=1):
+        def _write_agg_common(row_idx: int) -> None:
+            # Cột B (1): group -> Mã đơn hàng
+            ws.write(row_idx, 1, group_label)
+            # Cột D (3): buyerCode -> bỏ trống
+            # Cột E (4): buyerName
+            ws.write(row_idx, 4, "Người mua không lấy hóa đơn")
+            # Cột F (5): buyerAddress
+            ws.write(row_idx, 5, retail_address)
+            # Cột Z (25): payMethod
+            ws.write(row_idx, 25, "TM/CK")
+            # Cột AA (26): payStatus -> để trống
+            # Cột AB (27): currencyCode
+            ws.write(row_idx, 27, "VND")
+            # Cột AC (28): exchangeRate -> bỏ trống
+
+        for item_data in aggregated_items.values():
             sku = item_data["item_code"]
             qty = item_data["quantity"]
-            amount = item_data["amount_before_tax"]
+            amount = round(item_data["amount_before_tax"], 2)
             unit_price = round(amount / qty, 2) if qty > 0 else 0.0
-            tax_pct = item_data["tax_percentage"]
-            tax_amt = round(amount * tax_pct / 100.0, 2)
-            tax_pct_str = str(int(tax_pct)) if tax_pct.is_integer() else str(tax_pct)
+            is_promo_line = bool(item_data["is_promo"]) or unit_price <= 0
 
-            # Cột B (1): group
-            ws.write(current_row, 1, "1")
-            # Cột D (3): buyerCode
-            ws.write(current_row, 3, "KHACH_LE")
-            # Cột E (4): buyerName
-            ws.write(current_row, 4, "Người mua không lấy hóa đơn")
-            # Cột F (5): buyerAddress - lấy địa chỉ động của Nhà phân phối
-            ws.write(current_row, 5, retail_address)
-            # Cột Z (25): payMethod
-            ws.write(current_row, 25, "TM/CK")
-            # Cột AA (26): payStatus
-            ws.write(current_row, 26, "1")
-            # Cột AB (27): currencyCode
-            ws.write(current_row, 27, "VND")
-            # Cột AC (28): exchangeRate
-            ws.write(current_row, 28, 1)
-            # Cột AF (31): selection
-            ws.write(current_row, 31, "1")
+            _write_agg_common(current_row)
+            # Cột AF (31): selection (1: hàng hóa, 5: khuyến mại / 0đ)
+            ws.write(current_row, 31, "5" if is_promo_line else "1")
             # Cột AH (33): itemCode
             ws.write(current_row, 33, sku)
             # Cột AI (34): itemName
             ws.write(current_row, 34, item_data["item_name"])
+            # Cột AJ (35): itemNote -> Tên CTKM
+            if item_data["promo_names"]:
+                ws.write(current_row, 35, "; ".join(item_data["promo_names"]))
             # Cột AM (38): itemUnit
             ws.write(current_row, 38, item_data["item_unit"])
             # Cột AN (39): itemQuantity
@@ -189,13 +221,21 @@ def export_orders_to_viettel_sinvoice(
             ws.write(current_row, 40, unit_price)
             # Cột AP (41): amountBeforeTax
             ws.write(current_row, 41, amount)
-            # Cột AQ (42): taxPercentage
-            ws.write(current_row, 42, tax_pct_str)
-            # Cột AR (43): taxAmount
-            ws.write(current_row, 43, tax_amt)
-            # Cột AS (44): invoiceNote
-            ws.write(current_row, 44, note_text)
+            # Cột AQ (42): taxPercentage -> toàn bộ 8%
+            ws.write(current_row, 42, "8")
+            # Cột AR (43): taxAmount & Cột AS (44): invoiceNote -> bỏ không hiển thị
 
+            current_row += 1
+
+        if round(total_discount_amt, 2) > 0:
+            _write_agg_common(current_row)
+            ws.write(current_row, 31, "3")
+            ws.write(current_row, 33, "CK")
+            ws.write(current_row, 34, "Chiết khấu thương mại")
+            if discount_promo_names:
+                ws.write(current_row, 35, "; ".join(discount_promo_names))
+            ws.write(current_row, 41, round(total_discount_amt, 2))
+            ws.write(current_row, 42, "8")
             current_row += 1
 
     else:
@@ -206,19 +246,22 @@ def export_orders_to_viettel_sinvoice(
         for snap in snapshots:
             orders_dict[snap.order_number].append(snap)
 
-        group_num = 1
         for order_num, order_snaps in orders_dict.items():
             first_snap = order_snaps[0]
             raw_first = first_snap.raw_payload or {}
 
             raw_sup = str(raw_first.get("Nguồn đồng bộ") or raw_first.get("Nhà cung cấp") or "VINAMILK")
-            buyer_code = normalize_vinamilk_customer_code(first_snap.customer_code, raw_sup) or "KH_LE"
+            buyer_code_lookup = normalize_vinamilk_customer_code(first_snap.customer_code, raw_sup) or ""
             buyer_name = (first_snap.customer_name or "").strip() or "Khách hàng"
-            buyer_tax = (raw_first.get("Mã số thuế") or "").strip()
+            buyer_tax = str(raw_first.get("Mã số thuế") or "").strip()
 
             # Phân giải địa chỉ động từ Snapshot -> Customer -> Distributor
-            cust_obj = customer_map.get(buyer_code.upper()) or customer_map.get((first_snap.customer_code or "").strip().upper())
-            buyer_addr = (raw_first.get("Địa chỉ") or raw_first.get("customerAddress") or "").strip()
+            cust_obj = (
+                customer_map.get(buyer_code_lookup.upper())
+                if buyer_code_lookup
+                else None
+            ) or customer_map.get((first_snap.customer_code or "").strip().upper())
+            buyer_addr = str(raw_first.get("Địa chỉ") or raw_first.get("customerAddress") or "").strip()
             if not buyer_addr and cust_obj:
                 if cust_obj.addresses:
                     buyer_addr = cust_obj.addresses[0].address or ""
@@ -227,72 +270,101 @@ def export_orders_to_viettel_sinvoice(
             if not buyer_addr:
                 buyer_addr = dist_address or "Việt Nam"
 
-            buyer_phone = (raw_first.get("Số điện thoại") or "").strip()
+            buyer_phone = str(raw_first.get("Số điện thoại") or "").strip()
             if not buyer_phone and cust_obj and cust_obj.phone:
                 buyer_phone = cust_obj.phone.strip()
 
             if not buyer_tax and cust_obj and cust_obj.tax_code:
                 buyer_tax = cust_obj.tax_code.strip()
 
-            order_note = custom_note.strip() or f"Đơn hàng DMS số {order_num}"
+            buyer_cccd = str(raw_first.get("CCCD") or "").strip()
+            if not buyer_cccd and cust_obj and getattr(cust_obj, "citizen_id", None):
+                buyer_cccd = (cust_obj.citizen_id or "").strip()
+
+            def _write_sep_common(row_idx: int) -> None:
+                # Cột B (1): group -> Mã đơn hàng
+                ws.write(row_idx, 1, order_num)
+                # Cột D (3): buyerCode -> bỏ trống
+                ws.write(row_idx, 4, buyer_name)
+                ws.write(row_idx, 5, buyer_addr)
+                if buyer_phone:
+                    ws.write(row_idx, 6, buyer_phone)
+                if buyer_tax:
+                    ws.write(row_idx, 8, buyer_tax)
+                    ws.write(row_idx, 12, buyer_name)  # buyerLegalName
+                elif buyer_cccd:
+                    ws.write(row_idx, 10, "1")  # Loại giấy tờ: 1 = CCCD
+                    ws.write(row_idx, 11, buyer_cccd)  # Số giấy tờ
+
+                ws.write(row_idx, 25, "TM/CK")
+                # Cột AA (26): payStatus -> để trống
+                ws.write(row_idx, 27, "VND")
+                # Cột AC (28): exchangeRate -> bỏ trống
+
+            order_discount_total = 0.0
+            order_disc_promo_names: List[str] = []
 
             for snap in order_snaps:
                 raw = snap.raw_payload or {}
+                snap_sup = str(raw.get("Nguồn đồng bộ") or raw.get("Nhà cung cấp") or raw_sup)
                 raw_code = (snap.product_code or "").strip().upper()
                 prod = prod_map.get(raw_code)
 
                 cqt_sku = prod.sku if prod else raw_code
                 cqt_name = prod.name if prod else (snap.product_name or "Hàng hóa")
                 cqt_unit = (prod.unit.name if (prod and prod.unit) else None) or raw.get("ĐVT") or "THUNG"
+                promo_name = _extract_promo_name(raw, snap_sup)
 
-                qty = float(raw.get("Số lượng") or raw.get("quantity") or 1.0)
-                amount = float(raw.get("Thành tiền") or raw.get("amount") or 0.0)
-                if amount <= 0:
-                    price = float(raw.get("Giá bán") or raw.get("price") or 0.0)
-                    amount = round(qty * price, 2)
-                unit_price = round(amount / qty, 2) if qty > 0 else 0.0
+                qty = float(raw.get("Số lượng") or raw.get("quantity") or 0.0)
+                promo_qty = float(raw.get("Số lượng KM") or raw.get("promotionQuantity") or 0.0)
 
-                raw_tax = raw.get("Thuế suất") or raw.get("vatRate")
-                if raw_tax is not None:
-                    try:
-                        tax_pct = float(str(raw_tax).replace("%", "").strip())
-                    except (ValueError, TypeError):
-                        tax_pct = float(prod.vat_rate) if (prod and prod.vat_rate is not None) else float(default_tax)
-                else:
-                    tax_pct = float(prod.vat_rate) if (prod and prod.vat_rate is not None) else float(default_tax)
+                if qty > 0:
+                    gross_amt, disc_amt = _extract_gross_and_discount(raw, qty)
+                    unit_price = round(gross_amt / qty, 2) if qty > 0 else 0.0
+                    is_promo_line = unit_price <= 0
 
-                tax_amt = round(amount * tax_pct / 100.0, 2)
-                tax_pct_str = str(int(tax_pct)) if tax_pct.is_integer() else str(tax_pct)
+                    _write_sep_common(current_row)
+                    ws.write(current_row, 31, "5" if is_promo_line else "1")
+                    ws.write(current_row, 33, cqt_sku)
+                    ws.write(current_row, 34, cqt_name)
+                    if promo_name:
+                        ws.write(current_row, 35, promo_name)
+                    ws.write(current_row, 38, cqt_unit)
+                    ws.write(current_row, 39, qty)
+                    ws.write(current_row, 40, unit_price)
+                    ws.write(current_row, 41, gross_amt)
+                    ws.write(current_row, 42, "8")
+                    current_row += 1
 
-                # Ghi dòng
-                ws.write(current_row, 1, str(group_num))
-                ws.write(current_row, 3, buyer_code)
-                ws.write(current_row, 4, buyer_name)
-                ws.write(current_row, 5, buyer_addr)
-                if buyer_phone:
-                    ws.write(current_row, 6, buyer_phone)
-                if buyer_tax:
-                    ws.write(current_row, 8, buyer_tax)
-                    ws.write(current_row, 12, buyer_name)  # buyerLegalName
+                    if disc_amt > 0:
+                        order_discount_total += disc_amt
+                        if promo_name and promo_name not in order_disc_promo_names:
+                            order_disc_promo_names.append(promo_name)
 
-                ws.write(current_row, 25, "TM/CK")
-                ws.write(current_row, 26, "1")
-                ws.write(current_row, 27, "VND")
-                ws.write(current_row, 28, 1)
-                ws.write(current_row, 31, "1")
-                ws.write(current_row, 33, cqt_sku)
-                ws.write(current_row, 34, cqt_name)
-                ws.write(current_row, 38, cqt_unit)
-                ws.write(current_row, 39, qty)
-                ws.write(current_row, 40, unit_price)
-                ws.write(current_row, 41, amount)
-                ws.write(current_row, 42, tax_pct_str)
-                ws.write(current_row, 43, tax_amt)
-                ws.write(current_row, 44, order_note)
+                if promo_qty > 0:
+                    _write_sep_common(current_row)
+                    ws.write(current_row, 31, "5")
+                    ws.write(current_row, 33, cqt_sku)
+                    ws.write(current_row, 34, f"{cqt_name} (Hàng khuyến mại không thu tiền)")
+                    if promo_name:
+                        ws.write(current_row, 35, promo_name)
+                    ws.write(current_row, 38, cqt_unit)
+                    ws.write(current_row, 39, promo_qty)
+                    ws.write(current_row, 40, 0.0)
+                    ws.write(current_row, 41, 0.0)
+                    ws.write(current_row, 42, "8")
+                    current_row += 1
 
+            if round(order_discount_total, 2) > 0:
+                _write_sep_common(current_row)
+                ws.write(current_row, 31, "3")
+                ws.write(current_row, 33, "CK")
+                ws.write(current_row, 34, "Chiết khấu thương mại")
+                if order_disc_promo_names:
+                    ws.write(current_row, 35, "; ".join(order_disc_promo_names))
+                ws.write(current_row, 41, round(order_discount_total, 2))
+                ws.write(current_row, 42, "8")
                 current_row += 1
-
-            group_num += 1
 
     out = BytesIO()
     wb.save(out)

@@ -2534,14 +2534,14 @@ def fetch_asiafoods_orders(
             unit_price = float(line.get("price") or line.get("priceView") or 0)
             gross_amount = float(line.get("amount") or (raw_qty * unit_price))
             disc_amount = float(line.get("discountAmount") or 0)
-            promo_code = str(
+            promo_name = str(
                 line.get("promotionZV")
                 or line.get("programCode")
                 or line.get("promotionOntop")
                 or ""
             ).strip()
             if is_free:
-                free_key = (p_code.upper(), promo_code.upper(), round(raw_qty, 4))
+                free_key = (p_code.upper(), promo_name.upper(), round(raw_qty, 4))
                 if free_key in seen_free_keys:
                     return
                 seen_free_keys.add(free_key)
@@ -2580,8 +2580,8 @@ def fetch_asiafoods_orders(
                 "staffName": staff_name,
                 "deliveryCode": delivery_code,
                 "deliveryName": delivery_name,
-                "promotionCode": promo_code,
-                "promotionName": "",
+                "promotionCode": "",
+                "promotionName": promo_name,
                 "shopCode": shop_code,
                 "convfact": int(line.get("convfact") or 1),
             })

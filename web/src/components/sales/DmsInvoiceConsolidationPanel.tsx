@@ -1427,9 +1427,6 @@ export default function DmsInvoiceConsolidationPanel({
                                             </td>
                                             <td className="px-2 py-1 font-mono font-bold text-amber-800">
                                               CK
-                                              <span className="ml-1.5 rounded bg-amber-200/80 px-1 text-[9px] font-bold text-amber-900">
-                                                Chiết khấu
-                                              </span>
                                             </td>
                                             <td className="px-2 py-1 font-semibold text-amber-900">
                                               Chiết khấu thương mại

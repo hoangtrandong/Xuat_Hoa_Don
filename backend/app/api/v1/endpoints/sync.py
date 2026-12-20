@@ -26,7 +26,7 @@ from app.core.database import get_db
 from app.services.vinamilk_sales_summary import build_sales_summary
 from app.models.customer import Company, Customer, Store
 from app.models.employee import Employee
-from app.models.inventory import DeliveryRequest, DeliveryRequestOrder
+from app.models.inventory import DeliveryOrder, DeliveryOrderSource, DeliveryRequest, DeliveryRequestOrder
 from app.models.multi_tenant_invoice import Distributor, DistributorSupplierConfig
 from app.models.product import DistributorProduct, Product
 from app.models.promotion import Promotion, PromotionRule
@@ -326,6 +326,147 @@ def _apply_scoped_states(
                 snapshot.warehouse_updated = True
 
 
+def _is_cancelled_status_text(val: str | None) -> bool:
+    s = (val or "").strip().lower()
+    if not s:
+        return False
+    return "hủy" in s or "huy" in s or "cancel" in s
+
+
+def _is_delivered_status_text(val: str | None) -> bool:
+    s = (val or "").strip().lower()
+    if not s:
+        return False
+    if "1 phần" in s or "một phần" in s or "partial" in s or "thất bại" in s or "fail" in s:
+        return False
+    return s in ("đã giao", "đã giao hàng", "đã giao thành công", "delivered") or "giao thành công" in s
+
+
+def _get_order_replacement_block_reason(db: Session, order_number: str) -> str | None:
+    """Kiểm tra đơn hàng có thuộc diện cấm thay thế (đã giao thành công hoặc đã hủy) hay không."""
+    clean_num = (order_number or "").strip()
+    if not clean_num:
+        return None
+    upper_num = clean_num.upper()
+
+    # 1. Kiểm tra trạng thái giao hàng trên DeliveryRequestOrder (Phiếu xuất kho)
+    has_delivered_dro = db.scalar(
+        select(DeliveryRequestOrder.id)
+        .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestOrder.delivery_request_id)
+        .where(
+            func.upper(func.trim(DeliveryRequestOrder.order_number)) == upper_num,
+            DeliveryRequest.status == "COMPLETED",
+            DeliveryRequestOrder.delivery_status == "DELIVERED",
+        )
+        .limit(1)
+    )
+    if has_delivered_dro is not None:
+        return f"Không thể gán thay thế cho đơn {clean_num} vì đơn này đã giao thành công."
+
+    # 2. Kiểm tra trạng thái giao hàng trên DeliveryOrder (Lệnh giao hàng DO)
+    has_delivered_do = db.scalar(
+        select(DeliveryOrder.id)
+        .join(DeliveryOrderSource, DeliveryOrderSource.delivery_order_id == DeliveryOrder.id)
+        .where(
+            func.upper(func.trim(DeliveryOrderSource.order_number)) == upper_num,
+            DeliveryOrder.status == "DELIVERED",
+        )
+        .limit(1)
+    )
+    if has_delivered_do is not None:
+        return f"Không thể gán thay thế cho đơn {clean_num} vì đơn này đã giao thành công."
+
+    # 3. Kiểm tra đơn gốc đã bị hủy do gộp đơn (MERGE)
+    merge_reps = db.scalars(
+        select(VinamilkOrderReplacement.replaced_order_number).where(
+            VinamilkOrderReplacement.replacement_type == "MERGE"
+        )
+    ).all()
+    for rep_old in merge_reps:
+        parts = [p.strip().upper() for p in (rep_old or "").split(",") if p.strip()]
+        if upper_num in parts:
+            return f"Không thể gán thay thế cho đơn {clean_num} vì đơn này đã bị hủy (đã gộp đơn)."
+
+    # 4. Kiểm tra trạng thái trên VinamilkOrderSnapshot (DMS)
+    snap_statuses = db.execute(
+        select(VinamilkOrderSnapshot.status, VinamilkOrderSnapshot.processing_status).where(
+            func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == upper_num
+        )
+    ).all()
+    for st, proc_st in snap_statuses:
+        if _is_cancelled_status_text(st) or _is_cancelled_status_text(proc_st):
+            return f"Không thể gán thay thế cho đơn {clean_num} vì đơn này đã bị hủy."
+        if _is_delivered_status_text(st) or _is_delivered_status_text(proc_st):
+            return f"Không thể gán thay thế cho đơn {clean_num} vì đơn này đã giao thành công."
+
+    return None
+
+
+def _get_non_replaceable_order_numbers(db: Session, candidate_numbers: list[str]) -> set[str]:
+    """Trả về tập các mã đơn (UPPER) đang ở trạng thái Đã giao thành công hoặc Đã hủy để lọc khỏi dropdown chọn đơn thay thế."""
+    upper_candidates = [c.strip().upper() for c in candidate_numbers if (c or "").strip()]
+    if not upper_candidates:
+        return set()
+    blocked: set[str] = set()
+
+    # 1. Đã giao thành công trên DeliveryRequestOrder
+    delivered_dros = db.scalars(
+        select(DeliveryRequestOrder.order_number)
+        .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestOrder.delivery_request_id)
+        .where(
+            func.upper(func.trim(DeliveryRequestOrder.order_number)).in_(upper_candidates),
+            DeliveryRequest.status == "COMPLETED",
+            DeliveryRequestOrder.delivery_status == "DELIVERED",
+        )
+    ).all()
+    blocked.update((n or "").strip().upper() for n in delivered_dros if n)
+
+    # 2. Đã giao thành công trên DeliveryOrder (DO)
+    delivered_dos = db.scalars(
+        select(DeliveryOrderSource.order_number)
+        .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderSource.delivery_order_id)
+        .where(
+            func.upper(func.trim(DeliveryOrderSource.order_number)).in_(upper_candidates),
+            DeliveryOrder.status == "DELIVERED",
+        )
+    ).all()
+    blocked.update((n or "").strip().upper() for n in delivered_dos if n)
+
+    # 3. Đơn gốc bị hủy do gộp đơn (MERGE)
+    merge_reps = db.scalars(
+        select(VinamilkOrderReplacement.replaced_order_number).where(
+            VinamilkOrderReplacement.replacement_type == "MERGE"
+        )
+    ).all()
+    cand_set = set(upper_candidates)
+    for rep_old in merge_reps:
+        for p in (rep_old or "").split(","):
+            pu = p.strip().upper()
+            if pu and pu in cand_set:
+                blocked.add(pu)
+
+    # 4. Đơn đã hủy hoặc đã giao thành công trên VinamilkOrderSnapshot
+    snap_rows = db.execute(
+        select(
+            VinamilkOrderSnapshot.order_number,
+            VinamilkOrderSnapshot.status,
+            VinamilkOrderSnapshot.processing_status,
+        ).where(func.upper(func.trim(VinamilkOrderSnapshot.order_number)).in_(upper_candidates))
+    ).all()
+    for o_num, st, proc_st in snap_rows:
+        if not o_num:
+            continue
+        if (
+            _is_cancelled_status_text(st)
+            or _is_cancelled_status_text(proc_st)
+            or _is_delivered_status_text(st)
+            or _is_delivered_status_text(proc_st)
+        ):
+            blocked.add(o_num.strip().upper())
+
+    return blocked
+
+
 def _update_order_replacement(
     db: Session,
     new_order_number: str,
@@ -363,6 +504,10 @@ def _update_order_replacement(
     )
     if replaced_exists is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy đơn hàng được thay thế trong dữ liệu đã đồng bộ.")
+
+    block_reason = _get_order_replacement_block_reason(db, replaced_order_number)
+    if block_reason:
+        raise HTTPException(status_code=400, detail=block_reason)
 
     relationships = {
         order: replaced
@@ -3158,7 +3303,14 @@ def list_vinamilk_order_options(
     query = select(VinamilkOrderSnapshot.order_number).where(VinamilkOrderSnapshot.order_number.is_not(None))
     if search.strip():
         query = query.where(VinamilkOrderSnapshot.order_number.ilike(f"%{search.strip()}%"))
-    order_numbers = db.scalars(query.distinct().order_by(VinamilkOrderSnapshot.order_number.desc()).limit(limit)).all()
+    # Lấy dư ứng viên để sau khi lọc bỏ đơn đã giao thành công / đơn hủy vẫn đủ limit
+    raw_candidates = db.scalars(
+        query.distinct().order_by(VinamilkOrderSnapshot.order_number.desc()).limit(min(limit * 4, 400))
+    ).all()
+    blocked_upper = _get_non_replaceable_order_numbers(db, [c for c in raw_candidates if c])
+    order_numbers = [
+        num for num in raw_candidates if num and num.strip().upper() not in blocked_upper
+    ][:limit]
     return {"order_numbers": order_numbers}
 
 

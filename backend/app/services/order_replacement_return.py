@@ -14,6 +14,8 @@ from app.crud.npp import NppDirectory, canonical_product_id
 from app.models.employee import Employee
 from app.models.finance import DeliveryReturn, DeliveryReturnItem
 from app.models.inventory import (
+    DeliveryOrder,
+    DeliveryOrderSource,
     DeliveryRequest,
     DeliveryRequestOrder,
     DeliveryRequestOrderItem,
@@ -318,6 +320,38 @@ def get_old_order_replacement_context(
             "old_order": _serialize_old_order(old_dro),
         }
 
+    # Chặn nếu đơn đã giao thành công trên Lệnh giao hàng (DO) hoặc đã bị hủy trên DMS
+    ord_upper = (old_dro.order_number or "").strip().upper()
+    if ord_upper:
+        has_delivered_do = db.scalar(
+            select(DeliveryOrder.id)
+            .join(DeliveryOrderSource, DeliveryOrderSource.delivery_order_id == DeliveryOrder.id)
+            .where(
+                func.upper(func.trim(DeliveryOrderSource.order_number)) == ord_upper,
+                DeliveryOrder.status == "DELIVERED",
+            )
+            .limit(1)
+        )
+        if has_delivered_do is not None:
+            return {
+                "eligible": False,
+                "reason": "Đơn hàng đã giao thành công, không được phép gán thay thế.",
+                "old_order": _serialize_old_order(old_dro),
+            }
+        snap_statuses = db.execute(
+            select(VinamilkOrderSnapshot.status, VinamilkOrderSnapshot.processing_status).where(
+                func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == ord_upper
+            )
+        ).all()
+        for st, proc_st in snap_statuses:
+            s_low = f"{st or ''} {proc_st or ''}".lower()
+            if "hủy" in s_low or "huy" in s_low or "cancel" in s_low:
+                return {
+                    "eligible": False,
+                    "reason": "Đơn hàng đã bị hủy, không được phép gán thay thế.",
+                    "old_order": _serialize_old_order(old_dro),
+                }
+
     if old_dro.payment_status == "RETURNED":
         return {
             "eligible": False,
@@ -354,6 +388,29 @@ def preview_replacement_return(
         errors.append("Đơn hàng cũ chưa ở trạng thái ĐÃ XUẤT KHO (Phiếu xuất chưa hoàn tất).")
     if old_dro.delivery_status in ("DELIVERED", "RETURNED_ALL"):
         errors.append(f"Đơn hàng cũ đang ở trạng thái {old_dro.delivery_status}, không thể lập lệnh thay thế trả hàng.")
+    old_ord_upper = (old_dro.order_number or "").strip().upper()
+    if old_ord_upper:
+        has_delivered_do = db.scalar(
+            select(DeliveryOrder.id)
+            .join(DeliveryOrderSource, DeliveryOrderSource.delivery_order_id == DeliveryOrder.id)
+            .where(
+                func.upper(func.trim(DeliveryOrderSource.order_number)) == old_ord_upper,
+                DeliveryOrder.status == "DELIVERED",
+            )
+            .limit(1)
+        )
+        if has_delivered_do is not None:
+            errors.append("Đơn hàng cũ đã giao thành công, không được phép gán thay thế.")
+        snap_statuses = db.execute(
+            select(VinamilkOrderSnapshot.status, VinamilkOrderSnapshot.processing_status).where(
+                func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == old_ord_upper
+            )
+        ).all()
+        if any(
+            ("hủy" in f"{st or ''} {proc_st or ''}".lower() or "huy" in f"{st or ''} {proc_st or ''}".lower() or "cancel" in f"{st or ''} {proc_st or ''}".lower())
+            for st, proc_st in snap_statuses
+        ):
+            errors.append("Đơn hàng cũ đã bị hủy, không được phép gán thay thế.")
     if old_dro.order_number.strip().upper() == new_ord_num.upper():
         errors.append("Đơn hàng mới không thể trùng với đơn hàng cũ.")
     if not old_dro.employee_id:

@@ -240,6 +240,7 @@ def consolidate_dms_orders_for_invoicing(
 
     # Loại bỏ các đơn đã bị hủy, đơn gốc đã bị tách/gộp/thay thế (SPLIT, MERGE, PARTIAL_RETURN)
     # và đơn DMS đánh lại đã khớp bù với các đơn con đã giao (RECONCILE_REPLACED) để chống xuất trùng HĐĐT.
+    partial_return_new_orders_upper: set[str] = set()
     if snapshots:
         from app.models.vinamilk import VinamilkOrderReplacement
 
@@ -250,6 +251,9 @@ def consolidate_dms_orders_for_invoicing(
                 for old_part in (rep.replaced_order_number or "").split(","):
                     if old_part.strip():
                         excluded_by_replacement.add(old_part.strip().upper())
+                if rtype == "PARTIAL_RETURN" and rep.new_order_number:
+                    # Đơn mới thay thế giao 1 phần đã giao thực tế (hàng xuất theo đơn cũ) -> đủ điều kiện xuất HĐĐT
+                    partial_return_new_orders_upper.add(rep.new_order_number.strip().upper())
             elif rtype == "RECONCILE_REPLACED" and rep.new_order_number:
                 excluded_by_replacement.add(rep.new_order_number.strip().upper())
 
@@ -313,6 +317,9 @@ def consolidate_dms_orders_for_invoicing(
             for o_num in dro_nums:
                 if o_num:
                     delivered_orders_upper.add(o_num.strip().upper())
+
+        # Đơn mới thay thế giao 1 phần (PARTIAL_RETURN) đã giao thực tế bằng hàng xuất từ đơn cũ
+        delivered_orders_upper |= partial_return_new_orders_upper
 
         snapshots = [
             s

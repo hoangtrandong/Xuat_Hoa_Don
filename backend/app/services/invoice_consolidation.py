@@ -1006,7 +1006,7 @@ def consolidate_dms_orders_for_invoicing(
                 grp["items_acc"][promo_key] = {
                     "product_code": cqt_sku,
                     "source_product_code": prod.sku if prod else raw_prod_code,
-                    "product_name": f"{cqt_name} (Hàng khuyến mại không thu tiền)",
+                    "product_name": cqt_name,
                     "unit_name": cqt_unit,
                     "source_unit": pres["source_unit"],
                     "conversion_num": conv_num,

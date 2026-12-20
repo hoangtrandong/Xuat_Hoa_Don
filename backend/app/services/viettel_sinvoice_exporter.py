@@ -171,7 +171,7 @@ def export_orders_to_viettel_sinvoice(
                 agg_key = (cqt_sku, True)
                 agg = aggregated_items[agg_key]
                 agg["item_code"] = cqt_sku
-                agg["item_name"] = f"{cqt_name} (Hàng khuyến mại không thu tiền)"
+                agg["item_name"] = cqt_name
                 agg["item_unit"] = cqt_unit
                 agg["quantity"] += promo_qty
                 agg["is_promo"] = True
@@ -345,7 +345,7 @@ def export_orders_to_viettel_sinvoice(
                     _write_sep_common(current_row)
                     ws.write(current_row, 31, "5")
                     ws.write(current_row, 33, cqt_sku)
-                    ws.write(current_row, 34, f"{cqt_name} (Hàng khuyến mại không thu tiền)")
+                    ws.write(current_row, 34, cqt_name)
                     if promo_name:
                         ws.write(current_row, 35, promo_name)
                     ws.write(current_row, 38, cqt_unit)

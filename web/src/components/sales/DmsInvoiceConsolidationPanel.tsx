@@ -1462,7 +1462,7 @@ export default function DmsInvoiceConsolidationPanel({
                                 <tfoot className="border-t border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-700">
                                   <tr>
                                     <td colSpan={6} className="px-2 py-1.5 text-right uppercase tracking-wide text-slate-600">
-                                      Tổng cộng nhóm (sau CK — khớp thực thu DMS)
+                                      Tổng cộng nhóm
                                     </td>
                                     <td className="px-2 py-1.5 text-center font-bold text-slate-800 whitespace-nowrap">
                                       {(() => {

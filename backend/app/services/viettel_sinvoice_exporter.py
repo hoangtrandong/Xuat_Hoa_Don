@@ -210,8 +210,8 @@ def export_orders_to_viettel_sinvoice(
             ws.write(current_row, 33, sku)
             # Cột AI (34): itemName
             ws.write(current_row, 34, item_data["item_name"])
-            # Cột AJ (35): itemNote -> Tên CTKM
-            if item_data["promo_names"]:
+            # Cột AJ (35): itemNote -> chỉ hiển thị Tên CTKM cho dòng hàng KM (và dòng CK bên dưới)
+            if is_promo_line and item_data["promo_names"]:
                 ws.write(current_row, 35, "; ".join(item_data["promo_names"]))
             # Cột AM (38): itemUnit
             ws.write(current_row, 38, item_data["item_unit"])
@@ -327,7 +327,7 @@ def export_orders_to_viettel_sinvoice(
                     ws.write(current_row, 31, "5" if is_promo_line else "1")
                     ws.write(current_row, 33, cqt_sku)
                     ws.write(current_row, 34, cqt_name)
-                    if promo_name:
+                    if is_promo_line and promo_name:
                         ws.write(current_row, 35, promo_name)
                     ws.write(current_row, 38, cqt_unit)
                     ws.write(current_row, 39, qty)

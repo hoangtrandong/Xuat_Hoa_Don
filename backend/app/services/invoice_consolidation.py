@@ -1427,10 +1427,11 @@ def _build_viettel_sinvoice_xls(
             ws.write(current_row, 31, "5" if is_promo_line else "1")
             ws.write(current_row, 33, it["product_code"])
             ws.write(current_row, 34, it["product_name"])
-            # Cột 35 (AJ): Ghi chú hàng hóa (itemNote) -> hiển thị Tên chương trình khuyến mại
-            item_promo_note = (it.get("promotion_name") or "").strip()
-            if item_promo_note:
-                ws.write(current_row, 35, item_promo_note)
+            # Cột 35 (AJ): Ghi chú hàng hóa (itemNote) -> chỉ hiển thị Tên CTKM cho dòng hàng KM (và dòng CK bên dưới)
+            if is_promo_line:
+                item_promo_note = (it.get("promotion_name") or "").strip()
+                if item_promo_note:
+                    ws.write(current_row, 35, item_promo_note)
             ws.write(current_row, 38, it["unit_name"])
             ws.write(current_row, 39, qty)
             ws.write(current_row, 40, line_unit_price)

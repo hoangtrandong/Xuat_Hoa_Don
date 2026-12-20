@@ -270,7 +270,7 @@ export default function PartialDeliverySettleModal({
               </div>
 
               <div className="border-b border-sky-100 bg-sky-50/60 px-3 py-2 text-[11px] font-bold uppercase text-sky-800">
-                Thủ kho nhập SL trả về kho → Hệ thống tự tính SL thực giao · Kế toán sửa lại tiền CK nếu đổi bậc chiết khấu
+                Nhập 2 chiều: gõ SL Thực giao (theo ảnh NVGH) hoặc SL Trả kho (cột còn lại tự tính) · Kế toán sửa tiền CK nếu đổi bậc chiết khấu
               </div>
 
               <div className="overflow-x-auto">
@@ -283,7 +283,7 @@ export default function PartialDeliverySettleModal({
                       <th className="px-2 py-1.5 text-center">SL Xuất (Bán/KM)</th>
                       <th className="px-2 py-1.5 text-center w-28">SL Trả bán</th>
                       <th className="px-2 py-1.5 text-center w-24">SL Trả KM</th>
-                      <th className="px-2 py-1.5 text-center">SL Thực giao</th>
+                      <th className="px-2 py-1.5 text-center w-28">SL Thực giao</th>
                       <th className="px-2 py-1.5 text-right w-32">CK thực tế (đ)</th>
                       <th className="px-2 py-1.5 text-right">Thực thu (đ)</th>
                     </tr>
@@ -355,11 +355,43 @@ export default function PartialDeliverySettleModal({
                             className={`${inputCls} text-center`}
                           />
                         </td>
-                        <td className="px-2 py-1.5 text-center font-bold text-emerald-700">
-                          {formatNumber(r.delivSale)}
-                          {r.delivPromo > 0 && (
-                            <span className="ml-1 text-[10px]">+{formatNumber(r.delivPromo)} KM</span>
-                          )}
+                        <td className="px-2 py-1.5">
+                          <div className="flex flex-col gap-1">
+                            <input
+                              type="number"
+                              min={0}
+                              max={r.ln.sale_qty}
+                              step="any"
+                              disabled={!ctx.eligible || r.ln.sale_qty <= 0}
+                              value={r.delivSale}
+                              onChange={(e) => {
+                                const val = Math.max(0, Math.min(r.ln.sale_qty, Number(e.target.value) || 0));
+                                const nextRet = Math.max(0, Math.round((r.ln.sale_qty - val) * 10000) / 10000);
+                                updateLine(r.ln.product_code, { return_sale_qty: String(nextRet) });
+                              }}
+                              className={`${inputCls} text-center font-bold text-emerald-700`}
+                              title="Nhập trực tiếp SL thực giao (SL trả kho tự động trừ ngược)"
+                            />
+                            {r.ln.promo_qty > 0 && (
+                              <div className="flex items-center gap-1">
+                                <span className="text-[9px] font-semibold text-emerald-700">KM:</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={r.ln.promo_qty}
+                                  step="any"
+                                  disabled={!ctx.eligible}
+                                  value={r.delivPromo}
+                                  onChange={(e) => {
+                                    const val = Math.max(0, Math.min(r.ln.promo_qty, Number(e.target.value) || 0));
+                                    const nextRet = Math.max(0, Math.round((r.ln.promo_qty - val) * 10000) / 10000);
+                                    updateLine(r.ln.product_code, { return_promo_qty: String(nextRet) });
+                                  }}
+                                  className={`${inputCls} text-center text-[10px] font-semibold text-emerald-700`}
+                                />
+                              </div>
+                            )}
+                          </div>
                         </td>
                         <td className="px-2 py-1.5">
                           <input

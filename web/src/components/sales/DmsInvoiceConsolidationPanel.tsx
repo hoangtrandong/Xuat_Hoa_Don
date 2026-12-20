@@ -1459,6 +1459,38 @@ export default function DmsInvoiceConsolidationPanel({
                                     );
                                   })()}
                                 </tbody>
+                                <tfoot className="border-t border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-700">
+                                  <tr>
+                                    <td colSpan={6} className="px-2 py-1.5 text-right uppercase tracking-wide text-slate-600">
+                                      Tổng cộng nhóm (sau CK — khớp thực thu DMS)
+                                    </td>
+                                    <td className="px-2 py-1.5 text-center font-bold text-slate-800 whitespace-nowrap">
+                                      {(() => {
+                                        const saleQty = grp.items.reduce(
+                                          (s, it) => s + (!it.is_promo ? Number(it.quantity || 0) : 0),
+                                          0
+                                        );
+                                        const promoQty = grp.items.reduce(
+                                          (s, it) => s + (it.is_promo ? Number(it.quantity || 0) : 0),
+                                          0
+                                        );
+                                        return promoQty > 0
+                                          ? `${formatNumber(saleQty)} + ${formatNumber(promoQty)} KM`
+                                          : formatNumber(saleQty);
+                                      })()}
+                                    </td>
+                                    <td className="px-2 py-1.5 text-right text-slate-400">—</td>
+                                    <td className="px-2 py-1.5 text-right font-bold text-slate-800">
+                                      {formatNumber(grp.subtotal_before_tax)}
+                                    </td>
+                                    <td className="px-2 py-1.5 text-center font-semibold text-slate-600">
+                                      {formatNumber(grp.vat_amount)}
+                                    </td>
+                                    <td className="px-2 py-1.5 text-right text-[11px] font-bold text-emerald-700">
+                                      {formatNumber(grp.total_payment)}
+                                    </td>
+                                  </tr>
+                                </tfoot>
                               </table>
                             </div>
                           </td>

@@ -361,7 +361,7 @@ export default function WarehouseReceiveReturnModal({
 
           {/* Items Table */}
           <div className="border-b border-sky-100 bg-sky-50/60 px-3 py-2 text-[11px] font-bold uppercase text-sky-800 dark:border-slate-700 dark:bg-slate-800/80 dark:text-sky-300">
-            Danh sách sản phẩm yêu cầu trả về kho ({record.items.length} dòng) · Thủ kho có thể chọn lại Vị trí nhập kho &amp; Mã Lô / HSD mới
+            Danh sách sản phẩm yêu cầu trả về kho ({record.items.length} dòng)
           </div>
 
           <div className="overflow-x-auto px-3 py-2.5">

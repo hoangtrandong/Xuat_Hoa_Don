@@ -4426,7 +4426,7 @@ def confirm_partial_delivery_settle(
 
     # 2. Tạo VinamilkOrderSnapshot cho đơn thực giao (child_num)
     first_snap = snaps[0]
-    for row in delivered_rows_data:
+    for row_idx, row in enumerate(delivered_rows_data, start=1):
         tmpl = snap_template_by_sku.get(row["sku"], first_snap)
         new_payload = dict(tmpl.raw_payload) if isinstance(tmpl.raw_payload, dict) else {}
         new_payload["Số đơn hàng"] = child_num
@@ -4444,8 +4444,11 @@ def confirm_partial_delivery_settle(
 
         db.add(
             VinamilkOrderSnapshot(
-                sync_run_id=tmpl.sync_run_id,
+                remote_key=hashlib.sha256(
+                    f"PARTIAL_DELIV|{child_num}|{row['sku']}|{row_idx}".encode()
+                ).hexdigest(),
                 order_number=child_num,
+                original_order_number=clean_num,
                 order_created_date=tmpl.order_created_date,
                 delivery_date=tmpl.delivery_date or date.today(),
                 customer_code=tmpl.customer_code,
@@ -4456,8 +4459,9 @@ def confirm_partial_delivery_settle(
                 processing_status="Đã duyệt đơn",
                 distributor_code=tmpl.distributor_code,
                 sync_source=tmpl.sync_source,
-                synced_from=tmpl.synced_from,
-                synced_to=tmpl.synced_to,
+                synced_from=tmpl.synced_from or date.today(),
+                synced_to=tmpl.synced_to or date.today(),
+                performed_by=actor,
                 is_synthetic=True,
                 raw_payload=new_payload,
             )
@@ -4542,6 +4546,7 @@ def confirm_partial_delivery_settle(
     if old_dro is not None:
         old_dro.delivery_status = "PARTIAL_DELIVERED"
         if old_dro.employee_id:
+            from app.core.quantity import split_carton_qty
             from app.crud.debt_ledger import create_delivery_return
 
             all_prods = db.scalars(select(Product)).all()
@@ -4557,16 +4562,16 @@ def confirm_partial_delivery_settle(
                 p_obj = prod_lookup.get(r["sku"])
                 if not p_obj:
                     continue
-                bpc = max(1, int(p_obj.boxes_per_carton or 1))
                 rq_int = int(round(r["ret_total_qty"]))
                 if rq_int <= 0:
                     continue
+                cartons, loose_boxes = split_carton_qty(rq_int, p_obj.boxes_per_carton)
                 line_ret_amt = round(r["orig"]["unit_price"] * r["ret_sale"], 2)
                 ret_items_payload.append({
                     "product_id": p_obj.id,
                     "quantity": rq_int,
-                    "cartons": rq_int // bpc if bpc > 1 else 0,
-                    "loose_boxes": rq_int % bpc if bpc > 1 else rq_int,
+                    "cartons": cartons,
+                    "loose_boxes": loose_boxes,
                     "unit_price": r["orig"]["unit_price"],
                     "amount": line_ret_amt,
                     "reason": f"Giao 1 phần từ {clean_num} -> đơn thực giao {child_num}",

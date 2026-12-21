@@ -5714,9 +5714,25 @@ def _build_manual_order_snapshots(
     total_value = 0.0
     snapshots: list[VinamilkOrderSnapshot] = []
 
+    # Nguồn quy cách & ĐVT chuẩn từ bảng distributor_products (Single Source of Truth theo GEMINI.md)
+    line_sku_keys = {line.product_code.strip().upper() for line in payload.lines if line.product_code.strip()}
+    dp_by_sku: dict[str, DistributorProduct] = {}
+    if line_sku_keys:
+        for dp in db.scalars(
+            select(DistributorProduct).where(
+                func.upper(func.trim(DistributorProduct.distributor_sku)).in_(line_sku_keys)
+            )
+        ).all():
+            k = (dp.distributor_sku or "").strip().upper()
+            if k and k not in dp_by_sku:
+                dp_by_sku[k] = dp
+
     for line_idx, line in enumerate(payload.lines, start=1):
-        product = products[line.product_code.strip().upper()]
-        boxes_per_carton = max(int(product.boxes_per_carton or 1), 1)
+        sku_upper = line.product_code.strip().upper()
+        product = products[sku_upper]
+        dp_row = dp_by_sku.get(sku_upper)
+        dp_bpc = int(dp_row.boxes_per_carton or 1) if dp_row and dp_row.boxes_per_carton else 1
+        boxes_per_carton = dp_bpc if dp_bpc > 1 else max(int(product.boxes_per_carton or 1), 1)
         if line.cartons is not None and line.boxes is not None:
             expected_quantity = line.boxes if boxes_per_carton <= 1 else line.cartons * boxes_per_carton + line.boxes
             if boxes_per_carton > 1 and line.boxes >= boxes_per_carton:
@@ -5725,6 +5741,14 @@ def _build_manual_order_snapshots(
                 raise HTTPException(status_code=400, detail=f"Số lượng quy đổi của {product.sku} không khớp thùng/hộp.")
         if line.unit_price is not None:
             price = float(line.unit_price)
+        elif dp_row is not None and float(dp_row.unit_price or 0) > 0:
+            dp_price = float(dp_row.unit_price)
+            dp_unit_upper = (dp_row.unit or "").strip().upper()
+            price = (
+                round(dp_price / boxes_per_carton, 2)
+                if boxes_per_carton > 1 and dp_unit_upper in ("THUNG", "THÙNG", "CARTON", "CTN")
+                else dp_price
+            )
         else:
             raw_base_price = float(product.base_price or 0)
             raw_unit_upper = (getattr(product.unit, "name", None) or "").strip().upper()
@@ -5890,7 +5914,8 @@ def _build_manual_order_snapshots(
                 )
         discount = min(discount, value)
         total_value += value - discount
-        unit_name = (product.unit.code if product.unit else "") or ""
+        dp_unit_clean = (dp_row.unit or "").strip() if dp_row else ""
+        unit_name = dp_unit_clean or (product.unit.code if product.unit else "") or ""
         raw = {
             "Số đơn hàng gốc": "",
             "Số đơn hàng": order_number,

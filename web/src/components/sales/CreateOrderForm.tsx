@@ -243,11 +243,12 @@ export default function CreateOrderForm({
           apiFetch(`${API_URL}/inventory/warehouses/`),
           apiFetch(`${API_URL}/auth/me`),
           apiFetch(`${API_URL}/employees/?status=active&limit=1000`),
+          apiFetch(`${API_URL}/product-groups/distributor-products`),
         ];
         if (editOrderNumber) {
           requests.push(apiFetch(`${API_URL}/sync/vinamilk-orders/manual/${encodeURIComponent(editOrderNumber)}`));
         }
-        const [custRes, prodRes, unitRes, whRes, meRes, empRes, editRes] = await Promise.all(requests);
+        const [custRes, prodRes, unitRes, whRes, meRes, empRes, dmsProdRes, editRes] = await Promise.all(requests);
         if (!custRes.ok) throw new Error("Không thể tải danh sách khách hàng.");
         if (!prodRes.ok) throw new Error("Không thể tải Danh sách SKU.");
         if (!whRes.ok) throw new Error("Không thể tải danh sách kho.");
@@ -261,6 +262,7 @@ export default function CreateOrderForm({
         const whRows = (await whRes.json()) as Array<{ id: number; name: string }>;
         const me = meRes.ok ? ((await meRes.json()) as CurrentUser) : null;
         const empRows = empRes.ok ? ((await empRes.json()) as EmployeeOption[]) : [];
+        const dmsProdRows = dmsProdRes.ok ? ((await dmsProdRes.json()) as Array<Record<string, unknown>>) : [];
         const editDetail = editOrderNumber && editRes ? ((await editRes.json()) as ManualOrderDetailResponse) : null;
         if (cancelled) return;
         // NVBH mac dinh = nhan vien gan voi tai khoan dang dang nhap.
@@ -294,18 +296,38 @@ export default function CreateOrderForm({
             storeName: String(row.store_name ?? ""),
             salesRoute: String(row.store_route ?? ""),
           }));
+        const dmsBySku = new Map<string, Record<string, unknown>>();
+        for (const dp of dmsProdRows) {
+          const code = String(dp.distributor_sku ?? "").trim().toUpperCase();
+          if (code && !dmsBySku.has(code)) dmsBySku.set(code, dp);
+        }
         const loadedProducts: SystemProduct[] = prodRows
           .filter((row) => row.status !== "inactive")
-          .map((row) => ({
-            id: Number(row.id),
-            sku: String(row.sku ?? ""),
-            nppCode: String(row.npp_code ?? row.sku ?? ""),
-            name: String(row.name ?? ""),
-            unit: unitName.get(Number(row.unit_id)) ?? "",
-            supplier: String(row.supplier ?? ""),
-            basePrice: Number(row.base_price ?? 0),
-            boxesPerCarton: Math.max(1, Number(row.boxes_per_carton ?? 1)),
-          }));
+          .map((row) => {
+            const sku = String(row.sku ?? "");
+            const nppCode = String(row.npp_code ?? row.sku ?? "");
+            const dp = dmsBySku.get(sku.trim().toUpperCase()) ?? dmsBySku.get(nppCode.trim().toUpperCase());
+            const legacyUnit = unitName.get(Number(row.unit_id)) ?? "";
+            const dmsUnit = dp ? String(dp.unit ?? "").trim() : "";
+            const dmsBpc = dp ? Number(dp.boxes_per_carton ?? 0) : 0;
+            const bpc = dmsBpc > 1 ? dmsBpc : Math.max(1, Number(row.boxes_per_carton ?? 1));
+            const dmsPrice = dp ? Number(dp.unit_price ?? 0) : 0;
+            const legacyPrice = Number(row.base_price ?? 0);
+            const resolvedPrice =
+              dmsPrice > 0
+                ? defaultUnitPricePerBaseUnit(dmsPrice, dmsUnit || legacyUnit, bpc)
+                : defaultUnitPricePerBaseUnit(legacyPrice, legacyUnit, bpc);
+            return {
+              id: Number(row.id),
+              sku,
+              nppCode,
+              name: (dp && String(dp.distributor_product_name ?? "").trim()) || String(row.name ?? ""),
+              unit: dmsUnit || legacyUnit,
+              supplier: (dp && String(dp.supplier ?? "").trim()) || String(row.supplier ?? ""),
+              basePrice: resolvedPrice,
+              boxesPerCarton: bpc,
+            };
+          });
         setCustomers(loadedCustomers);
         setProducts(loadedProducts);
         setWarehouses(whRows.map((w) => ({ id: w.id, name: w.name })));

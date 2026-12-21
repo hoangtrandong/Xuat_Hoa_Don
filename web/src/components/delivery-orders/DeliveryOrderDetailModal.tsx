@@ -624,17 +624,18 @@ export default function DeliveryOrderDetailModal({
                   <span className="text-slate-500 dark:text-slate-400">
                     ({formatNumber(s.total_qty)} SP · {formatNumber(s.amount)})
                   </span>
-                  {["ASSIGNED", "IN_TRANSIT", "PARTIAL_DELIVERED"].includes(record.status) && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setPartialSettleOrderNum(s.order_number)}
-                      className="ml-1 rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-500/50 dark:bg-amber-950/50 dark:text-amber-300"
-                      title={`Chốt giao 1 phần / Trả toàn bộ riêng cho đơn ${s.order_number}`}
-                    >
-                      Chốt SL
-                    </button>
-                  )}
+                  {["ASSIGNED", "IN_TRANSIT", "PARTIAL_DELIVERED"].includes(record.status) &&
+                    !(record.status === "PARTIAL_DELIVERED" && record.partial_settled && record.sources.length === 1) && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setPartialSettleOrderNum(s.order_number)}
+                        className="ml-1 rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-500/50 dark:bg-amber-950/50 dark:text-amber-300"
+                        title={`Chốt giao 1 phần / Trả toàn bộ riêng cho đơn ${s.order_number}`}
+                      >
+                        Chốt SL
+                      </button>
+                    )}
                 </div>
               ))}
             </div>

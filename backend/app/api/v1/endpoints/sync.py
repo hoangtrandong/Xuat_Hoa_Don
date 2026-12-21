@@ -4699,10 +4699,10 @@ def _revert_partial_delivery_settle(
     if not clean_num:
         raise HTTPException(status_code=400, detail="Số đơn hàng không hợp lệ.")
 
-    # 1. Tìm bản ghi SPLIT liên kết giữa đơn gốc và đơn thực giao con (-TT*)
+    # 1. Tìm bản ghi SPLIT hoặc PARTIAL_RETURN liên kết giữa đơn gốc và đơn thực giao/đơn thay thế
     rep = db.scalar(
         select(VinamilkOrderReplacement).where(
-            VinamilkOrderReplacement.replacement_type == "SPLIT",
+            VinamilkOrderReplacement.replacement_type.in_(("SPLIT", "PARTIAL_RETURN")),
             or_(
                 func.upper(func.trim(VinamilkOrderReplacement.new_order_number)) == clean_num.upper(),
                 func.upper(func.trim(VinamilkOrderReplacement.replaced_order_number)) == clean_num.upper(),
@@ -4712,9 +4712,10 @@ def _revert_partial_delivery_settle(
     if rep is None:
         raise HTTPException(
             status_code=404,
-            detail=f"Không tìm thấy dữ liệu chốt giao 1 phần cho đơn {clean_num}.",
+            detail=f"Không tìm thấy dữ liệu chốt giao 1 phần / thay thế cho đơn {clean_num}.",
         )
 
+    rep_type_upper = (rep.replacement_type or "").strip().upper()
     child_num = rep.new_order_number.strip()
     source_num = (rep.replaced_order_number or "").strip()
 
@@ -4779,14 +4780,18 @@ def _revert_partial_delivery_settle(
         db.execute(delete(DeliveryOrderSource).where(DeliveryOrderSource.delivery_order_id == s_do.id))
         db.delete(s_do)
 
-    # 5. Xóa liên kết SPLIT và snapshot đơn thực giao con
+    # 5. Xóa liên kết SPLIT/PARTIAL_RETURN; chỉ xóa snapshot đơn con nếu là đơn cắt tổng hợp (SPLIT + is_synthetic)
     db.delete(rep)
-    db.execute(
-        delete(VinamilkOrderSnapshot).where(
-            func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == child_num.upper(),
-            VinamilkOrderSnapshot.is_synthetic.is_(True),
+    deleted_synthetic: list[str] = []
+    if rep_type_upper == "SPLIT":
+        res_del = db.execute(
+            delete(VinamilkOrderSnapshot).where(
+                func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == child_num.upper(),
+                VinamilkOrderSnapshot.is_synthetic.is_(True),
+            )
         )
-    )
+        if res_del.rowcount:
+            deleted_synthetic.append(child_num)
 
     # 6. Khôi phục DO gốc & DeliveryRequestOrder gốc từ PARTIAL_DELIVERED về IN_TRANSIT
     orig_dos = list(
@@ -4814,14 +4819,15 @@ def _revert_partial_delivery_settle(
     db.commit()
     return {
         "reverted_orders": [child_num],
-        "deleted_synthetic_orders": [child_num],
+        "deleted_synthetic_orders": deleted_synthetic,
         "restored_orders": [source_num],
         "deleted_do_codes": deleted_do_codes,
         "cancelled_return_codes": cancelled_return_codes,
         "message": (
-            f"Đã hoàn tác chốt giao 1 phần đơn {source_num} (xóa {child_num}"
+            f"Đã hoàn tác chốt giao 1 phần đơn {source_num} "
+            + (f"(xóa đơn cắt {child_num}" if deleted_synthetic else f"(gỡ liên kết đơn thay thế {child_num}")
             + (f", hủy phiếu trả kho {', '.join(cancelled_return_codes)}" if cancelled_return_codes else "")
-            + "). Anh có thể chốt lại số lượng mới."
+            + "). Anh có thể chốt lại số lượng hoặc gán đơn thay thế mới."
         ),
     }
 

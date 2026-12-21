@@ -106,7 +106,6 @@ export default function WarehouseReceiveReturnModal({
   const [prevRecordId, setPrevRecordId] = useState<number | null>(null);
   const [rows, setRows] = useState<Record<number, ReceiveEditRow>>({});
   const [locations, setLocations] = useState<WarehouseLocationOption[]>([]);
-  const [restoreStock, setRestoreStock] = useState(true);
   const [warehouseNote, setWarehouseNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [resolvingItemId, setResolvingItemId] = useState<number | null>(null);
@@ -131,7 +130,6 @@ export default function WarehouseReceiveReturnModal({
         };
       }
       setRows(init);
-      setRestoreStock(true);
       setWarehouseNote("");
       setError("");
     }
@@ -214,7 +212,7 @@ export default function WarehouseReceiveReturnModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           items: itemsPayload,
-          restore_stock: restoreStock,
+          restore_stock: true,
           note: warehouseNote.trim() || undefined,
         }),
       });
@@ -564,30 +562,17 @@ export default function WarehouseReceiveReturnModal({
 
             {/* Warehouse Confirmation Options */}
             {isPending ? (
-              <div className="mt-3 grid gap-2 border-t border-slate-200 pt-2.5 sm:grid-cols-2 dark:border-slate-700">
-                <div>
-                  <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
-                    Ghi chú của thủ kho khi nhận hàng
-                  </label>
-                  <input
-                    type="text"
-                    value={warehouseNote}
-                    onChange={(e) => setWarehouseNote(e.target.value)}
-                    placeholder="VD: Đã kiểm đếm đủ hàng, nhập vào vị trí A1..."
-                    className={inputCls}
-                  />
-                </div>
-                <div className="flex items-end pb-1">
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
-                    <input
-                      type="checkbox"
-                      checked={restoreStock}
-                      onChange={(e) => setRestoreStock(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
-                    />
-                    <span>Tự động cộng tồn kho vào Vị trí / Lô đã chọn</span>
-                  </label>
-                </div>
+              <div className="mt-3 border-t border-slate-200 pt-2.5 dark:border-slate-700">
+                <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                  Ghi chú của thủ kho khi nhận hàng
+                </label>
+                <input
+                  type="text"
+                  value={warehouseNote}
+                  onChange={(e) => setWarehouseNote(e.target.value)}
+                  placeholder="VD: Đã kiểm đếm đủ hàng, nhập vào vị trí A1..."
+                  className={inputCls}
+                />
               </div>
             ) : (
               <div className="mt-3 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300">

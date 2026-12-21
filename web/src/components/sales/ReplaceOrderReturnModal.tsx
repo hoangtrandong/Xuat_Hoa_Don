@@ -175,8 +175,11 @@ export default function ReplaceOrderReturnModal({
   useEffect(() => {
     if (!open) return;
     const initOrd = (initialOrderNumber || "").trim();
-    void fetchOldOrders(initOrd, initOrd || null);
-    void fetchNewOrders(initOrd, null, initOrd || null);
+    const t = setTimeout(() => {
+      void fetchOldOrders(initOrd, initOrd || null);
+      void fetchNewOrders(initOrd, null, initOrd || null);
+    }, 0);
+    return () => clearTimeout(t);
   }, [open, initialOrderNumber, fetchOldOrders, fetchNewOrders]);
 
   useEffect(() => {

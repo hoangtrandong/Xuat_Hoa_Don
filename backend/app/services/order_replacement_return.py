@@ -720,6 +720,27 @@ def create_replacement_return(
     # Chuyển đơn cũ sang trạng thái Giao 1 phần ngay khi xác nhận thay thế
     locked_old.delivery_status = "PARTIAL_DELIVERED"
 
+    # Đồng bộ trạng thái DO gốc (nếu là DO đơn -> PARTIAL_DELIVERED; nếu DO tổng nhiều NCC -> giữ nguyên DO tổng, chỉ ghi chú)
+    orig_dos = list(
+        db.scalars(
+            select(DeliveryOrder)
+            .join(DeliveryOrderSource, DeliveryOrderSource.delivery_order_id == DeliveryOrder.id)
+            .where(func.upper(func.trim(DeliveryOrderSource.order_number)) == old_order_num.upper())
+        ).all()
+    )
+    for orig_do in orig_dos:
+        src_cnt = db.scalar(
+            select(func.count(DeliveryOrderSource.id)).where(
+                DeliveryOrderSource.delivery_order_id == orig_do.id
+            )
+        ) or 0
+        if src_cnt <= 1:
+            if orig_do.status in ("DRAFT", "ASSIGNED", "IN_TRANSIT"):
+                orig_do.status = "PARTIAL_DELIVERED"
+        else:
+            tag = f"Đơn {old_order_num} thay thế bởi {canonical_new_num}"
+            orig_do.note = f"{orig_do.note} | {tag}" if orig_do.note else tag
+
     # Tự động hủy DO nháp (DRAFT) của đơn mới thay thế (nếu đã tự sinh khi đồng bộ) để tránh xuất trùng kho
     try:
         from app.services.delivery_order_service import cancel_draft_dos_for_order

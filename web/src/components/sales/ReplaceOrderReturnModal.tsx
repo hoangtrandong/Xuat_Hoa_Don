@@ -81,16 +81,19 @@ interface ReplaceOrderReturnModalProps {
   open: boolean;
   onClose: () => void;
   onCreated: (createdCode: string) => void;
+  initialOrderNumber?: string | null;
 }
 
 const inputCls =
-  "w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:bg-slate-100";
+  "w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500";
 
 export default function ReplaceOrderReturnModal({
   open,
   onClose,
   onCreated,
+  initialOrderNumber,
 }: ReplaceOrderReturnModalProps) {
+  const [sessionKey, setSessionKey] = useState("");
   const [oldSearch, setOldSearch] = useState("");
   const [oldOrders, setOldOrders] = useState<EligibleOldOrder[]>([]);
   const [loadingOld, setLoadingOld] = useState(false);
@@ -107,7 +110,21 @@ export default function ReplaceOrderReturnModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  const fetchOldOrders = useCallback(async (q: string) => {
+  const nextSessionKey = open ? `OPEN:${initialOrderNumber || ""}` : "";
+  if (nextSessionKey !== sessionKey) {
+    setSessionKey(nextSessionKey);
+    if (open) {
+      setError("");
+      setSelectedOld(null);
+      setSelectedNew(null);
+      setPreview(null);
+      setNote("");
+      setOldSearch("");
+      setNewSearch("");
+    }
+  }
+
+  const fetchOldOrders = useCallback(async (q: string, autoPickOrderNum?: string | null) => {
     setLoadingOld(true);
     try {
       const res = await apiFetch(
@@ -116,6 +133,11 @@ export default function ReplaceOrderReturnModal({
       if (!res.ok) throw new Error("Không thể tải danh sách đơn cũ đã xuất kho.");
       const data: EligibleOldOrder[] = await res.json();
       setOldOrders(data);
+      if (autoPickOrderNum) {
+        const targetUp = autoPickOrderNum.trim().toUpperCase();
+        const exact = data.find((o) => o.order_number.trim().toUpperCase() === targetUp);
+        if (exact) setSelectedOld(exact);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Lỗi tải danh sách đơn cũ.");
     } finally {
@@ -123,40 +145,42 @@ export default function ReplaceOrderReturnModal({
     }
   }, []);
 
-  const fetchNewOrders = useCallback(async (q: string, customerCode?: string | null) => {
-    setLoadingNew(true);
-    try {
-      const params = new URLSearchParams({ limit: "40" });
-      if (q.trim()) params.set("search", q.trim());
-      if (customerCode && customerCode.trim()) params.set("customer_code", customerCode.trim());
-      const res = await apiFetch(
-        `${API_URL}/delivery-returns/eligible-new-orders?${params.toString()}`
-      );
-      if (!res.ok) throw new Error("Không thể tải danh sách đơn mới DMS.");
-      const data: EligibleNewOrder[] = await res.json();
-      setNewOrders(data);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Lỗi tải danh sách đơn mới.");
-    } finally {
-      setLoadingNew(false);
-    }
-  }, []);
+  const fetchNewOrders = useCallback(
+    async (q: string, customerCode?: string | null, autoPickOrderNum?: string | null) => {
+      setLoadingNew(true);
+      try {
+        const params = new URLSearchParams({ limit: "40" });
+        if (q.trim()) params.set("search", q.trim());
+        if (customerCode && customerCode.trim()) params.set("customer_code", customerCode.trim());
+        const res = await apiFetch(
+          `${API_URL}/delivery-returns/eligible-new-orders?${params.toString()}`
+        );
+        if (!res.ok) throw new Error("Không thể tải danh sách đơn mới DMS.");
+        const data: EligibleNewOrder[] = await res.json();
+        setNewOrders(data);
+        if (autoPickOrderNum) {
+          const targetUp = autoPickOrderNum.trim().toUpperCase();
+          const exact = data.find((o) => o.order_number.trim().toUpperCase() === targetUp);
+          if (exact) setSelectedNew(exact);
+        }
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Lỗi tải danh sách đơn mới.");
+      } finally {
+        setLoadingNew(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (!open) return;
-    setError("");
-    setSelectedOld(null);
-    setSelectedNew(null);
-    setPreview(null);
-    setNote("");
-    setOldSearch("");
-    setNewSearch("");
-    void fetchOldOrders("");
-    void fetchNewOrders("", null);
-  }, [open, fetchOldOrders, fetchNewOrders]);
+    const initOrd = (initialOrderNumber || "").trim();
+    void fetchOldOrders(initOrd, initOrd || null);
+    void fetchNewOrders(initOrd, null, initOrd || null);
+  }, [open, initialOrderNumber, fetchOldOrders, fetchNewOrders]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || oldSearch === "") return;
     const t = setTimeout(() => {
       void fetchOldOrders(oldSearch);
     }, 250);
@@ -165,6 +189,7 @@ export default function ReplaceOrderReturnModal({
 
   useEffect(() => {
     if (!open) return;
+    if (newSearch === "" && !selectedOld?.customer_code) return;
     const t = setTimeout(() => {
       void fetchNewOrders(newSearch, selectedOld?.customer_code ?? null);
     }, 250);
@@ -173,7 +198,6 @@ export default function ReplaceOrderReturnModal({
 
   useEffect(() => {
     if (!open || !selectedOld || !selectedNew) {
-      setPreview(null);
       return;
     }
     let cancelled = false;

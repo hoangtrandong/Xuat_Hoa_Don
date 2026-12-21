@@ -39,6 +39,7 @@ import FullOrderVarianceModal, {
 import OrderDetailReplacementPanel from "@/components/sales/OrderDetailReplacementPanel";
 import ReconcileReplacedOrderModal from "@/components/sales/ReconcileReplacedOrderModal";
 import PartialDeliverySettleModal from "@/components/sales/PartialDeliverySettleModal";
+import ReplaceOrderReturnModal from "@/components/sales/ReplaceOrderReturnModal";
 import OrderSyncProgressPanel, {
   type SyncProgressLogEntry,
   type SyncProgressState,
@@ -608,6 +609,7 @@ export default function SalesOrdersPage() {
   const [editingReplacement, setEditingReplacement] = useState<ReplacementEditForm | null>(null);
   const [reconcileModalOrder, setReconcileModalOrder] = useState<string | null>(null);
   const [partialSettleModalOrder, setPartialSettleModalOrder] = useState<string | null>(null);
+  const [replaceReturnModalOrder, setReplaceReturnModalOrder] = useState<string | null>(null);
   const [undoingReconcileOrder, setUndoingReconcileOrder] = useState<string | null>(null);
   const [replacementOptions, setReplacementOptions] = useState<string[]>([]);
   const [isSavingReplacement, setIsSavingReplacement] = useState(false);
@@ -4946,11 +4948,29 @@ return Array.from(map.values());
                 ))}
               </select>
             </label>
+            <div className="rounded-lg border-2 border-sky-400 bg-sky-50 p-3 space-y-2 dark:border-sky-500/60 dark:bg-sky-950/40">
+              <p className="text-xs leading-relaxed text-sky-950 dark:text-sky-100">
+                <strong>Quy trình chính — NVBH đã đánh lại đơn mới trên DMS?</strong>{" "}
+                Chọn đơn cũ (đã xuất kho) và đơn mới (NVBH vừa đánh lại) → hệ thống tự hủy DO nháp của đơn mới, đối chiếu chênh lệch từng SKU, tự sinh phiếu trả kho chờ Thủ kho nhận và khớp giảm công nợ NVGH (0đ lệch CK).
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetOrd = editingReplacement.newOrderNumber;
+                  setEditingReplacement(null);
+                  setReplaceReturnModalOrder(targetOrd);
+                }}
+                className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+              >
+                <RefreshCw size={13} />
+                Gán đơn mới thay thế đơn cũ &amp; Tạo phiếu trả kho
+              </button>
+            </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2 dark:border-amber-500/40 dark:bg-amber-950/35">
                 <p className="text-xs leading-relaxed text-amber-900 dark:text-amber-200">
-                  <strong>Khách nhận 1 phần hoặc trả toàn bộ / hủy 1 NCC?</strong>{" "}
-                  Nhập SL thực giao hoặc SL trả kho (hoặc bấm Trả toàn bộ 100%) → tự cắt đơn thực giao / hủy đơn con và sinh phiếu trả kho chờ Thủ kho kiểm nhận.
+                  <strong>Dự phòng — Trả toàn bộ 100% / Hủy 1 NCC hoặc chưa có đơn mới?</strong>{" "}
+                  Nhập SL thực giao / SL trả kho (hoặc bấm Trả toàn bộ 100%) → tự cắt đơn thực giao / hủy đơn con và sinh phiếu trả kho.
                 </p>
                 <button
                   type="button"
@@ -4966,7 +4986,7 @@ return Array.from(map.values());
               </div>
               <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 space-y-2 dark:border-emerald-500/40 dark:bg-emerald-950/35">
                 <p className="text-xs leading-relaxed text-emerald-900 dark:text-emerald-200">
-                  <strong>Đơn DMS đánh lại cho các đơn đã giao (Ngày 2)?</strong>{" "}
+                  <strong>Khớp đơn DMS đánh lại cho các đơn đã chốt giao (Ngày 2)?</strong>{" "}
                   Khớp bù 1–N (A1 + A2...) để đối chiếu từng SKU, tự hủy DO nháp và tránh xuất trùng kho / hóa đơn.
                 </p>
                 <button
@@ -5019,6 +5039,16 @@ return Array.from(map.values());
         orderNumber={partialSettleModalOrder ?? ""}
         onSuccess={(msg) => {
           setToast(msg);
+          void loadLocalOrders();
+        }}
+      />
+
+      <ReplaceOrderReturnModal
+        open={Boolean(replaceReturnModalOrder)}
+        onClose={() => setReplaceReturnModalOrder(null)}
+        initialOrderNumber={replaceReturnModalOrder}
+        onCreated={(code) => {
+          setToast(`Đã gán đơn thay thế & tạo phiếu trả hàng về kho ${code} (Chờ thủ kho kiểm nhận).`);
           void loadLocalOrders();
         }}
       />

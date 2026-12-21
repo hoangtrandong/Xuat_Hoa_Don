@@ -267,9 +267,6 @@ class DistributorProduct(Base):
     supplier: Mapped[str] = mapped_column(String(100), default="")
     unit: Mapped[str | None] = mapped_column(String(30), default="HOP")
     unit_price: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
-    cost_price: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
-    barcode: Mapped[str | None] = mapped_column(String(60), nullable=True)
-    reorder_level: Mapped[int] = mapped_column(Integer, default=20)
     boxes_per_carton: Mapped[int] = mapped_column(Integer, default=1)
     sales_manager_codes: Mapped[str | None] = mapped_column(Text, nullable=True)
     company_id: Mapped[int | None] = mapped_column(ForeignKey("companies.id", ondelete="SET NULL"), nullable=True)
@@ -281,6 +278,18 @@ class DistributorProduct(Base):
     invoice_product: Mapped[Optional["InvoiceProduct"]] = relationship(
         back_populates="dms_products", foreign_keys=[invoice_product_id]
     )
+
+    @property
+    def cost_price(self) -> float:
+        return 0.0
+
+    @property
+    def barcode(self) -> str | None:
+        return None
+
+    @property
+    def reorder_level(self) -> int:
+        return 20
 
     @property
     def sku(self) -> str:

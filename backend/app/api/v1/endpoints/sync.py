@@ -2669,19 +2669,6 @@ def list_local_vinamilk_orders(
                 products_by_sku.setdefault(key, product)
                 if product.distributor_product_name and key not in dist_product_name_by_code:
                     dist_product_name_by_code[key] = product.distributor_product_name.strip()
-        try:
-            dp_rows = db.execute(
-                select(DistributorProduct.dms_code, DistributorProduct.dms_name).where(
-                    func.upper(DistributorProduct.dms_code).in_(product_codes)
-                )
-            ).all()
-            for dp_code, dp_name in dp_rows:
-                k = (dp_code or "").strip().upper()
-                nm = (dp_name or "").strip()
-                if k and nm and k not in dist_product_name_by_code:
-                    dist_product_name_by_code[k] = nm
-        except Exception:
-            pass
 
     order_delivery_status: dict[str, str] = {}
     delivery_assignments: dict[tuple[str, date | None], dict[str, str]] = defaultdict(dict)

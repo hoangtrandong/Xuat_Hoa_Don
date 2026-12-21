@@ -59,16 +59,11 @@ def upgrade() -> None:
     insp = sa.inspect(bind)
     existing_tables = set(insp.get_table_names())
 
-    # 1. Add compatibility inventory columns to distributor_products
-    _add_column_if_missing("distributor_products", sa.Column("cost_price", sa.Numeric(14, 2), nullable=False, server_default="0"))
-    _add_column_if_missing("distributor_products", sa.Column("barcode", sa.String(60), nullable=True))
-    _add_column_if_missing("distributor_products", sa.Column("reorder_level", sa.Integer(), nullable=False, server_default="20"))
-
+    # 1. Backfill any legacy `products` rows that do not yet exist in `distributor_products`
+    #    Match by normalized npp_code or sku.
     if "products" not in existing_tables:
         return
 
-    # 2. Backfill any legacy `products` rows that do not yet exist in `distributor_products`
-    #    Match by normalized npp_code or sku.
     if dialect == "postgresql":
         op.execute(
             sa.text(
@@ -84,9 +79,6 @@ def upgrade() -> None:
                     supplier,
                     unit,
                     unit_price,
-                    cost_price,
-                    barcode,
-                    reorder_level,
                     boxes_per_carton,
                     company_id,
                     status,
@@ -104,9 +96,6 @@ def upgrade() -> None:
                     COALESCE(p.supplier, ''),
                     COALESCE(NULLIF(p.internal_unit, ''), u.code, 'HOP'),
                     COALESCE(p.base_price, 0),
-                    COALESCE(p.cost_price, 0),
-                    p.barcode,
-                    COALESCE(p.reorder_level, 20),
                     GREATEST(COALESCE(p.boxes_per_carton, 1), 1),
                     NULL,
                     COALESCE(p.status, 'active'),

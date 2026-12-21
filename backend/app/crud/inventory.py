@@ -358,7 +358,7 @@ def get_stock_levels(
             sa_literal(None).label("category_id"),
             sa_literal(None).label("category_name"),
             func.coalesce(DistributorProduct.unit, "HOP").label("unit"),
-            DistributorProduct.reorder_level,
+            sa_literal(20).label("reorder_level"),
             func.coalesce(lot_subquery.c.lot_qty, 0).label("on_hand"),
             func.coalesce(lot_subquery.c.locked_qty, 0).label("locked_qty"),
             func.coalesce(reserved_subquery.c.reserved_qty, 0).label("reserved_qty"),

@@ -979,7 +979,7 @@ export default function DeliveryOrderDetailModal({
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 border-t border-slate-300 bg-slate-100 px-3 py-2">
           <div className="flex flex-wrap items-center gap-2">
-            {["ASSIGNED", "IN_TRANSIT", "PARTIAL_DELIVERED"].includes(record.status) &&
+            {["ASSIGNED", "IN_TRANSIT"].includes(record.status) &&
               record.sources &&
               record.sources.length > 0 && (
                 <button
@@ -987,11 +987,16 @@ export default function DeliveryOrderDetailModal({
                   disabled={busy}
                   onClick={() => setPartialSettleOrderNum(record.sources[0].order_number)}
                   className="inline-flex items-center gap-1 rounded border border-amber-400 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
-                  title="Nhập SL hàng trả về kho để chốt đơn thực giao & xuất HĐĐT ngay trong ngày"
+                  title="Nhập SL hàng trả về kho (hoặc trả toàn bộ 100%) để chốt đơn thực giao & tạo phiếu trả kho"
                 >
-                  Chốt giao 1 phần (Nhập hàng trả)
+                  Chốt giao 1 phần / Trả toàn bộ
                 </button>
               )}
+            {record.status === "PARTIAL_DELIVERED" && (
+              <span className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-300">
+                Đã chốt giao 1 phần / Đã hủy DO gốc
+              </span>
+            )}
             {record.is_master && ["DRAFT", "ASSIGNED", "IN_TRANSIT"].includes(record.status) && (
               <button
                 type="button"

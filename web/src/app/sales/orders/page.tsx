@@ -3087,7 +3087,7 @@ return Array.from(map.values());
             </span>
           );
         }
-        if (text === "Đã duyệt đơn" || text === "Đã cập nhật kho" || text === "Đã trả") {
+        if (text === "Đã giao" || text === "Đã duyệt đơn" || text === "Đã cập nhật kho" || text === "Đã trả") {
           const label = text === "Đã cập nhật kho" ? "Đã duyệt đơn" : text;
           return (
             <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">

@@ -2797,10 +2797,15 @@ def list_local_vinamilk_orders(
             order_note = None
 
         is_merged_source = order_num.strip().upper() in merged_source_orders
+        is_partial_settled_child = bool(
+            isinstance(row.raw_payload, dict) and row.raw_payload.get("_partial_delivery_from")
+        )
 
         # Tình trạng xuất kho / duyệt đơn từ Yêu cầu xuất hàng (DeliveryRequest)
         d_status = None if is_merged_source else order_delivery_status.get(order_num.upper())
-        if not d_status and rep_order:
+        if is_partial_settled_child:
+            d_status = "Đã giao"
+        elif not d_status and rep_order:
             for old_part in [p.strip().upper() for p in rep_order.split(",") if p.strip()]:
                 if old_part in order_delivery_status:
                     d_status = order_delivery_status[old_part]
@@ -2834,6 +2839,8 @@ def list_local_vinamilk_orders(
         clean_raw_proc = "" if (raw_proc.upper().startswith("NCC:") or raw_proc == "Đã cập nhật kho") else raw_proc
         if is_merged_source:
             proc_status = "Đã Hủy"
+        elif is_partial_settled_child:
+            proc_status = "Đã giao"
         elif rep_type == "RECONCILE_REPLACED" and rep_order:
             proc_status = "Đã khớp đơn giao"
         elif rep_type == "PARTIAL_RETURN" and rep_order:
@@ -2923,6 +2930,15 @@ def list_local_vinamilk_orders(
             **delivery_assignments.get((order_num.strip().upper(), None), {}),
             **delivery_assignments.get((order_num.strip().upper(), row.order_created_date), {}),
         }
+        if not assigned_employees and rep_order:
+            for old_part in [p.strip().upper() for p in rep_order.split(",") if p.strip()]:
+                inherited = {
+                    **delivery_assignments.get((old_part, None), {}),
+                    **delivery_assignments.get((old_part, row.order_created_date), {}),
+                }
+                if inherited:
+                    assigned_employees = inherited
+                    break
         manual_code = str(row.raw_payload.get("Mã NVGH") or "").strip() if row.is_synthetic else ""
         manual_name = str(row.raw_payload.get("Tên NVGH") or "").strip() if row.is_synthetic else ""
         if manual_code and (replacement_type_for.get(order_num) not in ("SPLIT", "MERGE") or not assigned_employees):

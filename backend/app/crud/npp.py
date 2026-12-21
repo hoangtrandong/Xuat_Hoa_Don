@@ -1,58 +1,58 @@
-"""Quy đổi SKU của công ty sang mã NPP nội bộ.
+"""Quy đổi mã sản phẩm DMS sang bản ghi đại diện (canonical distributor_product_id).
 
-Tồn kho, giữ chỗ và xuất kho đều lưu theo sản phẩm đại diện của nhóm SKU dùng chung
-(mã NPP). Mọi điểm đầu vào nhận SKU phải đi qua `canonical_product_id`.
+Tồn kho, giữ chỗ và xuất kho đều lưu theo 1 bản ghi đại diện (MIN id theo distributor_sku)
+trong bảng `distributor_products` để tránh chia đôi tồn kho khi 1 SKU gắn nhiều công ty quản lý.
 """
-from sqlalchemy import select, text
+
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.models.product import Product, ProductGroup, ProductGroupItem
+from app.models.product import DistributorProduct
 
 
 def npp_eager_options():
-    """Eager-load chain để Product.npp_code / npp_name không gây N+1."""
-    return selectinload(Product.group_items).selectinload(ProductGroupItem.group).selectinload(
-        ProductGroup.company_links
-    )
+    """Eager-load invoice_product trên DistributorProduct để tránh N+1."""
+    return selectinload(DistributorProduct.invoice_product)
 
 
 def canonical_product_id(db: Session, product_id: int) -> int:
-    product = db.get(Product, product_id)
-    if not product:
+    dp = db.get(DistributorProduct, product_id)
+    if not dp:
         raise ValueError(f"Không tìm thấy sản phẩm {product_id}.")
-    representative_id = db.scalar(
-        select(ProductGroup.representative_product_id)
-        .join(ProductGroupItem, ProductGroupItem.product_group_id == ProductGroup.id)
-        .where(ProductGroupItem.product_id == product_id)
-    )
-    if representative_id is None:
+    sku_upper = (dp.distributor_sku or "").strip().upper()
+    if not sku_upper:
         return product_id
-    return representative_id
+    rep_id = db.scalar(
+        select(func.min(DistributorProduct.id)).where(
+            func.upper(func.trim(DistributorProduct.distributor_sku)) == sku_upper
+        )
+    )
+    return int(rep_id) if rep_id is not None else product_id
 
 
 class NppDirectory:
-    """Bảng tra cứu mã NPP, nạp bằng hai truy vấn để dùng cho danh sách lớn."""
+    """Bảng tra cứu mã SP DMS đại diện (canonical) nạp bằng 1 truy vấn duy nhất."""
 
     def __init__(self, db: Session):
         self.rep_of: dict[int, int] = {}
         self.labels: dict[int, tuple[str, str]] = {}
-        rows = db.execute(text(
-            "SELECT pgi.product_id, pg.id AS group_id, pg.name, pg.representative_product_id AS rep_id, "
-            "rp.sku AS rep_sku "
-            "FROM product_group_items pgi "
-            "JOIN product_groups pg ON pg.id = pgi.product_group_id "
-            "JOIN products rp ON rp.id = pg.representative_product_id"
-        )).all()
-        codes = {
-            row.product_group_id: row.code
-            for row in db.execute(text(
-                "SELECT product_group_id, MIN(distributor_sku) AS code FROM product_group_companies "
-                "WHERE distributor_sku IS NOT NULL AND distributor_sku <> '' GROUP BY product_group_id"
-            )).all()
-        }
-        for row in rows:
-            self.rep_of[row.product_id] = row.rep_id
-            self.labels[row.rep_id] = (codes.get(row.group_id) or row.rep_sku, row.name)
+        rows = db.execute(
+            select(
+                DistributorProduct.id,
+                DistributorProduct.distributor_sku,
+                DistributorProduct.distributor_product_name,
+            ).order_by(DistributorProduct.id.asc())
+        ).all()
+        first_by_sku: dict[str, tuple[int, str, str]] = {}
+        for dp_id, sku, name in rows:
+            sku_clean = (sku or "").strip()
+            sku_key = sku_clean.upper()
+            name_clean = (name or "").strip() or sku_clean
+            if sku_key not in first_by_sku:
+                first_by_sku[sku_key] = (dp_id, sku_clean, name_clean)
+            rep_id, rep_sku, rep_name = first_by_sku[sku_key]
+            self.rep_of[dp_id] = rep_id
+            self.labels[rep_id] = (rep_sku, rep_name)
 
     def canonical(self, product_id: int) -> int | None:
         return self.rep_of.get(product_id)

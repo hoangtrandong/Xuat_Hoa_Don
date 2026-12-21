@@ -238,31 +238,27 @@ export default function CreateOrderForm({
       try {
         const requests: Array<Promise<Response>> = [
           apiFetch(`${API_URL}/customers/?limit=5000`),
-          apiFetch(`${API_URL}/products/?limit=10000`),
-          apiFetch(`${API_URL}/products/units/`),
+          apiFetch(`${API_URL}/product-groups/distributor-products`),
           apiFetch(`${API_URL}/inventory/warehouses/`),
           apiFetch(`${API_URL}/auth/me`),
           apiFetch(`${API_URL}/employees/?status=active&limit=1000`),
-          apiFetch(`${API_URL}/product-groups/distributor-products`),
         ];
         if (editOrderNumber) {
           requests.push(apiFetch(`${API_URL}/sync/vinamilk-orders/manual/${encodeURIComponent(editOrderNumber)}`));
         }
-        const [custRes, prodRes, unitRes, whRes, meRes, empRes, dmsProdRes, editRes] = await Promise.all(requests);
+        const [custRes, dmsProdRes, whRes, meRes, empRes, editRes] = await Promise.all(requests);
         if (!custRes.ok) throw new Error("Không thể tải danh sách khách hàng.");
-        if (!prodRes.ok) throw new Error("Không thể tải Danh sách SKU.");
+        if (!dmsProdRes.ok) throw new Error("Không thể tải danh sách Sản phẩm DMS.");
         if (!whRes.ok) throw new Error("Không thể tải danh sách kho.");
         if (editOrderNumber && editRes && !editRes.ok) {
           const errPayload = (await editRes.json().catch(() => ({}))) as { detail?: string };
           throw new Error(errPayload.detail || `Không thể tải thông tin đơn ${editOrderNumber}.`);
         }
         const custRows = (await custRes.json()) as Array<Record<string, unknown>>;
-        const prodRows = (await prodRes.json()) as Array<Record<string, unknown>>;
-        const unitRows = unitRes.ok ? ((await unitRes.json()) as Array<{ id: number; name: string }>) : [];
+        const dmsProdRows = (await dmsProdRes.json()) as Array<Record<string, unknown>>;
         const whRows = (await whRes.json()) as Array<{ id: number; name: string }>;
         const me = meRes.ok ? ((await meRes.json()) as CurrentUser) : null;
         const empRows = empRes.ok ? ((await empRes.json()) as EmployeeOption[]) : [];
-        const dmsProdRows = dmsProdRes.ok ? ((await dmsProdRes.json()) as Array<Record<string, unknown>>) : [];
         const editDetail = editOrderNumber && editRes ? ((await editRes.json()) as ManualOrderDetailResponse) : null;
         if (cancelled) return;
         // NVBH mac dinh = nhan vien gan voi tai khoan dang dang nhap.
@@ -281,7 +277,6 @@ export default function CreateOrderForm({
             (e) => e.status?.toLowerCase() === "active" && e.code?.trim().toUpperCase().startsWith("NV")
           )
         );
-        const unitName = new Map(unitRows.map((u) => [u.id, u.name]));
         const loadedCustomers = custRows
           .filter((row) => row.status !== "inactive")
           .map((row) => ({
@@ -296,38 +291,28 @@ export default function CreateOrderForm({
             storeName: String(row.store_name ?? ""),
             salesRoute: String(row.store_route ?? ""),
           }));
-        const dmsBySku = new Map<string, Record<string, unknown>>();
+        const seenSkus = new Set<string>();
+        const loadedProducts: SystemProduct[] = [];
         for (const dp of dmsProdRows) {
-          const code = String(dp.distributor_sku ?? "").trim().toUpperCase();
-          if (code && !dmsBySku.has(code)) dmsBySku.set(code, dp);
-        }
-        const loadedProducts: SystemProduct[] = prodRows
-          .filter((row) => row.status !== "inactive")
-          .map((row) => {
-            const sku = String(row.sku ?? "");
-            const nppCode = String(row.npp_code ?? row.sku ?? "");
-            const dp = dmsBySku.get(sku.trim().toUpperCase()) ?? dmsBySku.get(nppCode.trim().toUpperCase());
-            const legacyUnit = unitName.get(Number(row.unit_id)) ?? "";
-            const dmsUnit = dp ? String(dp.unit ?? "").trim() : "";
-            const dmsBpc = dp ? Number(dp.boxes_per_carton ?? 0) : 0;
-            const bpc = dmsBpc > 1 ? dmsBpc : Math.max(1, Number(row.boxes_per_carton ?? 1));
-            const dmsPrice = dp ? Number(dp.unit_price ?? 0) : 0;
-            const legacyPrice = Number(row.base_price ?? 0);
-            const resolvedPrice =
-              dmsPrice > 0
-                ? defaultUnitPricePerBaseUnit(dmsPrice, dmsUnit || legacyUnit, bpc)
-                : defaultUnitPricePerBaseUnit(legacyPrice, legacyUnit, bpc);
-            return {
-              id: Number(row.id),
-              sku,
-              nppCode,
-              name: (dp && String(dp.distributor_product_name ?? "").trim()) || String(row.name ?? ""),
-              unit: dmsUnit || legacyUnit,
-              supplier: (dp && String(dp.supplier ?? "").trim()) || String(row.supplier ?? ""),
-              basePrice: resolvedPrice,
-              boxesPerCarton: bpc,
-            };
+          if (dp.status === "inactive") continue;
+          const sku = String(dp.distributor_sku ?? "").trim();
+          const skuKey = sku.toUpperCase();
+          if (!skuKey || seenSkus.has(skuKey)) continue;
+          seenSkus.add(skuKey);
+          const unit = String(dp.unit ?? "").trim() || "HOP";
+          const bpc = Math.max(1, Number(dp.boxes_per_carton ?? 1));
+          const rawPrice = Number(dp.unit_price ?? 0);
+          loadedProducts.push({
+            id: Number(dp.id),
+            sku,
+            nppCode: sku,
+            name: String(dp.distributor_product_name ?? sku).trim() || sku,
+            unit,
+            supplier: String(dp.supplier ?? "").trim(),
+            basePrice: defaultUnitPricePerBaseUnit(rawPrice, unit, bpc),
+            boxesPerCarton: bpc,
           });
+        }
         setCustomers(loadedCustomers);
         setProducts(loadedProducts);
         setWarehouses(whRows.map((w) => ({ id: w.id, name: w.name })));

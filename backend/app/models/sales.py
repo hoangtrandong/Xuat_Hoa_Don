@@ -36,11 +36,11 @@ class SalesOrderItem(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     order_id: Mapped[int] = mapped_column(ForeignKey("sales_orders.id", ondelete="CASCADE"))
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    product_id: Mapped[int] = mapped_column(ForeignKey("distributor_products.id"))
     quantity: Mapped[int] = mapped_column(Integer)
     price: Mapped[float] = mapped_column(Numeric(14, 2))
     discount: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
     line_total: Mapped[float] = mapped_column(Numeric(14, 2))
 
     order: Mapped["SalesOrder"] = relationship(back_populates="items")
-    product: Mapped["Product"] = relationship()
+    product: Mapped["DistributorProduct"] = relationship()

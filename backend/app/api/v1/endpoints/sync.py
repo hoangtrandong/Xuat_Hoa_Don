@@ -28,7 +28,7 @@ from app.models.customer import Company, Customer, Store
 from app.models.employee import Employee
 from app.models.inventory import DeliveryOrder, DeliveryOrderSource, DeliveryRequest, DeliveryRequestOrder
 from app.models.multi_tenant_invoice import Distributor, DistributorSupplierConfig
-from app.models.product import DistributorProduct, Product
+from app.models.product import DistributorProduct
 from app.models.promotion import Promotion, PromotionRule
 from app.models.user import User
 from app.models.vinamilk import (
@@ -2658,18 +2658,17 @@ def list_local_vinamilk_orders(
     products_by_sku = {}
     dist_product_name_by_code: dict[str, str] = {}
     if include_product_lookup and product_codes:
-        product_stmt = select(Product).where(
-            or_(
-                func.upper(Product.sku).in_(product_codes),
-                func.upper(Product._npp_code).in_(product_codes),
-            )
+        product_stmt = (
+            select(DistributorProduct)
+            .where(func.upper(DistributorProduct.distributor_sku).in_(product_codes))
+            .order_by(DistributorProduct.id.asc())
         )
         for product in db.scalars(product_stmt):
-            if product.sku:
-                products_by_sku[product.sku.strip().upper()] = product
-            # Dùng _npp_code trực tiếp để tránh N+1 lazy load group_items/company_links
-            if product._npp_code:
-                products_by_sku[product._npp_code.strip().upper()] = product
+            if product.distributor_sku:
+                key = product.distributor_sku.strip().upper()
+                products_by_sku.setdefault(key, product)
+                if product.distributor_product_name and key not in dist_product_name_by_code:
+                    dist_product_name_by_code[key] = product.distributor_product_name.strip()
         try:
             dp_rows = db.execute(
                 select(DistributorProduct.dms_code, DistributorProduct.dms_name).where(
@@ -4384,13 +4383,11 @@ def confirm_partial_delivery_settle(
                 from app.core.quantity import split_carton_qty
                 from app.crud.debt_ledger import create_delivery_return
 
-                all_prods = db.scalars(select(Product)).all()
-                prod_lookup: dict[str, Product] = {}
+                all_prods = db.scalars(select(DistributorProduct).order_by(DistributorProduct.id.asc())).all()
+                prod_lookup: dict[str, DistributorProduct] = {}
                 for p in all_prods:
-                    if p.sku:
-                        prod_lookup[p.sku.strip().upper()] = p
-                    if getattr(p, "npp_code", None):
-                        prod_lookup.setdefault(p.npp_code.strip().upper(), p)
+                    if p.distributor_sku:
+                        prod_lookup.setdefault(p.distributor_sku.strip().upper(), p)
 
                 ret_items_payload = []
                 for r in return_rows_data:
@@ -4573,13 +4570,11 @@ def confirm_partial_delivery_settle(
 
     from app.models.inventory import DeliveryOrderItem
 
-    all_prods = db.scalars(select(Product)).all()
-    prod_lookup: dict[str, Product] = {}
+    all_prods = db.scalars(select(DistributorProduct).order_by(DistributorProduct.id.asc())).all()
+    prod_lookup: dict[str, DistributorProduct] = {}
     for p in all_prods:
-        if p.sku:
-            prod_lookup[p.sku.strip().upper()] = p
-        if getattr(p, "npp_code", None):
-            prod_lookup.setdefault(p.npp_code.strip().upper(), p)
+        if p.distributor_sku:
+            prod_lookup.setdefault(p.distributor_sku.strip().upper(), p)
 
     for row in delivered_rows_data:
         p_obj = prod_lookup.get(row["sku"])
@@ -5674,7 +5669,11 @@ def _build_manual_order_snapshots(
         raise HTTPException(status_code=400, detail="Mỗi sản phẩm chỉ được xuất hiện một lần trong đơn.")
     products = {
         p.sku.strip().upper(): p
-        for p in db.scalars(select(Product).options(joinedload(Product.unit)).where(func.upper(Product.sku).in_(codes))).all()
+        for p in db.scalars(
+            select(DistributorProduct)
+            .where(func.upper(DistributorProduct.distributor_sku).in_(codes))
+            .order_by(DistributorProduct.id.asc())
+        ).all()
     }
     missing = [code for code in codes if code not in products]
     if missing:
@@ -5751,7 +5750,7 @@ def _build_manual_order_snapshots(
             )
         else:
             raw_base_price = float(product.base_price or 0)
-            raw_unit_upper = (getattr(product.unit, "name", None) or "").strip().upper()
+            raw_unit_upper = (product.unit or "").strip().upper()
             if boxes_per_carton > 1 and raw_unit_upper in ("THUNG", "THÙNG", "CARTON", "CTN") and raw_base_price > 0:
                 price = round(raw_base_price / boxes_per_carton, 2)
             else:
@@ -5858,7 +5857,7 @@ def _build_manual_order_snapshots(
                             if not group:
                                 continue
                             reward_detail = group[0]
-                            reward_product = db.get(Product, int(reward_detail["product_id"]))
+                            reward_product = db.get(DistributorProduct, int(reward_detail["product_id"]))
                             if reward_product is None:
                                 continue
                             reward_unit = str(reward_detail.get("unit") or "BOX")
@@ -5915,7 +5914,7 @@ def _build_manual_order_snapshots(
         discount = min(discount, value)
         total_value += value - discount
         dp_unit_clean = (dp_row.unit or "").strip() if dp_row else ""
-        unit_name = dp_unit_clean or (product.unit.code if product.unit else "") or ""
+        unit_name = dp_unit_clean or (product.unit or "").strip() or ""
         raw = {
             "Số đơn hàng gốc": "",
             "Số đơn hàng": order_number,

@@ -12,7 +12,7 @@ from app.models.inventory import (
     DeliveryRequestItem, DeliveryRequestOrder, DeliveryRequestOrderItem,
     InventoryLot, InventoryTransaction, WarehouseLocation,
 )
-from app.models.product import Product
+from app.models.product import DistributorProduct
 from app.crud.npp import canonical_product_id
 
 
@@ -886,7 +886,7 @@ def create_delivery_return(
 
             if qty <= 0:
                 raise ValueError("Số lượng hàng trả về phải lớn hơn 0.")
-            prod = db.get(Product, p_id)
+            prod = db.get(DistributorProduct, p_id)
             if not prod:
                 raise ValueError(f"Không tìm thấy sản phẩm {p_id}.")
             p_id = canonical_product_id(db, p_id)

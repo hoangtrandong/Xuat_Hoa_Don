@@ -28,9 +28,7 @@ from app.models.inventory import (
     InventoryTransfer as TransferModel, DeliveryAllocation, DeliveryRequest,
     DeliveryRequestItem,
 )
-from app.models.product import (
-    Product, ProductCompany, ProductGroupItem, ProductUnit, InvoiceProduct,
-)
+from app.models.product import DistributorProduct, InvoiceProduct
 from app.crud import inventory as crud
 from app.crud.npp import NppDirectory, canonical_product_id
 from app.crud import supplier_discrepancy as discrepancy_crud
@@ -145,7 +143,11 @@ def upload_inventory_import(warehouse_id: int, file: UploadFile = File(...), db:
         invoice_number = str(rows[7][1] or "").strip() if len(rows) > 7 and len(rows[7]) > 1 else None
         invoice_number = invoice_number or None
         document_date = _parse_import_datetime(rows[7][7] if len(rows) > 7 and len(rows[7]) > 7 else None)
-        products = {product.sku.upper(): product for product in db.scalars(select(Product)).all()}
+        products = {
+        product.distributor_sku.strip().upper(): product
+        for product in db.scalars(select(DistributorProduct).order_by(DistributorProduct.id.asc())).all()
+        if product.distributor_sku
+    }
         products_by_id = {product.id: product for product in products.values()}
         directory = NppDirectory(db)
         grouped: dict[tuple[int, str, datetime], dict[str, Any]] = {}
@@ -389,44 +391,19 @@ def download_opening_stock_template():
 def _ensure_canonical_product_for_invoice_product(
     db: Session,
     ip: InvoiceProduct,
-) -> Product:
-    """Tìm sản phẩm đang hoạt động được liên kết rõ với mã sản phẩm hóa đơn."""
+) -> DistributorProduct:
+    """Tìm sản phẩm DMS đang hoạt động được liên kết rõ với mã sản phẩm hóa đơn."""
     linked_product_ids = list(db.scalars(
-        select(Product.id)
-        .where(Product.invoice_product_id == ip.id)
+        select(DistributorProduct.id)
+        .where(DistributorProduct.invoice_product_id == ip.id)
+        .order_by(DistributorProduct.id.asc())
         .distinct()
     ).all())
-    if not linked_product_ids:
-        company_product_ids = list(db.scalars(
-            select(ProductCompany.product_id)
-            .where(ProductCompany.invoice_product_id == ip.id)
-            .distinct()
-        ).all())
-        if len(company_product_ids) > 1:
-            primary_ids = list(db.scalars(
-                select(ProductCompany.product_id)
-                .where(
-                    ProductCompany.invoice_product_id == ip.id,
-                    ProductCompany.is_primary.is_(True),
-                )
-                .distinct()
-            ).all())
-            if len(primary_ids) != 1:
-                raise ValueError(
-                    f"Mã SP XHĐ '{ip.code}' liên kết nhiều sản phẩm; cần xác định duy nhất sản phẩm chính."
-                )
-            linked_product_ids = primary_ids
-        else:
-            linked_product_ids = company_product_ids
-    if len(linked_product_ids) > 1:
-        raise ValueError(
-            f"Mã SP XHĐ '{ip.code}' liên kết nhiều sản phẩm; cần xác định duy nhất sản phẩm chính."
-        )
     if not linked_product_ids:
         raise ValueError(
             f"Mã SP XHĐ '{ip.code}' chưa được liên kết với sản phẩm trong danh mục DMS."
         )
-    prod = db.get(Product, linked_product_ids[0])
+    prod = db.get(DistributorProduct, linked_product_ids[0])
     if prod is None:
         raise ValueError(
             f"Sản phẩm liên kết với mã SP XHĐ '{ip.code}' không còn tồn tại."
@@ -502,7 +479,11 @@ def upload_opening_stock(
                 ambiguous_invoice_codes.add(invoice_code)
             else:
                 all_ips[invoice_code] = invoice_product
-        all_products = db.scalars(select(Product).where(Product.status == "active")).all()
+        all_products = db.scalars(
+        select(DistributorProduct)
+        .where(DistributorProduct.status == "active")
+        .order_by(DistributorProduct.id.asc())
+    ).all()
         products_by_sku = {p.sku.strip().upper(): p for p in all_products if p.sku}
         products_by_npp = {p._npp_code.strip().upper(): p for p in all_products if p._npp_code}
 
@@ -583,7 +564,7 @@ def upload_opening_stock(
                 )
                 continue
             ip_obj = all_ips.get(code_val)
-            prod: Product | None = None
+            prod: DistributorProduct | None = None
             if ip_obj is not None:
                 if ip_obj.status != "active":
                     errors.append(f"Dòng {row_num}: Mã SP XHĐ '{code_val}' đã ngừng hoạt động.")
@@ -600,9 +581,7 @@ def upload_opening_stock(
                 errors.append(f"Dòng {row_num}: Không tìm thấy Mã SP XHĐ '{code_val}' trong danh mục.")
                 continue
 
-            target_pid = canonical_product_id(db, prod.id) if db.scalar(
-                select(ProductGroupItem.id).where(ProductGroupItem.product_id == prod.id).limit(1)
-            ) else prod.id
+            target_pid = canonical_product_id(db, prod.id)
 
             loc_raw = str(row[loc_idx] or "").strip() if loc_idx != -1 and loc_idx < len(row) and row[loc_idx] is not None else ""
             location = get_or_create_location(loc_raw)
@@ -730,7 +709,7 @@ def bulk_delete_stock(
     if payload.invoice_product_ids:
         ip_ids = [ip_id for ip_id in payload.invoice_product_ids if ip_id and ip_id > 0]
         if ip_ids:
-            for pid in db.scalars(select(Product.id).where(Product.invoice_product_id.in_(ip_ids))).all():
+            for pid in db.scalars(select(DistributorProduct.id).where(DistributorProduct.invoice_product_id.in_(ip_ids))).all():
                 target_product_ids.add(pid)
             for pid in db.scalars(select(ProductCompany.product_id).where(ProductCompany.invoice_product_id.in_(ip_ids))).all():
                 target_product_ids.add(pid)
@@ -1247,14 +1226,8 @@ def list_lot_details(
     reserved_by_lot = {lot_id: int(quantity) for lot_id, quantity in reservation_rows}
     products = {
         product.id: product
-        for product in db.query(Product).filter(Product.id.in_({lot.product_id for lot in lots})).all()
+        for product in db.query(DistributorProduct).filter(DistributorProduct.id.in_({lot.product_id for lot in lots})).all()
     }
-    units = {
-        unit.id: unit
-        for unit in db.query(ProductUnit).filter(
-            ProductUnit.id.in_({product.unit_id for product in products.values()})
-        ).all()
-    } if products else {}
     location_ids = {lot.location_id for lot in lots if lot.location_id is not None}
     locations = {
         location.id: location
@@ -1270,8 +1243,8 @@ def list_lot_details(
             p_code = ip.code
             p_name = ip.name
             p_unit = ip.unit_name or (
-                units[products[lot.product_id].unit_id].name
-                if lot.product_id in products and products[lot.product_id].unit_id in units
+                (products[lot.product_id].unit or "")
+                if lot.product_id in products
                 else ""
             )
         else:
@@ -1284,8 +1257,8 @@ def list_lot_details(
                 if lot.product_id in products else "Sản phẩm"
             )
             p_unit = (
-                units[products[lot.product_id].unit_id].name
-                if lot.product_id in products and products[lot.product_id].unit_id in units
+                (products[lot.product_id].unit or "")
+                if lot.product_id in products
                 else ""
             )
         result_lots.append(

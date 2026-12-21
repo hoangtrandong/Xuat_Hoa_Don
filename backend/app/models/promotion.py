@@ -61,7 +61,7 @@ class PromotionRule(Base):
     reward_type: Mapped[str] = mapped_column(String(30), default="FREE_QUANTITY")
     reward_value: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
     reward_product_operator: Mapped[str] = mapped_column(String(3), default="AND")
-    reward_product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id"), nullable=True)
+    reward_product_id: Mapped[int | None] = mapped_column(ForeignKey("distributor_products.id"), nullable=True)
     reward_product_links: Mapped[List["PromotionRuleRewardProduct"]] = relationship(
         back_populates="promotion_rule",
         cascade="all, delete-orphan",
@@ -69,7 +69,7 @@ class PromotionRule(Base):
     )
 
     promotion: Mapped["Promotion"] = relationship(back_populates="rules")
-    reward_product: Mapped["Product | None"] = relationship(foreign_keys=[reward_product_id])
+    reward_product: Mapped["DistributorProduct | None"] = relationship(foreign_keys=[reward_product_id])
 
     @property
     def reward_product_ids(self) -> list[int]:
@@ -115,7 +115,7 @@ class PromotionRuleRewardProduct(Base):
         primary_key=True,
     )
     product_id: Mapped[int] = mapped_column(
-        ForeignKey("products.id", ondelete="CASCADE"),
+        ForeignKey("distributor_products.id", ondelete="CASCADE"),
         primary_key=True,
     )
     group_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -130,8 +130,8 @@ class PromotionItem(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     promotion_id: Mapped[int] = mapped_column(ForeignKey("promotions.id", ondelete="CASCADE"))
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    product_id: Mapped[int] = mapped_column(ForeignKey("distributor_products.id"))
     min_quantity: Mapped[int] = mapped_column(Integer, default=1)
 
     promotion: Mapped["Promotion"] = relationship(back_populates="items")
-    product: Mapped["Product"] = relationship()
+    product: Mapped["DistributorProduct"] = relationship()

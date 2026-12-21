@@ -54,7 +54,7 @@ class EmployeeBorrowEntry(Base):
     employee_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), nullable=True, index=True)
     external_employee_code: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
     external_employee_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("distributor_products.id"), index=True)
     entry_type: Mapped[str] = mapped_column(String(10), index=True)
     quantity: Mapped[int] = mapped_column(Integer)
     amount: Mapped[float] = mapped_column(Numeric(14, 2))
@@ -70,7 +70,7 @@ class EmployeeBorrowEntry(Base):
 
     batch: Mapped[EmployeeBorrowBatch | None] = relationship(back_populates="entries")
     employee: Mapped["Employee | None"] = relationship()
-    product: Mapped["Product"] = relationship()
+    product: Mapped["DistributorProduct"] = relationship()
     source_entry: Mapped["EmployeeBorrowEntry | None"] = relationship(
         remote_side=[id], foreign_keys=[source_entry_id]
     )

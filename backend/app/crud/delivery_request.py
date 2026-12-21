@@ -15,7 +15,7 @@ from app.models.inventory import (
 )
 from app.models.finance import CashReceipt, DebtLedgerEntry, DeliveryReturn, DeliveryReturnItem, PaymentAllocation
 from app.models.employee import Employee
-from app.models.product import DistributorProduct, Product
+from app.models.product import DistributorProduct
 from app.crud.npp import NppDirectory, canonical_product_id, npp_eager_options
 from app.crud.employee_borrow import (
     create_posted_batch,
@@ -385,7 +385,7 @@ def create(
             canonical_product_id(db, row.product_id): row.requested_quantity_raw for row in payload.items
         }
         for product_id, quantity in merged.items():
-            prod_obj = db.get(Product, product_id)
+            prod_obj = db.get(DistributorProduct, product_id)
             item = DeliveryRequestItem(request_id=request.id, product_id=product_id,
                                        invoice_product_id=prod_obj.invoice_product_id if prod_obj else None,
                                        quantity=quantity,
@@ -486,7 +486,7 @@ def plan(db: Session, payload: DeliveryRequestCreate) -> list[FefoPlanItem]:
 
     products = {
         product.id: product
-        for product in db.scalars(select(Product).where(Product.id.in_(merged.keys()))).all()
+        for product in db.scalars(select(DistributorProduct).where(DistributorProduct.id.in_(merged.keys()))).all()
     }
     directory = NppDirectory(db)
     result: list[FefoPlanItem] = []
@@ -876,7 +876,7 @@ def update(db: Session, request_id: int, payload: DeliveryRequestCreate) -> Deli
             canonical_product_id(db, row.product_id): row.requested_quantity_raw for row in payload.items
         }
         for product_id, quantity in merged.items():
-            prod_obj = db.get(Product, product_id)
+            prod_obj = db.get(DistributorProduct, product_id)
             request.items.append(DeliveryRequestItem(
                 product_id=product_id,
                 invoice_product_id=prod_obj.invoice_product_id if prod_obj else None,
@@ -1103,10 +1103,9 @@ def list_daily_settlements(
             selectinload(DeliveryRequest.employee_summaries),
             selectinload(DeliveryRequest.orders),
             selectinload(DeliveryRequest.warehouse),
-            selectinload(DeliveryRequest.items).selectinload(DeliveryRequestItem.product).selectinload(Product.unit),
-        selectinload(DeliveryRequest.items)
-        .selectinload(DeliveryRequestItem.product)
-        .options(npp_eager_options(), selectinload(Product.unit)),
+            selectinload(DeliveryRequest.items)
+            .selectinload(DeliveryRequestItem.product)
+            .options(npp_eager_options()),
         )
         .where(
             DeliveryRequest.status == "COMPLETED",
@@ -1142,7 +1141,7 @@ def list_daily_settlements(
         select(DeliveryReturn)
         .options(
             selectinload(DeliveryReturn.employee),
-            selectinload(DeliveryReturn.items).selectinload(DeliveryReturnItem.product).selectinload(Product.unit),
+            selectinload(DeliveryReturn.items).selectinload(DeliveryReturnItem.product),
         )
         .where(
             DeliveryReturn.delivery_request_id.in_([request.id for request in requests]),

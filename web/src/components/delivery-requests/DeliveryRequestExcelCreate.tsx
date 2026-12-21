@@ -155,11 +155,26 @@ export default function DeliveryRequestExcelCreate({ embedded = false, onCreated
   async function load() {
     const [warehouseResponse, productResponse] = await Promise.all([
       apiFetch(`${API_URL}/inventory/warehouses/`),
-      apiFetch(`${API_URL}/products/?limit=10000`),
+      apiFetch(`${API_URL}/product-groups/distributor-products`),
     ]);
     if (!warehouseResponse.ok || !productResponse.ok) throw new Error("Không thể tải dữ liệu kho và sản phẩm.");
     setWarehouses(await warehouseResponse.json());
-    setProductOptions(await productResponse.json());
+    const dmsRows = (await productResponse.json()) as Array<Record<string, unknown>>;
+    const seen = new Set<string>();
+    const mapped: ProductOption[] = [];
+    for (const dp of dmsRows) {
+      if (dp.status === "inactive") continue;
+      const sku = String(dp.distributor_sku ?? "").trim();
+      const key = sku.toUpperCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      mapped.push({
+        id: Number(dp.id),
+        sku,
+        name: String(dp.distributor_product_name ?? sku),
+      });
+    }
+    setProductOptions(mapped);
   }
 
   async function buildPlan(items: PreviewItem[], selectedWarehouseId: string): Promise<PlanItem[]> {

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.auth import get_current_user
 from app.core.database import get_db
 from app.models.customer import Customer, Store
-from app.models.product import Product
+from app.models.product import DistributorProduct
 from app.models.promotion import Promotion, PromotionItem, PromotionRule, PromotionRuleRewardProduct, PromotionStore
 from app.models.user import User
 from app.schemas.promotion import PromotionInput, PromotionOutput, PromotionStatusUpdate
@@ -97,18 +97,18 @@ def _replace_details(db: Session, promotion: Promotion, payload: PromotionInput)
 
     product_ids = set(payload.product_ids)
     if product_ids:
-        existing_products = set(db.scalars(select(Product.id).where(Product.id.in_(product_ids))).all())
+        existing_products = set(db.scalars(select(DistributorProduct.id).where(DistributorProduct.id.in_(product_ids))).all())
         if existing_products != product_ids:
             raise HTTPException(status_code=400, detail="Một hoặc nhiều sản phẩm áp dụng không tồn tại.")
         if payload.product_scope == "SUPPLIER":
             selected_suppliers = {
                 (supplier or "").strip().casefold()
-                for supplier in db.scalars(select(Product.supplier).where(Product.id.in_(product_ids))).all()
+                for supplier in db.scalars(select(DistributorProduct.supplier).where(DistributorProduct.id.in_(product_ids))).all()
             }
             if selected_suppliers != {(payload.supplier or "").strip().casefold()}:
                 raise HTTPException(status_code=400, detail="Sản phẩm đã chọn không khớp nhà cung cấp.")
     elif payload.product_scope == "SUPPLIER":
-        supplier_exists = db.scalar(select(Product.id).where(Product.supplier == payload.supplier).limit(1))
+        supplier_exists = db.scalar(select(DistributorProduct.id).where(DistributorProduct.supplier == payload.supplier).limit(1))
         if supplier_exists is None:
             raise HTTPException(status_code=400, detail="Không tìm thấy sản phẩm thuộc nhà cung cấp đã chọn.")
 
@@ -132,7 +132,7 @@ def _replace_details(db: Session, promotion: Promotion, payload: PromotionInput)
     }
     if reward_product_ids:
         existing_reward_products = set(
-            db.scalars(select(Product.id).where(Product.id.in_(reward_product_ids))).all()
+            db.scalars(select(DistributorProduct.id).where(DistributorProduct.id.in_(reward_product_ids))).all()
         )
         if existing_reward_products != reward_product_ids:
             raise HTTPException(status_code=400, detail="Một hoặc nhiều sản phẩm khuyến mại không tồn tại.")

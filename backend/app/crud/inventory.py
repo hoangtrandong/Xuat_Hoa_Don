@@ -1,4 +1,4 @@
-from sqlalchemy import select, func
+from sqlalchemy import select, func, literal as sa_literal
 from sqlalchemy.orm import Session
 from typing import List, Optional
 from datetime import datetime
@@ -9,7 +9,7 @@ from app.models.inventory import (
     DeliveryAllocation, DeliveryRequest, DeliveryRequestItem,
     InventoryTransfer, InventoryTransferItem,
 )
-from app.models.product import Product, ProductUnit, ProductCategory, ProductCompany, InvoiceProduct
+from app.models.product import DistributorProduct, InvoiceProduct
 from app.schemas.inventory import StockAdjust, StockLevel
 from app.crud.finance import record_debt_on_sales_export
 from app.crud.npp import NppDirectory, canonical_product_id
@@ -194,7 +194,7 @@ def adjust_stock(db: Session, obj_in: StockAdjust, created_by: str = "system") -
         if obj_in.quantity < 1:
             raise ValueError("Số lượng phải lớn hơn 0.")
         qty = obj_in.quantity if obj_in.type in ("IN", "OPENING") else -obj_in.quantity
-    prod_row = db.get(Product, obj_in.product_id)
+    prod_row = db.get(DistributorProduct, obj_in.product_id)
     resolved_inv_prod_id = prod_row.invoice_product_id if prod_row else None
     lot = None
     if obj_in.lot_number is not None or obj_in.location_id is not None or obj_in.expiry_date is not None:
@@ -266,35 +266,18 @@ def adjust_stock(db: Session, obj_in: StockAdjust, created_by: str = "system") -
 
 
 def resolve_invoice_products_map(db: Session, product_ids: set[int]) -> dict[int, InvoiceProduct]:
-    """Ánh xạ mỗi product_id sang InvoiceProduct (Mã SP XHĐ) tương ứng.
-
-    Ưu tiên Product.invoice_product_id; nếu chưa gán thì fallback sang ProductCompany.invoice_product_id (ưu tiên is_primary).
-    """
+    """Ánh xạ mỗi distributor_product_id sang InvoiceProduct (Mã SP XHĐ) tương ứng."""
     if not product_ids:
         return {}
     prod_ip_ids: dict[int, int] = {}
     for pid, ip_id in db.execute(
-        select(Product.id, Product.invoice_product_id).where(
-            Product.id.in_(product_ids),
-            Product.invoice_product_id.is_not(None),
+        select(DistributorProduct.id, DistributorProduct.invoice_product_id).where(
+            DistributorProduct.id.in_(product_ids),
+            DistributorProduct.invoice_product_id.is_not(None),
         )
     ).all():
         if ip_id is not None:
             prod_ip_ids[pid] = int(ip_id)
-
-    missing_ids = product_ids - set(prod_ip_ids.keys())
-    if missing_ids:
-        pc_rows = db.execute(
-            select(ProductCompany.product_id, ProductCompany.invoice_product_id, ProductCompany.is_primary)
-            .where(
-                ProductCompany.product_id.in_(missing_ids),
-                ProductCompany.invoice_product_id.is_not(None),
-            )
-            .order_by(ProductCompany.is_primary.desc(), ProductCompany.id.asc())
-        ).all()
-        for pid, ip_id, _ in pc_rows:
-            if pid not in prod_ip_ids and ip_id is not None:
-                prod_ip_ids[pid] = int(ip_id)
 
     if not prod_ip_ids:
         return {}
@@ -369,13 +352,13 @@ def get_stock_levels(
 
     stmt = (
         select(
-            Product.id.label("product_id"),
-            Product.sku.label("product_code"),
-            Product.name.label("product_name"),
-            Product.category_id.label("category_id"),
-            ProductCategory.name.label("category_name"),
-            ProductUnit.name.label("unit"),
-            Product.reorder_level,
+            DistributorProduct.id.label("product_id"),
+            DistributorProduct.distributor_sku.label("product_code"),
+            DistributorProduct.distributor_product_name.label("product_name"),
+            sa_literal(None).label("category_id"),
+            sa_literal(None).label("category_name"),
+            func.coalesce(DistributorProduct.unit, "HOP").label("unit"),
+            DistributorProduct.reorder_level,
             func.coalesce(lot_subquery.c.lot_qty, 0).label("on_hand"),
             func.coalesce(lot_subquery.c.locked_qty, 0).label("locked_qty"),
             func.coalesce(reserved_subquery.c.reserved_qty, 0).label("reserved_qty"),
@@ -383,15 +366,11 @@ def get_stock_levels(
             lot_subquery.c.earliest_expiry,
             location_subquery.c.locations,
         )
-        .join(ProductUnit, ProductUnit.id == Product.unit_id)
-        .outerjoin(ProductCategory, ProductCategory.id == Product.category_id)
-        .outerjoin(lot_subquery, lot_subquery.c.product_id == Product.id)
-        .outerjoin(location_subquery, location_subquery.c.product_id == Product.id)
-        .outerjoin(reserved_subquery, reserved_subquery.c.product_id == Product.id)
+        .outerjoin(lot_subquery, lot_subquery.c.product_id == DistributorProduct.id)
+        .outerjoin(location_subquery, location_subquery.c.product_id == DistributorProduct.id)
+        .outerjoin(reserved_subquery, reserved_subquery.c.product_id == DistributorProduct.id)
     )
-    if category_id is not None:
-        stmt = stmt.where(Product.category_id == category_id)
-    stmt = stmt.order_by(Product.sku)
+    stmt = stmt.order_by(DistributorProduct.distributor_sku)
     rows = db.execute(stmt).all()
 
     directory = NppDirectory(db)

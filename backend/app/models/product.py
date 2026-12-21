@@ -267,6 +267,9 @@ class DistributorProduct(Base):
     supplier: Mapped[str] = mapped_column(String(100), default="")
     unit: Mapped[str | None] = mapped_column(String(30), default="HOP")
     unit_price: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
+    cost_price: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
+    barcode: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    reorder_level: Mapped[int] = mapped_column(Integer, default=20)
     boxes_per_carton: Mapped[int] = mapped_column(Integer, default=1)
     sales_manager_codes: Mapped[str | None] = mapped_column(Text, nullable=True)
     company_id: Mapped[int | None] = mapped_column(ForeignKey("companies.id", ondelete="SET NULL"), nullable=True)
@@ -278,6 +281,40 @@ class DistributorProduct(Base):
     invoice_product: Mapped[Optional["InvoiceProduct"]] = relationship(
         back_populates="dms_products", foreign_keys=[invoice_product_id]
     )
+
+    @property
+    def sku(self) -> str:
+        return self.distributor_sku
+
+    @property
+    def npp_code(self) -> str:
+        return self.distributor_sku
+
+    @property
+    def npp_name(self) -> str:
+        return self.distributor_product_name
+
+    @property
+    def name(self) -> str:
+        return self.distributor_product_name
+
+    @property
+    def base_price(self) -> float:
+        return float(self.unit_price or 0)
+
+    @property
+    def internal_unit(self) -> str | None:
+        return self.unit
+
+    @property
+    def internal_name(self) -> str:
+        return self.distributor_product_name
+
+    @property
+    def vat_rate(self) -> float | None:
+        if self.invoice_product is not None:
+            return getattr(self.invoice_product, "vat_rate", None)
+        return None
 
 
 class DmsNonInvoiceProduct(Base):

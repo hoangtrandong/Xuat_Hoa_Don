@@ -24,7 +24,7 @@ from app.models.inventory import (
     DeliveryRequest,
     DeliveryRequestOrder,
 )
-from app.models.product import DistributorProduct, InvoiceProduct, Product
+from app.models.product import DistributorProduct, InvoiceProduct
 from app.models.vinamilk import VinamilkOrderReplacement, VinamilkOrderSnapshot
 from app.schemas.delivery_request import (
     DeliveryRequestCreate,
@@ -100,16 +100,13 @@ def _eager_do_query():
         selectinload(DeliveryOrder.sources),
         selectinload(DeliveryOrder.items)
         .selectinload(DeliveryOrderItem.product)
-        .selectinload(Product.invoice_product),
-        selectinload(DeliveryOrder.items)
-        .selectinload(DeliveryOrderItem.product)
-        .selectinload(Product.unit),
+        .selectinload(DistributorProduct.invoice_product),
     )
 
 
 def _resolve_bpc(
     dp: DistributorProduct | None,
-    prod: Product | None = None,
+    prod: DistributorProduct | None = None,
     item_bpc: int | None = None,
 ) -> int:
     """Lấy quy cách thùng (SL/Thùng) duy nhất từ bảng distributor_products (Sản phẩm DMS).
@@ -223,13 +220,11 @@ def _build_customer_store_map(db: Session) -> dict[str, tuple[Customer, Store | 
     return mapping
 
 
-def _build_product_lookup(db: Session) -> dict[str, Product]:
-    lookup: dict[str, Product] = {}
-    for p in db.scalars(select(Product)).all():
-        if p.sku:
-            lookup[p.sku.strip().upper()] = p
-        if p._npp_code:
-            lookup.setdefault(p._npp_code.strip().upper(), p)
+def _build_product_lookup(db: Session) -> dict[str, DistributorProduct]:
+    lookup: dict[str, DistributorProduct] = {}
+    for p in db.scalars(select(DistributorProduct).order_by(DistributorProduct.id.asc())).all():
+        if p.distributor_sku:
+            lookup.setdefault(p.distributor_sku.strip().upper(), p)
     return lookup
 
 
@@ -1170,10 +1165,12 @@ def _resolve_do_items_to_invoice_products(
             if it.product and it.product.invoice_product_id:
                 inv_prod_ids.add(it.product.invoice_product_id)
 
-    products_by_inv_id: dict[int, list[Product]] = defaultdict(list)
+    products_by_inv_id: dict[int, list[DistributorProduct]] = defaultdict(list)
     if inv_prod_ids:
         linked_prods = db.scalars(
-            select(Product).where(Product.invoice_product_id.in_(inv_prod_ids))
+            select(DistributorProduct)
+            .where(DistributorProduct.invoice_product_id.in_(inv_prod_ids))
+            .order_by(DistributorProduct.id.asc())
         ).all()
         for p in linked_prods:
             if p.invoice_product_id:
@@ -2364,7 +2361,7 @@ def create_positive_advance_do(
         req_price = req.get("unit_price") if isinstance(req, dict) else req.unit_price
         if qty <= 0:
             raise ValueError("Số lượng xuất Dương kho phải lớn hơn 0.")
-        prod = db.get(Product, pid)
+        prod = db.get(DistributorProduct, pid)
         if not prod:
             raise ValueError(f"Không tìm thấy sản phẩm #{pid}.")
         unit_p = float(req_price) if req_price is not None else float(getattr(prod, "base_price", 0) or getattr(prod, "price", 0) or 0)

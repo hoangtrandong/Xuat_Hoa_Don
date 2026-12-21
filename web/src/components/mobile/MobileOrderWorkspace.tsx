@@ -165,10 +165,10 @@ export default function MobileOrderWorkspace() {
         let me: MobileCurrentUser | null = cached?.me ?? null;
 
         if (!cached) {
-          // Stage 1: Core catalog (customers + products) with retry
+          // Stage 1: Core catalog (customers + distributor products) with retry
           const [custSettled, prodSettled] = await Promise.allSettled([
             fetchWithRetry(() => apiFetch(`${API_URL}/customers/?limit=2000`)),
-            fetchWithRetry(() => apiFetch(`${API_URL}/products/?limit=5000`)),
+            fetchWithRetry(() => apiFetch(`${API_URL}/product-groups/distributor-products`)),
           ]);
 
           if (custSettled.status === "rejected") {
@@ -193,9 +193,8 @@ export default function MobileOrderWorkspace() {
           }
 
           // Stage 2: Auxiliary metadata (non-blocking if any single endpoint fails)
-          const [unitSettled, whSettled, meSettled, empSettled] =
+          const [whSettled, meSettled, empSettled] =
             await Promise.allSettled([
-              fetchWithRetry(() => apiFetch(`${API_URL}/products/units/`), 1),
               fetchWithRetry(() => apiFetch(`${API_URL}/inventory/warehouses/`), 1),
               fetchWithRetry(() => apiFetch(`${API_URL}/auth/me`), 1),
               fetchWithRetry(
@@ -210,13 +209,6 @@ export default function MobileOrderWorkspace() {
           const prodRows = (await prodSettled.value.json()) as Array<
             Record<string, unknown>
           >;
-          const unitRows =
-            unitSettled.status === "fulfilled" && unitSettled.value.ok
-              ? ((await unitSettled.value.json()) as Array<{
-                  id: number;
-                  name: string;
-                }>)
-              : [];
           const whRows =
             whSettled.status === "fulfilled" && whSettled.value.ok
               ? ((await whSettled.value.json()) as Array<{
@@ -233,7 +225,6 @@ export default function MobileOrderWorkspace() {
               ? ((await empSettled.value.json()) as MobileEmployeeOption[])
               : [];
 
-          const unitName = new Map(unitRows.map((u) => [u.id, u.name]));
           loadedCustomers = custRows
             .filter((row) => row.status !== "inactive")
             .map((row) => ({
@@ -253,18 +244,29 @@ export default function MobileOrderWorkspace() {
               address: String(row.address ?? ""),
             }));
 
-          loadedProducts = prodRows
-            .filter((row) => row.status !== "inactive")
-            .map((row) => ({
+          const seenMobileSkus = new Set<string>();
+          loadedProducts = [];
+          for (const row of prodRows) {
+            if (row.status === "inactive") continue;
+            const sku = String(row.distributor_sku ?? row.sku ?? "").trim();
+            const key = sku.toUpperCase();
+            if (!key || seenMobileSkus.has(key)) continue;
+            seenMobileSkus.add(key);
+            const unitStr = String(row.unit ?? "").trim() || "HOP";
+            const bpc = Math.max(1, Number(row.boxes_per_carton ?? 1));
+            const rawPrice = Number(row.unit_price ?? row.base_price ?? 0);
+            const isCarton = ["THUNG", "THÙNG", "CARTON", "CTN"].includes(unitStr.toUpperCase());
+            loadedProducts.push({
               id: Number(row.id),
-              sku: String(row.sku ?? ""),
-              nppCode: String(row.npp_code ?? row.sku ?? ""),
-              name: String(row.name ?? ""),
-              unit: unitName.get(Number(row.unit_id)) ?? "",
+              sku,
+              nppCode: sku,
+              name: String(row.distributor_product_name ?? row.name ?? sku),
+              unit: unitStr,
               supplier: String(row.supplier ?? ""),
-              basePrice: Number(row.base_price ?? 0),
-              boxesPerCarton: Math.max(1, Number(row.boxes_per_carton ?? 1)),
-            }));
+              basePrice: bpc > 1 && isCarton && rawPrice > 0 ? Math.round((rawPrice / bpc) * 100) / 100 : rawPrice,
+              boxesPerCarton: bpc,
+            });
+          }
 
           loadedWarehouses = whRows.map((w) => ({ id: w.id, name: w.name }));
           loadedEmployees = (Array.isArray(empRows) ? empRows : []).filter(

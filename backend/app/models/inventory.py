@@ -42,7 +42,7 @@ class InventoryTransaction(Base):
     code: Mapped[str] = mapped_column(String(30), unique=True, index=True)
     type: Mapped[str] = mapped_column(String(30))  # OPENING | IN | OUT | ADJUST | LOCATION_TRANSFER_*
     warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouses.id"))
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    product_id: Mapped[int] = mapped_column(ForeignKey("distributor_products.id"))
     invoice_product_id: Mapped[int | None] = mapped_column(
         ForeignKey("invoice_products.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -59,7 +59,7 @@ class InventoryTransaction(Base):
     expiry_date: Mapped[datetime | None] = mapped_column(DateTime)
 
     warehouse: Mapped["Warehouse"] = relationship(back_populates="transactions")
-    product: Mapped["Product"] = relationship()
+    product: Mapped["DistributorProduct"] = relationship()
     lot: Mapped["InventoryLot | None"] = relationship(back_populates="transactions")
     location: Mapped["WarehouseLocation | None"] = relationship()
 
@@ -77,7 +77,7 @@ class InventoryLot(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouses.id", ondelete="CASCADE"), index=True)
     location_id: Mapped[int | None] = mapped_column(ForeignKey("warehouse_locations.id"))
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("distributor_products.id"), index=True)
     invoice_product_id: Mapped[int | None] = mapped_column(
         ForeignKey("invoice_products.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -90,7 +90,7 @@ class InventoryLot(Base):
 
     warehouse: Mapped["Warehouse"] = relationship()
     location: Mapped["WarehouseLocation | None"] = relationship(back_populates="lots")
-    product: Mapped["Product"] = relationship()
+    product: Mapped["DistributorProduct"] = relationship()
     transactions: Mapped[List["InventoryTransaction"]] = relationship(back_populates="lot")
 
 
@@ -112,7 +112,7 @@ class SupplierGoodsDiscrepancy(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouses.id", ondelete="CASCADE"), index=True)
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("distributor_products.id"), index=True)
     type: Mapped[str] = mapped_column(String(10), index=True)
     document_quantity: Mapped[int] = mapped_column(Integer)
     actual_quantity: Mapped[int] = mapped_column(Integer)
@@ -128,7 +128,7 @@ class SupplierGoodsDiscrepancy(Base):
     status: Mapped[str] = mapped_column(String(15), default="OPEN", index=True)
 
     warehouse: Mapped["Warehouse"] = relationship()
-    product: Mapped["Product"] = relationship()
+    product: Mapped["DistributorProduct"] = relationship()
     sources: Mapped[List["SupplierGoodsDiscrepancySource"]] = relationship(
         back_populates="discrepancy", cascade="all, delete-orphan"
     )
@@ -210,7 +210,7 @@ class InventoryTransferItem(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     transfer_id: Mapped[int] = mapped_column(ForeignKey("inventory_transfers.id", ondelete="CASCADE"))
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    product_id: Mapped[int] = mapped_column(ForeignKey("distributor_products.id"))
     lot_id: Mapped[int] = mapped_column(ForeignKey("inventory_lots.id"))
     source_location_id: Mapped[int] = mapped_column(ForeignKey("warehouse_locations.id"))
     destination_location_id: Mapped[int] = mapped_column(ForeignKey("warehouse_locations.id"))
@@ -306,7 +306,7 @@ class DeliveryRequestItem(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     request_id: Mapped[int] = mapped_column(ForeignKey("delivery_requests.id", ondelete="CASCADE"))
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    product_id: Mapped[int] = mapped_column(ForeignKey("distributor_products.id"))
     invoice_product_id: Mapped[int | None] = mapped_column(
         ForeignKey("invoice_products.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -317,7 +317,7 @@ class DeliveryRequestItem(Base):
     planned_allocations: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
     request: Mapped["DeliveryRequest"] = relationship(back_populates="items")
-    product: Mapped["Product"] = relationship()
+    product: Mapped["DistributorProduct"] = relationship()
     allocations: Mapped[List["DeliveryAllocation"]] = relationship(
         back_populates="item", cascade="all, delete-orphan", order_by="DeliveryAllocation.allocation_sequence"
     )
@@ -463,7 +463,7 @@ class DeliveryRequestOrderItem(Base):
     delivery_request_order_id: Mapped[int] = mapped_column(
         ForeignKey("delivery_request_orders.id", ondelete="CASCADE"), index=True
     )
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("distributor_products.id"), index=True)
     ordered_qty: Mapped[int] = mapped_column(Integer)
     delivered_qty: Mapped[int] = mapped_column(Integer, default=0)
     returned_qty: Mapped[int] = mapped_column(Integer, default=0)
@@ -473,7 +473,7 @@ class DeliveryRequestOrderItem(Base):
     line_total: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
 
     order: Mapped["DeliveryRequestOrder"] = relationship(back_populates="order_items")
-    product: Mapped["Product"] = relationship()
+    product: Mapped["DistributorProduct"] = relationship()
 
 
 class DeliveryOrder(Base):
@@ -582,7 +582,7 @@ class DeliveryOrderItem(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     delivery_order_id: Mapped[int] = mapped_column(ForeignKey("delivery_orders.id", ondelete="CASCADE"), index=True)
     source_order_number: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("distributor_products.id"), index=True)
     sku: Mapped[str] = mapped_column(String(60))
     product_name: Mapped[str] = mapped_column(String(255))
     boxes_per_carton: Mapped[int] = mapped_column(Integer, default=1)
@@ -594,7 +594,7 @@ class DeliveryOrderItem(Base):
     amount: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
 
     delivery_order: Mapped["DeliveryOrder"] = relationship(back_populates="items")
-    product: Mapped["Product"] = relationship()
+    product: Mapped["DistributorProduct"] = relationship()
 
     @property
     def invoice_product_code(self) -> str | None:
@@ -621,7 +621,9 @@ class DeliveryOrderItem(Base):
         if inv_p and getattr(inv_p, "unit", None):
             return inv_p.unit
         u = getattr(self.product, "unit", None) if self.product else None
-        return u.name if u and u.name else None
+        if isinstance(u, str):
+            return u.strip() or None
+        return u.name if u and getattr(u, "name", None) else None
 
     @property
     def effective_boxes_per_carton(self) -> int:

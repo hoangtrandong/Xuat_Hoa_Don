@@ -20,7 +20,7 @@ from app.models.inventory import (
     DeliveryRequestOrder,
     DeliveryRequestOrderItem,
 )
-from app.models.product import Product
+from app.models.product import DistributorProduct
 from app.models.vinamilk import VinamilkOrderReplacement, VinamilkOrderSnapshot
 
 
@@ -54,22 +54,20 @@ def _snapshot_line_qty_and_amount(snapshot: VinamilkOrderSnapshot) -> tuple[int,
     return int(round(float(total_qty))), amount
 
 
-def _build_product_lookup(db: Session) -> dict[str, Product]:
-    products = db.scalars(select(Product)).all()
-    lookup: dict[str, Product] = {}
+def _build_product_lookup(db: Session) -> dict[str, DistributorProduct]:
+    products = db.scalars(select(DistributorProduct).order_by(DistributorProduct.id.asc())).all()
+    lookup: dict[str, DistributorProduct] = {}
     for p in products:
-        if p.sku:
-            lookup[p.sku.strip().upper()] = p
-        if p._npp_code:
-            lookup.setdefault(p._npp_code.strip().upper(), p)
+        if p.distributor_sku:
+            lookup.setdefault(p.distributor_sku.strip().upper(), p)
     return lookup
 
 
 def _resolve_snapshot_sku(
     db: Session,
     product_code: str | None,
-    product_lookup: dict[str, Product],
-) -> tuple[int | None, Product | None]:
+    product_lookup: dict[str, DistributorProduct],
+) -> tuple[int | None, DistributorProduct | None]:
     code = (product_code or "").strip().upper()
     if not code:
         return None, None
@@ -80,7 +78,7 @@ def _resolve_snapshot_sku(
         canon_id = canonical_product_id(db, prod.id)
     except ValueError:
         canon_id = prod.id
-    canon_prod = db.get(Product, canon_id) or prod
+    canon_prod = db.get(DistributorProduct, canon_id) or prod
     return canon_id, canon_prod
 
 
@@ -473,7 +471,7 @@ def preview_replacement_return(
                 canon_id = canonical_product_id(db, oi.product_id)
             except ValueError:
                 canon_id = oi.product_id
-            prod = db.get(Product, canon_id) or oi.product
+            prod = db.get(DistributorProduct, canon_id) or oi.product
             ratio = Decimal(rem_qty) / Decimal(max(1, int(oi.ordered_qty or 1)))
             line_amt = _to_decimal(oi.line_total) * ratio
             if line_amt <= 0 and oi.unit_price:

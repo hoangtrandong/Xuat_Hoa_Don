@@ -217,14 +217,13 @@ export default function WarehouseInventoryPage() {
     let cancelled = false;
     async function loadInventory() {
       try {
-        const [stockResponse, transactionResponse, warehouseResponse, locationResponse, lotResponse, lotDetailResponse, categoryResponse] = await Promise.all([
+        const [stockResponse, transactionResponse, warehouseResponse, locationResponse, lotResponse, lotDetailResponse] = await Promise.all([
           apiFetch(`${API_URL}/inventory/stock-levels/`),
           apiFetch(`${API_URL}/inventory/transactions/`),
           apiFetch(`${API_URL}/inventory/warehouses/`),
           apiFetch(`${API_URL}/inventory/locations/`),
           apiFetch(`${API_URL}/inventory/lots/`),
           apiFetch(`${API_URL}/inventory/lot-details/`),
-          apiFetch(`${API_URL}/products/categories/`),
         ]);
         if (!stockResponse.ok || !transactionResponse.ok || !warehouseResponse.ok || !locationResponse.ok || !lotResponse.ok || !lotDetailResponse.ok) {
           throw new Error("Không thể tải dữ liệu tồn kho từ API.");
@@ -235,7 +234,7 @@ export default function WarehouseInventoryPage() {
         const locationRows = await locationResponse.json() as ApiLocation[];
         const lotRows = await lotResponse.json() as ApiLot[];
         const lotDetailRows = await lotDetailResponse.json() as ApiLotDetail[];
-        const loadedCategories = categoryResponse.ok ? (await categoryResponse.json() as ApiCategory[]) : [];
+        const loadedCategories: ApiCategory[] = [];
         if (cancelled) return;
         setCategoryOptions(loadedCategories);
         const categoryMap = new Map(loadedCategories.map((c) => [c.id, c.name]));

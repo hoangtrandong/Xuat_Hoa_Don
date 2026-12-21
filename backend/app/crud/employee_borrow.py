@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.models.employee import Employee
 from app.models.employee_borrow import EmployeeBorrowBatch, EmployeeBorrowEntry
 from app.models.inventory import DeliveryRequest
-from app.models.product import Product
+from app.models.product import DistributorProduct
 
 CENT = Decimal("0.01")
 
@@ -202,7 +202,7 @@ def list_ledger(db: Session) -> dict:
     } if employee_ids else {}
     products = {
         product.id: product for product in db.scalars(
-            select(Product).where(Product.id.in_(product_ids))
+            select(DistributorProduct).where(DistributorProduct.id.in_(product_ids))
         ).all()
     } if product_ids else {}
 

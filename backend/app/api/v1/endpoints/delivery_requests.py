@@ -21,7 +21,7 @@ from app.crud import delivery_request as crud
 from app.models.employee import Employee
 from app.models.finance import DebtLedgerEntry
 from app.models.inventory import DeliveryRequest as DeliveryRequestModel, DeliveryRequestEmployeeSummary, DeliveryRequestOrder as DeliveryRequestOrderModel, Warehouse
-from app.models.product import Product
+from app.models.product import DistributorProduct
 from app.models.sales import SalesOrder, SalesOrderItem
 from app.models.vinamilk import VinamilkOrderSnapshot
 from app.models.user import User
@@ -453,11 +453,9 @@ def _preview_new_workbook(
         ]
 
     products = {}
-    for product in db.scalars(select(Product)).all():
-        if product.sku:
-            products[product.sku.upper()] = product
-        if product.npp_code:
-            products[product.npp_code.upper()] = product
+    for product in db.scalars(select(DistributorProduct).order_by(DistributorProduct.id.asc())).all():
+        if product.distributor_sku:
+            products.setdefault(product.distributor_sku.strip().upper(), product)
     from app.crud.npp import NppDirectory
     directory = NppDirectory(db)
     issues: list[str] = []
@@ -554,7 +552,7 @@ def _preview_new_workbook(
                 quantity, line_amount = _line_quantity_and_amount(snapshot)
                 if quantity <= 0:
                     continue
-                npp_product = db.get(Product, canonical_id)
+                npp_product = db.get(DistributorProduct, canonical_id)
                 npp_code, npp_name = directory.label(canonical_id, npp_product.sku, npp_product.name)
                 line_rows.append({
                     "product_id": canonical_id,
@@ -606,7 +604,7 @@ def _preview_new_workbook(
                     except ValueError:
                         issues.append(f"Đơn {order_number}: mã DMS {product.sku} chưa được ghép mã NPP.")
                         continue
-                    npp_product = db.get(Product, canonical_id)
+                    npp_product = db.get(DistributorProduct, canonical_id)
                     npp_code, npp_name = directory.label(canonical_id, npp_product.sku, npp_product.name)
                     line_rows.append({
                         "product_id": canonical_id,
@@ -643,7 +641,7 @@ def _preview_new_workbook(
                         "quantity": 0, "cartons": 0, "boxes": 0,
                     })
                     allocation["quantity"] += line["quantity"]
-                    bpc = max(1, db.get(Product, product_id).boxes_per_carton or 1)
+                    bpc = max(1, db.get(DistributorProduct, product_id).boxes_per_carton or 1)
                     if bpc <= 1:
                         allocation["cartons"] = 0
                         allocation["boxes"] = allocation["quantity"]
@@ -774,7 +772,7 @@ def _preview_new_workbook(
 
     preview_items = []
     for aggregate_row in aggregate.values():
-        product = db.get(Product, aggregate_row["product_id"])
+        product = db.get(DistributorProduct, aggregate_row["product_id"])
         quantity = aggregate_row["quantity"]
         bpc = max(1, product.boxes_per_carton or 1)
         preview_items.append(DeliveryPreviewItem(
@@ -891,7 +889,11 @@ def import_borrowed_goods(
         if not borrowed_columns:
             raise ValueError("File không có cột nhân viên được đánh dấu -X.")
 
-        products = {product.sku.upper(): product for product in db.query(Product).all()}
+        products = {
+        product.distributor_sku.strip().upper(): product
+        for product in db.query(DistributorProduct).order_by(DistributorProduct.id.asc()).all()
+        if product.distributor_sku
+    }
         employees = {
             employee.code.upper(): employee
             for employee in db.scalars(select(Employee)).all()
@@ -923,7 +925,7 @@ def import_borrowed_goods(
                 continue
             product = products[sku]
             product_id = canonical_product_id(db, product.id)
-            canonical_product = db.get(Product, product_id)
+            canonical_product = db.get(DistributorProduct, product_id)
             per_carton = max(1, canonical_product.boxes_per_carton or 1)
             product_by_id[product_id] = canonical_product
             for column, code in borrowed_columns.items():
@@ -1307,7 +1309,7 @@ def create_request_from_orders(
                 legacy_free = _legacy_available(db, payload.warehouse_id, canon_id)
                 short = max(0, remaining - max(0, legacy_free))
                 if short > 0:
-                    prod_obj = db.get(Product, canon_id)
+                    prod_obj = db.get(DistributorProduct, canon_id)
                     sku_label = (prod_obj.npp_code or prod_obj.sku) if prod_obj else f"ID:{canon_id}"
                     avail_qty = req_qty - short
                     shortage_details.append(f"{sku_label} (cần {req_qty}, khả dụng {avail_qty}, thiếu {short})")
@@ -1490,7 +1492,7 @@ def _parse_orders_from_excel(content: bytes, db: Session) -> list[dict]:
 def _group_items_by_npp(db: Session, items: list[dict]) -> list[dict]:
     """Gộp các dòng SKU cùng nhóm thành một dòng theo mã NPP; chặn SKU chưa có nhóm."""
     from app.crud.npp import NppDirectory
-    from app.models.product import Product
+    from app.models.product import DistributorProduct
 
     directory = NppDirectory(db)
     grouped: dict[object, dict] = {}
@@ -1502,7 +1504,7 @@ def _group_items_by_npp(db: Session, items: list[dict]) -> list[dict]:
             continue
         canonical_id = directory.canonical(product_id)
         if canonical_id is None:
-            product = db.get(Product, product_id)
+            product = db.get(DistributorProduct, product_id)
             unmapped.append(item.get("sku") or (product.sku if product else str(product_id)))
             continue
         existing = grouped.get(canonical_id)
@@ -1551,8 +1553,12 @@ def upload_request(warehouse_id: int, file: UploadFile = File(...), note: str | 
         rows = list(workbook.worksheets[0].iter_rows(values_only=True))
         if not rows:
             raise ValueError("File Excel không có dữ liệu.")
-        from app.models.product import Product
-        products = {p.sku.upper(): p for p in db.query(Product).all()}
+        from app.models.product import DistributorProduct
+        products = {
+            p.distributor_sku.strip().upper(): p
+            for p in db.query(DistributorProduct).order_by(DistributorProduct.id.asc()).all()
+            if p.distributor_sku
+        }
         items = []
         employee_summaries = []
         warnings = []
@@ -1764,7 +1770,7 @@ def upload_request(warehouse_id: int, file: UploadFile = File(...), note: str | 
         directory = NppDirectory(db)
         preview = []
         for item in items:
-            product = db.get(Product, item["product_id"]) if item["product_id"] else None
+            product = db.get(DistributorProduct, item["product_id"]) if item["product_id"] else None
             bpc = max(1, product.boxes_per_carton or 1) if product else (item.get("boxes_per_carton") or 1)
             qty = item["quantity"]
             npp_code, npp_name = (

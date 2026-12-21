@@ -168,7 +168,7 @@ class DeliveryReturnItem(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     delivery_return_id: Mapped[int] = mapped_column(ForeignKey("delivery_returns.id", ondelete="CASCADE"), index=True)
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("distributor_products.id"), index=True)
     quantity: Mapped[int] = mapped_column(Integer)
     actual_received_qty: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cartons: Mapped[int] = mapped_column(Integer, default=0)
@@ -186,7 +186,7 @@ class DeliveryReturnItem(Base):
     resolution_note: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     return_record: Mapped["DeliveryReturn"] = relationship(back_populates="items")
-    product: Mapped["Product"] = relationship()
+    product: Mapped["DistributorProduct"] = relationship()
     location: Mapped["WarehouseLocation | None"] = relationship()
     lot: Mapped["InventoryLot | None"] = relationship()
 

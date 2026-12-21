@@ -3863,6 +3863,7 @@ def _compute_reconcile_replaced_preview(
 def list_reconcile_replaced_candidates(
     new_order_number: str = Query(default="", max_length=120),
     search: str = Query(default="", max_length=120),
+    include_in_progress: bool = Query(default=False),
     limit: int = Query(default=60, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -3880,28 +3881,41 @@ def list_reconcile_replaced_candidates(
         elif rtype == "SPLIT" and rep.new_order_number and rep.replaced_order_number:
             split_parent_map[rep.new_order_number.strip().upper()] = rep.replaced_order_number.strip()
 
-    # 2. Tìm tất cả mã đơn đang ở trạng thái DELIVERED (từ DeliveryOrder và DeliveryRequestOrder)
-    delivered_nums: set[str] = set()
-    for o_num in db.scalars(
-        select(DeliveryOrderSource.order_number)
+    # 2. Tìm tất cả mã đơn đang ở trạng thái DELIVERED (và tùy chọn IN_TRANSIT / PARTIAL_DELIVERED để tra cứu)
+    allowed_statuses = ("DELIVERED", "PARTIAL_DELIVERED", "IN_TRANSIT") if include_in_progress else ("DELIVERED",)
+    status_priority = {"DELIVERED": 0, "PARTIAL_DELIVERED": 1, "IN_TRANSIT": 2}
+    order_status_map: dict[str, str] = {}
+
+    def _record_status(o_num: str | None, st: str | None) -> None:
+        if not o_num or not st:
+            return
+        key = o_num.strip().upper()
+        st_u = st.strip().upper()
+        if st_u not in status_priority:
+            return
+        prev = order_status_map.get(key)
+        if prev is None or status_priority[st_u] < status_priority[prev]:
+            order_status_map[key] = st_u
+
+    for o_num, st in db.execute(
+        select(DeliveryOrderSource.order_number, DeliveryOrder.status)
         .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderSource.delivery_order_id)
-        .where(DeliveryOrder.status == "DELIVERED")
+        .where(DeliveryOrder.status.in_(allowed_statuses))
     ).all():
-        if o_num:
-            delivered_nums.add(o_num.strip().upper())
-    for o_num in db.scalars(
-        select(DeliveryRequestOrder.order_number)
+        _record_status(o_num, st)
+
+    for o_num, st in db.execute(
+        select(DeliveryRequestOrder.order_number, DeliveryRequestOrder.delivery_status)
         .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestOrder.delivery_request_id)
         .where(
             DeliveryRequest.status == "COMPLETED",
-            DeliveryRequestOrder.delivery_status == "DELIVERED",
+            DeliveryRequestOrder.delivery_status.in_(allowed_statuses),
         )
     ).all():
-        if o_num:
-            delivered_nums.add(o_num.strip().upper())
+        _record_status(o_num, st)
 
     clean_new_upper = new_order_number.strip().upper()
-    eligible_upper = [n for n in delivered_nums if n not in already_reconciled and n != clean_new_upper]
+    eligible_upper = [n for n in order_status_map.keys() if n not in already_reconciled and n != clean_new_upper]
     if not eligible_upper:
         return {"items": []}
 
@@ -3936,6 +3950,7 @@ def list_reconcile_replaced_candidates(
         entry = grouped.get(ord_num)
         if entry is None:
             parent_num = split_parent_map.get(ord_num.upper())
+            d_status = order_status_map.get(ord_num.upper(), "DELIVERED")
             entry = {
                 "order_number": ord_num,
                 "order_date": s.order_created_date.isoformat() if s.order_created_date else None,
@@ -3943,6 +3958,7 @@ def list_reconcile_replaced_candidates(
                 "customer_name": s.customer_name or "",
                 "parent_order_number": parent_num,
                 "is_split_child": bool(parent_num),
+                "delivery_status": d_status,
                 "total_qty": 0.0,
                 "total_amount": 0.0,
                 "line_count": 0,
@@ -3953,9 +3969,10 @@ def list_reconcile_replaced_candidates(
         entry["line_count"] += 1
 
     items = list(grouped.values())
-    # Ưu tiên đơn con tách (SPLIT) lên trước, sau đó theo ngày mới nhất
+    # Ưu tiên đơn DELIVERED -> đơn con tách (SPLIT) -> ngày mới nhất
     items.sort(
         key=lambda x: (
+            status_priority.get(x.get("delivery_status", "DELIVERED"), 9),
             0 if x["is_split_child"] else 1,
             x["parent_order_number"] or "",
             x["order_date"] or "",

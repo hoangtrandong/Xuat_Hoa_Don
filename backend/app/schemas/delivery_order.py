@@ -75,6 +75,8 @@ class DeliveryOrderOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     suppliers: List[str] = Field(default_factory=list)
+    partial_settled: bool = False
+    settled_order_numbers: List[str] = Field(default_factory=list)
     sources: List[DeliveryOrderSourceOut] = Field(default_factory=list)
     items: List[DeliveryOrderItemOut] = Field(default_factory=list)
 

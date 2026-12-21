@@ -161,6 +161,49 @@ def _enrich_dos_with_invoice_products(db: Session, dos: list[DeliveryOrder]) -> 
                 it.product,
                 it.boxes_per_carton,
             )
+
+    # Phân biệt DO PARTIAL_DELIVERED đã chốt SL (có đơn -TT / PARTIAL_RETURN) vs mới báo giao 1 phần (chờ chốt SL)
+    partial_dos = [d for d in dos if d.status == "PARTIAL_DELIVERED"]
+    settled_by_source: dict[str, list[str]] = {}
+    if partial_dos:
+        from app.models.vinamilk import VinamilkOrderReplacement
+
+        partial_src_nums = {
+            (s.order_number or "").strip().upper()
+            for d in partial_dos
+            for s in (d.sources or [])
+            if (s.order_number or "").strip()
+        }
+        if partial_src_nums:
+            for rep in db.scalars(
+                select(VinamilkOrderReplacement).where(
+                    VinamilkOrderReplacement.replacement_type.in_(("SPLIT", "PARTIAL_RETURN"))
+                )
+            ).all():
+                new_num = (rep.new_order_number or "").strip()
+                if not new_num:
+                    continue
+                for old_part in (rep.replaced_order_number or "").split(","):
+                    ou = old_part.strip().upper()
+                    if ou in partial_src_nums:
+                        settled_by_source.setdefault(ou, [])
+                        if new_num not in settled_by_source[ou]:
+                            settled_by_source[ou].append(new_num)
+
+    for d in dos:
+        if d.status == "PARTIAL_DELIVERED":
+            matched_new: list[str] = []
+            for s in d.sources or []:
+                ou = (s.order_number or "").strip().upper()
+                for n_ord in settled_by_source.get(ou, []):
+                    if n_ord not in matched_new:
+                        matched_new.append(n_ord)
+            d.settled_order_numbers = matched_new
+            d.partial_settled = len(matched_new) > 0
+        else:
+            d.settled_order_numbers = []
+            d.partial_settled = False
+
     return dos
 
 

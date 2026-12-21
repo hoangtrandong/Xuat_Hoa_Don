@@ -924,8 +924,8 @@ export default function DeliveryOrdersPage() {
     }
   }
 
-  function renderStatusBadge(status: string) {
-    switch (status) {
+  function renderStatusBadge(d: Pick<DeliveryOrderRecord, "status" | "partial_settled" | "settled_order_numbers">) {
+    switch (d.status) {
       case "DRAFT":
         return <Badge variant="default">Mới tạo (Chờ xếp xe)</Badge>;
       case "ASSIGNED":
@@ -935,7 +935,19 @@ export default function DeliveryOrdersPage() {
       case "DELIVERED":
         return <Badge variant="success">Giao thành công</Badge>;
       case "PARTIAL_DELIVERED":
-        return <Badge variant="warning">Giao 1 phần / Đã hủy</Badge>;
+        if (d.partial_settled) {
+          return (
+            <div className="flex flex-col items-start gap-0.5">
+              <Badge variant="info">Đã chốt giao 1 phần</Badge>
+              {(d.settled_order_numbers || []).length > 0 && (
+                <span className="font-mono text-[10px] text-sky-700 dark:text-sky-400">
+                  → {(d.settled_order_numbers || []).join(", ")}
+                </span>
+              )}
+            </div>
+          );
+        }
+        return <Badge variant="warning">Giao 1 phần (Chờ chốt SL)</Badge>;
       case "FAILED":
         return <Badge variant="danger">Giao thất bại</Badge>;
       default:
@@ -1864,7 +1876,7 @@ export default function DeliveryOrdersPage() {
                       <td className="px-3 py-2 text-right font-bold text-slate-800">
                         {formatVNDFull(d.total_amount)}
                       </td>
-                      <td className="px-3 py-2">{renderStatusBadge(d.status)}</td>
+                      <td className="px-3 py-2">{renderStatusBadge(d)}</td>
                       <td className="px-3 py-2 text-right">
                         <button
                           type="button"

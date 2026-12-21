@@ -4352,8 +4352,8 @@ def confirm_partial_delivery_settle(
                 for p in all_prods:
                     if p.sku:
                         prod_lookup[p.sku.strip().upper()] = p
-                    if getattr(p, "_npp_code", None):
-                        prod_lookup.setdefault(p._npp_code.strip().upper(), p)
+                    if getattr(p, "npp_code", None):
+                        prod_lookup.setdefault(p.npp_code.strip().upper(), p)
 
                 ret_items_payload = []
                 for r in return_rows_data:
@@ -4377,23 +4377,27 @@ def confirm_partial_delivery_settle(
                     })
 
                 if ret_items_payload:
-                    ret_obj = create_delivery_return(
-                        db=db,
-                        delivery_request_id=old_dro.delivery_request_id,
-                        employee_id=old_dro.employee_id,
-                        amount=return_amount_total,
-                        order_id=old_dro.id,
-                        items=ret_items_payload,
-                        restore_stock=True,
-                        note=f"Trả toàn bộ đơn {clean_num} | {reason_note}",
-                        created_by=actor,
-                        auto_receive=False,
-                        settlement_party_type="EMPLOYEE",
-                        settlement_party_id=old_dro.employee_id,
-                        return_type="STANDARD",
-                        commit=False,
-                    )
-                    return_code = ret_obj.code
+                    try:
+                        ret_obj = create_delivery_return(
+                            db=db,
+                            delivery_request_id=old_dro.delivery_request_id,
+                            employee_id=old_dro.employee_id,
+                            amount=return_amount_total,
+                            order_id=old_dro.id,
+                            items=ret_items_payload,
+                            restore_stock=True,
+                            note=f"Trả toàn bộ đơn {clean_num} | {reason_note}",
+                            created_by=actor,
+                            auto_receive=False,
+                            settlement_party_type="EMPLOYEE",
+                            settlement_party_id=old_dro.employee_id,
+                            return_type="STANDARD",
+                            commit=False,
+                        )
+                        return_code = ret_obj.code
+                    except ValueError as exc:
+                        db.rollback()
+                        raise HTTPException(status_code=400, detail=str(exc))
 
         db.commit()
         return {
@@ -4554,8 +4558,8 @@ def confirm_partial_delivery_settle(
             for p in all_prods:
                 if p.sku:
                     prod_lookup[p.sku.strip().upper()] = p
-                if getattr(p, "_npp_code", None):
-                    prod_lookup.setdefault(p._npp_code.strip().upper(), p)
+                if getattr(p, "npp_code", None):
+                    prod_lookup.setdefault(p.npp_code.strip().upper(), p)
 
             ret_items_payload = []
             for r in return_rows_data:
@@ -4579,25 +4583,29 @@ def confirm_partial_delivery_settle(
                 })
 
             if ret_items_payload:
-                ret_obj = create_delivery_return(
-                    db=db,
-                    delivery_request_id=old_dro.delivery_request_id,
-                    employee_id=old_dro.employee_id,
-                    amount=return_amount_total,
-                    order_id=old_dro.id,
-                    items=ret_items_payload,
-                    restore_stock=True,
-                    note=f"Trả kho giao 1 phần từ {clean_num} (đơn thực giao {child_num})"
-                    + (f" | {payload.note.strip()}" if (payload.note and payload.note.strip()) else ""),
-                    created_by=actor,
-                    auto_receive=False,
-                    settlement_party_type="EMPLOYEE",
-                    settlement_party_id=old_dro.employee_id,
-                    return_type="ORDER_REPLACEMENT",
-                    replacement_order_number=child_num,
-                    commit=False,
-                )
-                return_code = ret_obj.code
+                try:
+                    ret_obj = create_delivery_return(
+                        db=db,
+                        delivery_request_id=old_dro.delivery_request_id,
+                        employee_id=old_dro.employee_id,
+                        amount=return_amount_total,
+                        order_id=old_dro.id,
+                        items=ret_items_payload,
+                        restore_stock=True,
+                        note=f"Trả kho giao 1 phần từ {clean_num} (đơn thực giao {child_num})"
+                        + (f" | {payload.note.strip()}" if (payload.note and payload.note.strip()) else ""),
+                        created_by=actor,
+                        auto_receive=False,
+                        settlement_party_type="EMPLOYEE",
+                        settlement_party_id=old_dro.employee_id,
+                        return_type="ORDER_REPLACEMENT",
+                        replacement_order_number=child_num,
+                        commit=False,
+                    )
+                    return_code = ret_obj.code
+                except ValueError as exc:
+                    db.rollback()
+                    raise HTTPException(status_code=400, detail=str(exc))
 
     db.commit()
     return {

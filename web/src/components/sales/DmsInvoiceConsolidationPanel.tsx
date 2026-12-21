@@ -653,7 +653,7 @@ export default function DmsInvoiceConsolidationPanel({
 
           <div>
             <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
-              Trạng thái giao hàng
+              Giao hàng
             </label>
             <select
               value={deliveryFilterMode}
@@ -661,13 +661,11 @@ export default function DmsInvoiceConsolidationPanel({
                 setDeliveryFilterMode(e.target.value as "AUTO" | "DELIVERED" | "ALL")
               }
               className={inputCls}
-              title="Lọc chỉ lấy các đơn đã giao hàng thành công (DELIVERED) hoặc lấy theo cấu hình NPP"
+              title={`Chế độ NPP hiện tại: ${data?.invoice_source_mode === "ACTUAL_DELIVERY" ? "Chỉ đơn đã giao" : "Tất cả đơn DMS"}`}
             >
-              <option value="AUTO">
-                Mặc định NPP ({data?.invoice_source_mode === "ACTUAL_DELIVERY" ? "Chỉ đơn đã giao" : "Tất cả đơn DMS"})
-              </option>
-              <option value="DELIVERED">Chỉ đơn đã giao thành công (DELIVERED)</option>
-              <option value="ALL">Tất cả đơn DMS (không lọc giao hàng)</option>
+              <option value="AUTO">Theo cấu hình NPP</option>
+              <option value="DELIVERED">Đã giao thành công</option>
+              <option value="ALL">Tất cả đơn</option>
             </select>
           </div>
 

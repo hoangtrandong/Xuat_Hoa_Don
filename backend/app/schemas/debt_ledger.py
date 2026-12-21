@@ -185,6 +185,7 @@ class DeliveryReturnReceiveItem(BaseModel):
     actual_received_qty: int = Field(ge=0)
     item_condition: str = Field(default="GOOD", description="GOOD | DAMAGED | EXPIRED")
     lot_id: Optional[int] = None
+    lot_number: Optional[str] = None
     location_id: Optional[int] = None
     expiry_date: Optional[datetime] = None
 

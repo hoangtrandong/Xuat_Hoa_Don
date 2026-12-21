@@ -683,10 +683,12 @@ def _restore_item_to_lot(
     dr_code: str,
     created_by: str | None,
     now: datetime,
+    lot_number: str | None = None,
 ) -> tuple[int | None, int | None, datetime | None]:
-    """Restore returned goods into InventoryLot (preserving FEFO). Damaged/expired items are locked."""
+    """Restore returned goods into InventoryLot (preserving FEFO or creating a new lot/location). Damaged/expired items are locked."""
+    clean_lot_number = (lot_number or "").strip() or None
     target_lot = None
-    if lot_id is not None:
+    if lot_id is not None and not clean_lot_number:
         target_lot = db.scalar(
             select(InventoryLot).where(InventoryLot.id == lot_id).with_for_update()
         )
@@ -694,26 +696,29 @@ def _restore_item_to_lot(
             target_lot.warehouse_id != warehouse_id
             or target_lot.product_id != product_id
             or (location_id is not None and target_lot.location_id != location_id)
+            or (expiry_date is not None and target_lot.expiry_date != expiry_date)
         ):
             target_lot = None
 
     if target_lot is None and location_id is not None:
-        target_lot = db.scalar(
-            select(InventoryLot)
-            .where(
-                InventoryLot.warehouse_id == warehouse_id,
-                InventoryLot.product_id == product_id,
-                InventoryLot.location_id == location_id,
-                InventoryLot.expiry_date == expiry_date,
-            )
-            .with_for_update()
+        lot_stmt = select(InventoryLot).where(
+            InventoryLot.warehouse_id == warehouse_id,
+            InventoryLot.product_id == product_id,
+            InventoryLot.location_id == location_id,
+            InventoryLot.expiry_date == expiry_date,
         )
+        if clean_lot_number is not None:
+            lot_stmt = lot_stmt.where(InventoryLot.lot_number == clean_lot_number)
+        else:
+            lot_stmt = lot_stmt.where(InventoryLot.lot_number.is_(None))
+        target_lot = db.scalar(lot_stmt.with_for_update())
 
     if target_lot is None and location_id is not None:
         target_lot = InventoryLot(
             warehouse_id=warehouse_id,
             location_id=location_id,
             product_id=product_id,
+            lot_number=clean_lot_number,
             expiry_date=expiry_date,
             quantity_on_hand=0,
             locked_quantity=0,
@@ -1082,6 +1087,7 @@ def receive_delivery_return(
         actual_qty = item.quantity
         cond = (item.item_condition or "GOOD").upper()
         lot_id = item.lot_id
+        lot_number: str | None = None
         loc_id = item.location_id
         exp_date = item.expiry_date
 
@@ -1089,13 +1095,21 @@ def receive_delivery_return(
             actual_qty = ov.actual_received_qty if hasattr(ov, "actual_received_qty") else ov.get("actual_received_qty", item.quantity)
             cond = ((ov.item_condition if hasattr(ov, "item_condition") else ov.get("item_condition")) or cond).upper()
             ov_lot = ov.lot_id if hasattr(ov, "lot_id") else ov.get("lot_id")
+            ov_lot_num = ov.lot_number if hasattr(ov, "lot_number") else ov.get("lot_number")
             ov_loc = ov.location_id if hasattr(ov, "location_id") else ov.get("location_id")
             ov_exp = ov.expiry_date if hasattr(ov, "expiry_date") else ov.get("expiry_date")
             if ov_lot is not None:
                 lot_id = ov_lot
+            if ov_lot_num is not None and str(ov_lot_num).strip():
+                lot_number = str(ov_lot_num).strip()
+                lot_id = None  # Dùng/tạo lot mới theo mã lot_number thủ kho nhập
             if ov_loc is not None:
+                if ov_loc != loc_id:
+                    lot_id = None  # Đổi sang vị trí mới -> tìm hoặc tạo lot tại vị trí mới
                 loc_id = ov_loc
             if ov_exp is not None:
+                if ov_exp != exp_date:
+                    lot_id = None
                 exp_date = ov_exp
 
         if cond not in ("GOOD", "DAMAGED", "EXPIRED"):
@@ -1141,6 +1155,7 @@ def receive_delivery_return(
                     dr_code=dr.code,
                     created_by=received_by,
                     now=now,
+                    lot_number=lot_number,
                 )
                 item.lot_id = f_lot
                 item.location_id = f_loc

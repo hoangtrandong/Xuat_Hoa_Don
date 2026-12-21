@@ -4257,11 +4257,125 @@ def confirm_partial_delivery_settle(
 
     if total_return_qty <= 1e-4:
         raise HTTPException(status_code=400, detail="Vui lòng nhập số lượng hàng trả về kho (> 0).")
-    if total_delivered_qty <= 1e-4:
-        raise HTTPException(
-            status_code=400,
-            detail="Tổng SL thực giao bằng 0 (trả toàn bộ). Vui lòng dùng chức năng Hủy / Trả toàn bộ đơn.",
+
+    is_full_return = total_delivered_qty <= 1e-4
+
+    # Nhánh TRẢ TOÀN BỘ ĐƠN (100%): hủy đơn con (không tạo đơn thực giao, không xuất HĐĐT),
+    # giữ nguyên các đơn NCC khác nếu nằm trong DO tổng, và tự sinh phiếu trả kho PENDING_WAREHOUSE.
+    if is_full_return:
+        reason_note = (payload.note or "").strip() or "Khách trả toàn bộ / hủy giao đơn hàng"
+        for snap in snaps:
+            snap.returned = True
+            snap.status = "Đã hủy"
+            snap.processing_status = "Đã Hủy"
+
+        orig_dos = list(
+            db.scalars(
+                select(DeliveryOrder)
+                .join(DeliveryOrderSource, DeliveryOrderSource.delivery_order_id == DeliveryOrder.id)
+                .where(func.upper(func.trim(DeliveryOrderSource.order_number)) == clean_num.upper())
+            ).all()
         )
+        affected_do_code: str | None = None
+        for orig_do in orig_dos:
+            affected_do_code = affected_do_code or orig_do.code
+            src_count = db.scalar(
+                select(func.count(DeliveryOrderSource.id)).where(
+                    DeliveryOrderSource.delivery_order_id == orig_do.id
+                )
+            ) or 0
+            if src_count <= 1:
+                if orig_do.status in ("DRAFT", "ASSIGNED", "IN_TRANSIT"):
+                    orig_do.status = "FAILED"
+                    orig_do.fail_reason = reason_note[:255]
+            else:
+                # DO tổng gồm nhiều đơn (nhiều NCC): chỉ ghi chú hủy riêng đơn con này, không làm hỏng DO tổng
+                tag = f"Trả toàn bộ đơn {clean_num}: {reason_note}"
+                orig_do.note = f"{orig_do.note} | {tag}" if orig_do.note else tag
+
+        return_code: str | None = None
+        old_dro = db.scalar(
+            select(DeliveryRequestOrder)
+            .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestOrder.delivery_request_id)
+            .where(
+                func.upper(func.trim(DeliveryRequestOrder.order_number)) == clean_num.upper(),
+                DeliveryRequest.status == "COMPLETED",
+            )
+            .order_by(DeliveryRequestOrder.id.desc())
+            .limit(1)
+        )
+        return_amount_total = max(0.0, round(ctx["total_net_amount"], 2))
+        if old_dro is not None:
+            old_dro.delivery_status = "FAILED"
+            if old_dro.employee_id:
+                from app.core.quantity import split_carton_qty
+                from app.crud.debt_ledger import create_delivery_return
+
+                all_prods = db.scalars(select(Product)).all()
+                prod_lookup: dict[str, Product] = {}
+                for p in all_prods:
+                    if p.sku:
+                        prod_lookup[p.sku.strip().upper()] = p
+                    if getattr(p, "_npp_code", None):
+                        prod_lookup.setdefault(p._npp_code.strip().upper(), p)
+
+                ret_items_payload = []
+                for r in return_rows_data:
+                    p_obj = prod_lookup.get(r["sku"])
+                    if not p_obj:
+                        continue
+                    rq_int = int(round(r["ret_total_qty"]))
+                    if rq_int <= 0:
+                        continue
+                    cartons, loose_boxes = split_carton_qty(rq_int, p_obj.boxes_per_carton)
+                    line_ret_amt = round(r["orig"]["net_amount"], 2) if r["orig"].get("net_amount") is not None else round(r["orig"]["unit_price"] * r["ret_sale"], 2)
+                    ret_items_payload.append({
+                        "product_id": p_obj.id,
+                        "quantity": rq_int,
+                        "cartons": cartons,
+                        "loose_boxes": loose_boxes,
+                        "unit_price": r["orig"]["unit_price"],
+                        "amount": line_ret_amt,
+                        "reason": f"Trả toàn bộ đơn {clean_num}: {reason_note}",
+                        "item_condition": "GOOD",
+                    })
+
+                if ret_items_payload:
+                    ret_obj = create_delivery_return(
+                        db=db,
+                        delivery_request_id=old_dro.delivery_request_id,
+                        employee_id=old_dro.employee_id,
+                        amount=return_amount_total,
+                        order_id=old_dro.id,
+                        items=ret_items_payload,
+                        restore_stock=True,
+                        note=f"Trả toàn bộ đơn {clean_num} | {reason_note}",
+                        created_by=actor,
+                        auto_receive=False,
+                        settlement_party_type="EMPLOYEE",
+                        settlement_party_id=old_dro.employee_id,
+                        return_type="STANDARD",
+                        commit=False,
+                    )
+                    return_code = ret_obj.code
+
+        db.commit()
+        return {
+            "mode": "FULL_RETURN",
+            "source_order_number": clean_num,
+            "delivered_order_number": None,
+            "delivery_order_code": affected_do_code,
+            "return_code": return_code,
+            "delivered_qty": 0.0,
+            "return_qty": round(total_return_qty, 4),
+            "delivered_amount": 0.0,
+            "return_amount": return_amount_total,
+            "message": (
+                f"Đã xác nhận trả toàn bộ đơn {clean_num} ({total_return_qty:g} ĐV · {return_amount_total:,.0f}đ, không xuất HĐĐT)"
+                + (f" và tạo phiếu trả kho {return_code} chờ Thủ kho kiểm nhận" if return_code else "")
+                + "."
+            ),
+        }
 
     # 1. Sinh mã đơn thực giao duy nhất (VD: DH001-TT1)
     suffix_idx = 1

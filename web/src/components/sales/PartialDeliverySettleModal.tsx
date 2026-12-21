@@ -163,7 +163,34 @@ export default function PartialDeliverySettleModal({
     Math.round(((ctx?.total_net_amount || 0) - totalDeliveredNet) * 100) / 100
   );
 
-  const canSubmit = Boolean(ctx?.eligible) && totalReturnQty > 0 && totalDeliveredQty > 0 && !submitting;
+  const isFullReturn = totalReturnQty > 0 && totalDeliveredQty <= 0;
+  const canSubmit = Boolean(ctx?.eligible) && totalReturnQty > 0 && !submitting;
+
+  function markReturnAll() {
+    if (!ctx) return;
+    const next: Record<string, LineEditState> = {};
+    for (const ln of ctx.lines) {
+      next[ln.product_code] = {
+        return_sale_qty: String(ln.sale_qty),
+        return_promo_qty: String(ln.promo_qty),
+        custom_discount: "",
+      };
+    }
+    setEdits(next);
+  }
+
+  function resetAllReturns() {
+    if (!ctx) return;
+    const next: Record<string, LineEditState> = {};
+    for (const ln of ctx.lines) {
+      next[ln.product_code] = {
+        return_sale_qty: "0",
+        return_promo_qty: "0",
+        custom_discount: "",
+      };
+    }
+    setEdits(next);
+  }
 
   async function handleSubmit() {
     if (!ctx || !canSubmit) return;
@@ -207,7 +234,7 @@ export default function PartialDeliverySettleModal({
           <div className="flex items-center gap-2">
             <PackageMinus size={17} className="text-red-500" />
             <span className="text-xs font-bold uppercase tracking-wide text-white">
-              Chốt giao 1 phần (Nhập hàng trả kho) — Đơn {orderNumber}
+              Chốt giao 1 phần / Trả toàn bộ đơn — Đơn {orderNumber}
             </span>
           </div>
           <button
@@ -269,8 +296,31 @@ export default function PartialDeliverySettleModal({
                 </div>
               </div>
 
-              <div className="border-b border-sky-100 bg-sky-50/60 px-3 py-2 text-[11px] font-bold uppercase text-sky-800">
-                Nhập 2 chiều: gõ SL Thực giao (theo ảnh NVGH) hoặc SL Trả kho (cột còn lại tự tính) · Kế toán sửa tiền CK nếu đổi bậc chiết khấu
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-100 bg-sky-50/60 px-3 py-2">
+                <span className="text-[11px] font-bold uppercase text-sky-800">
+                  Nhập 2 chiều: gõ SL Thực giao (theo ảnh NVGH) hoặc SL Trả kho · Sửa CK nếu đổi bậc chiết khấu
+                </span>
+                {ctx.eligible && (
+                  <div className="flex items-center gap-1.5">
+                    {totalReturnQty > 0 && (
+                      <button
+                        type="button"
+                        onClick={resetAllReturns}
+                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        Đặt lại (0)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={markReturnAll}
+                      className="rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100"
+                      title="Điền 100% số lượng trả về kho (Hủy giao đơn này, không ảnh hưởng các đơn NCC khác trong DO tổng)"
+                    >
+                      Trả toàn bộ đơn (100%)
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="overflow-x-auto">
@@ -434,14 +484,27 @@ export default function PartialDeliverySettleModal({
                 </table>
               </div>
 
+              {isFullReturn && (
+                <div className="mx-3 mt-2.5 flex items-start gap-2 rounded border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                  <AlertTriangle size={15} className="mt-0.5 shrink-0 text-rose-600" />
+                  <div>
+                    <strong>Chế độ Trả toàn bộ 100% đơn {ctx.order_number}:</strong> Hệ thống sẽ đánh dấu hủy đơn này (không xuất HĐĐT), giữ nguyên các đơn NCC khác nếu nằm trong DO tổng, và tự tạo <strong>Phiếu trả hàng về kho (Chờ thủ kho nhận)</strong>. Tồn kho &amp; công nợ NVGH chỉ được cập nhật sau khi Thủ kho xác nhận nhận đủ hàng.
+                  </div>
+                </div>
+              )}
+
               <div className="border-t border-slate-200 px-3 py-2.5">
                 <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
-                  Ghi chú chốt giao 1 phần (tùy chọn)
+                  {isFullReturn ? "Lý do trả toàn bộ / hủy giao (khuyên nhập)" : "Ghi chú chốt giao 1 phần (tùy chọn)"}
                 </label>
                 <input
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="VD: Khách chỉ lấy 40 thùng, đổi bậc chiết khấu từ 100tr còn 41tr..."
+                  placeholder={
+                    isFullReturn
+                      ? "VD: Khách đóng cửa / không nhận hàng / NCC hủy đơn trong DO tổng..."
+                      : "VD: Khách chỉ lấy 40 thùng, đổi bậc chiết khấu từ 100tr còn 41tr..."
+                  }
                   className={inputCls}
                 />
               </div>
@@ -452,7 +515,9 @@ export default function PartialDeliverySettleModal({
         {/* Footer - GEMINI.md standard */}
         <div className="flex items-center justify-between gap-3 border-t border-slate-300 bg-slate-100 px-3 py-2">
           <span className="text-[10px] text-slate-500">
-            Hệ thống sẽ tạo đơn thực giao (sẵn sàng xuất HĐĐT Ngày 1) và phiếu trả kho chờ Thủ kho kiểm nhận.
+            {isFullReturn
+              ? "Hủy đơn này (không xuất HĐĐT) và tự tạo phiếu trả kho chờ Thủ kho kiểm nhận."
+              : "Hệ thống sẽ tạo đơn thực giao (sẵn sàng xuất HĐĐT Ngày 1) và phiếu trả kho chờ Thủ kho kiểm nhận."}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -470,7 +535,11 @@ export default function PartialDeliverySettleModal({
               className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               {submitting ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
-              {submitting ? "Đang chốt..." : "Xác nhận chốt giao 1 phần"}
+              {submitting
+                ? "Đang xử lý..."
+                : isFullReturn
+                ? "Xác nhận trả toàn bộ đơn"
+                : "Xác nhận chốt giao 1 phần"}
             </button>
           </div>
         </div>

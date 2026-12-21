@@ -4949,8 +4949,8 @@ return Array.from(map.values());
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2 dark:border-amber-500/40 dark:bg-amber-950/35">
                 <p className="text-xs leading-relaxed text-amber-900 dark:text-amber-200">
-                  <strong>Khách chỉ nhận 1 phần hàng (Ngày 1)?</strong>{" "}
-                  Nhập SL thực giao hoặc SL trả kho → tự tính chênh lệch, cho phép sửa tiền CK (nếu đổi bậc CK) và cắt đơn thực giao để xuất HĐĐT ngay.
+                  <strong>Khách nhận 1 phần hoặc trả toàn bộ / hủy 1 NCC?</strong>{" "}
+                  Nhập SL thực giao hoặc SL trả kho (hoặc bấm Trả toàn bộ 100%) → tự cắt đơn thực giao / hủy đơn con và sinh phiếu trả kho chờ Thủ kho kiểm nhận.
                 </p>
                 <button
                   type="button"
@@ -4961,7 +4961,7 @@ return Array.from(map.values());
                   }}
                   className="inline-flex items-center gap-1.5 rounded bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
                 >
-                  Chốt giao 1 phần (Nhập hàng trả kho)
+                  Chốt giao 1 phần / Trả toàn bộ
                 </button>
               </div>
               <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 space-y-2 dark:border-emerald-500/40 dark:bg-emerald-950/35">

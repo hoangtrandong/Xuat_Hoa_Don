@@ -5716,14 +5716,22 @@ def _build_manual_order_snapshots(
 
     for line_idx, line in enumerate(payload.lines, start=1):
         product = products[line.product_code.strip().upper()]
+        boxes_per_carton = max(int(product.boxes_per_carton or 1), 1)
         if line.cartons is not None and line.boxes is not None:
-            boxes_per_carton = max(int(product.boxes_per_carton or 1), 1)
             expected_quantity = line.boxes if boxes_per_carton <= 1 else line.cartons * boxes_per_carton + line.boxes
             if boxes_per_carton > 1 and line.boxes >= boxes_per_carton:
                 raise HTTPException(status_code=400, detail=f"Số hộp của {product.sku} phải nhỏ hơn {boxes_per_carton}.")
             if abs(float(line.quantity) - expected_quantity) > 1e-6:
                 raise HTTPException(status_code=400, detail=f"Số lượng quy đổi của {product.sku} không khớp thùng/hộp.")
-        price = float(line.unit_price if line.unit_price is not None else (product.base_price or 0))
+        if line.unit_price is not None:
+            price = float(line.unit_price)
+        else:
+            raw_base_price = float(product.base_price or 0)
+            raw_unit_upper = (getattr(product.unit, "name", None) or "").strip().upper()
+            if boxes_per_carton > 1 and raw_unit_upper in ("THUNG", "THÙNG", "CARTON", "CTN") and raw_base_price > 0:
+                price = round(raw_base_price / boxes_per_carton, 2)
+            else:
+                price = raw_base_price
         value = round(price * line.quantity, 2)
         promo_quantity = float(line.promo_quantity or 0)
         discount = float(line.discount_amount or 0)

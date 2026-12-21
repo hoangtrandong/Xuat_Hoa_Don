@@ -168,6 +168,18 @@ interface ManualOrderDetailResponse {
   }>;
 }
 
+function isCartonUnitLabel(unit: string | null | undefined): boolean {
+  const norm = (unit || "").trim().toUpperCase();
+  return norm === "THUNG" || norm === "THÙNG" || norm === "CARTON" || norm === "CTN";
+}
+
+function defaultUnitPricePerBaseUnit(basePrice: number, unit: string, boxesPerCarton: number): number {
+  if (boxesPerCarton > 1 && isCartonUnitLabel(unit) && basePrice > 0) {
+    return Math.round((basePrice / boxesPerCarton) * 100) / 100;
+  }
+  return basePrice;
+}
+
 export default function CreateOrderForm({
   editOrderNumber,
   onClose,
@@ -634,7 +646,7 @@ export default function CreateOrderForm({
         boxes: product.boxesPerCarton > 1 ? 0 : 1,
         quantity: product.boxesPerCarton > 1 ? 0 : 1,
         promoQuantity: 0,
-        price: product.basePrice,
+        price: defaultUnitPricePerBaseUnit(product.basePrice, product.unit, product.boxesPerCarton),
         discountAmount: 0,
         promotionId: null,
       },
@@ -1095,11 +1107,17 @@ export default function CreateOrderForm({
                             aria-label={`Đơn giá ${line.productCode}`}
                             type="number"
                             min={0}
-                            step={1}
+                            step="any"
                             value={line.price}
                             onChange={(event) => updateLine(index, { price: Math.max(0, Number(event.target.value) || 0) })}
                             className="w-full rounded border border-slate-300 px-1.5 py-1 text-right text-[11px] focus:border-sky-500 focus:outline-none"
+                            title="Đơn giá theo 1 đơn vị lẻ (gói/hộp/vỉ)"
                           />
+                          {line.boxesPerCarton > 1 && (
+                            <div className="mt-0.5 text-right text-[9px] tabular-nums text-slate-400">
+                              = {formatNumber(Math.round(line.price * line.boxesPerCarton))} đ/T
+                            </div>
+                          )}
                         </td>
                         <td className="px-2 py-1.5 text-right font-medium text-slate-700">{formatVNDFull(lineValue(line))}</td>
                         <td className="px-2 py-1.5">

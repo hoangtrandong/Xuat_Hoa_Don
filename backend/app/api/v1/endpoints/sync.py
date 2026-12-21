@@ -4534,6 +4534,40 @@ def confirm_partial_delivery_settle(
         )
     )
 
+    from app.models.inventory import DeliveryOrderItem
+
+    all_prods = db.scalars(select(Product)).all()
+    prod_lookup: dict[str, Product] = {}
+    for p in all_prods:
+        if p.sku:
+            prod_lookup[p.sku.strip().upper()] = p
+        if getattr(p, "npp_code", None):
+            prod_lookup.setdefault(p.npp_code.strip().upper(), p)
+
+    for row in delivered_rows_data:
+        p_obj = prod_lookup.get(row["sku"])
+        bpc_val = int(row["orig"].get("boxes_per_carton") or 1)
+        if bpc_val <= 1 and p_obj and p_obj.boxes_per_carton and p_obj.boxes_per_carton > 1:
+            bpc_val = int(p_obj.boxes_per_carton)
+        sale_int = int(round(row["deliv_sale"]))
+        promo_int = int(round(row["deliv_promo"]))
+        db.add(
+            DeliveryOrderItem(
+                delivery_order_id=settled_do.id,
+                product_id=p_obj.id if p_obj else None,
+                sku=row["sku"],
+                product_name=row["orig"].get("product_name") or (p_obj.name if p_obj else row["sku"]),
+                quantity=sale_int + promo_int,
+                sale_qty=sale_int,
+                promo_qty=promo_int,
+                boxes_per_carton=max(1, bpc_val),
+                unit_price=float(row["orig"].get("unit_price") or 0),
+                discount_amount=float(row["deliv_disc"]),
+                amount=float(row["deliv_net"]),
+                source_order_number=child_num,
+            )
+        )
+
     # 5. Nếu đơn gốc có DeliveryRequestOrder đã xuất kho -> tạo phiếu trả hàng về kho (PENDING_WAREHOUSE) cho phần hàng trả
     return_code: str | None = None
     old_dro = db.scalar(
@@ -4552,14 +4586,6 @@ def confirm_partial_delivery_settle(
         if old_dro.employee_id:
             from app.core.quantity import split_carton_qty
             from app.crud.debt_ledger import create_delivery_return
-
-            all_prods = db.scalars(select(Product)).all()
-            prod_lookup: dict[str, Product] = {}
-            for p in all_prods:
-                if p.sku:
-                    prod_lookup[p.sku.strip().upper()] = p
-                if getattr(p, "npp_code", None):
-                    prod_lookup.setdefault(p.npp_code.strip().upper(), p)
 
             ret_items_payload = []
             for r in return_rows_data:

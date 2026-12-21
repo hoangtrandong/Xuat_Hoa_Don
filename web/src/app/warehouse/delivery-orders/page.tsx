@@ -935,7 +935,7 @@ export default function DeliveryOrdersPage() {
       case "DELIVERED":
         return <Badge variant="success">Giao thành công</Badge>;
       case "PARTIAL_DELIVERED":
-        return <Badge variant="warning">Giao 1 phần</Badge>;
+        return <Badge variant="warning">Giao 1 phần / Đã hủy</Badge>;
       case "FAILED":
         return <Badge variant="danger">Giao thất bại</Badge>;
       default:
@@ -1799,18 +1799,21 @@ export default function DeliveryOrdersPage() {
                         <div className="max-w-[200px] truncate font-mono text-[10px] text-slate-700">
                           {d.sources.map((s) => s.order_number).join(", ")}
                         </div>
-                        {(d.suppliers || []).length > 0 && (
-                          <div className="mt-0.5 flex flex-wrap gap-1">
-                            {(d.suppliers || []).map((sup) => (
-                              <span
-                                key={sup}
-                                className="rounded border border-amber-200 bg-amber-50 px-1 py-0.2 text-[9px] font-semibold text-amber-800"
-                              >
-                                {sup}
-                              </span>
-                            ))}
-                          </div>
-                        )}
+                        <div className="mt-0.5 flex flex-wrap gap-1">
+                          {d.code.startsWith("DO-TT-") && (
+                            <span className="rounded border border-emerald-200 bg-emerald-50 px-1 py-0.2 text-[9px] font-semibold text-emerald-700">
+                              Thực giao 1 phần
+                            </span>
+                          )}
+                          {(d.suppliers || []).map((sup) => (
+                            <span
+                              key={sup}
+                              className="rounded border border-amber-200 bg-amber-50 px-1 py-0.2 text-[9px] font-semibold text-amber-800"
+                            >
+                              {sup}
+                            </span>
+                          ))}
+                        </div>
                       </td>
                       <td className="px-3 py-2">
                         <div className="font-medium text-slate-800">

@@ -1407,6 +1407,51 @@ def consolidate_dms_orders_for_invoicing(
     }
 
 
+def _extract_biff8_sheet_data_validations(xls_path: Path, sheet_index: int = 0) -> bytes:
+    """Trích xuất nguyên vẹn các BIFF8 Data Validation records (DVAL 0x01B2, DV 0x01BE và CONTINUE liền sau)
+    từ 1 sheet của file .xls gốc để giữ nguyên hộp hướng dẫn khi click vào ô trong Excel."""
+    import struct
+    from xlrd.compdoc import CompDoc
+
+    try:
+        raw_bytes = xls_path.read_bytes()
+        cd = CompDoc(raw_bytes)
+        mem, base, size = cd.locate_named_stream("Workbook")
+        if mem is None:
+            return b""
+        stream = mem[base : base + size]
+    except Exception:
+        return b""
+
+    pos = 0
+    current_sheet = -1
+    collecting_continue = False
+    chunks: list[bytes] = []
+    stream_len = len(stream)
+    while pos + 4 <= stream_len:
+        rec_id, rec_len = struct.unpack_from("<HH", stream, pos)
+        end_pos = pos + 4 + rec_len
+        if end_pos > stream_len:
+            break
+        if rec_id == 0x0809 and rec_len >= 4:  # BOF
+            bof_type = struct.unpack_from("<H", stream, pos + 6)[0]
+            if bof_type == 0x0010:  # Worksheet substream
+                current_sheet += 1
+            collecting_continue = False
+        elif current_sheet == sheet_index:
+            if rec_id in (0x01B2, 0x01BE):  # DVAL / DV
+                chunks.append(stream[pos:end_pos])
+                collecting_continue = True
+            elif rec_id == 0x003C and collecting_continue:  # CONTINUE belonging to DVAL/DV
+                chunks.append(stream[pos:end_pos])
+            else:
+                collecting_continue = False
+                if rec_id == 0x000A:  # EOF of target sheet
+                    break
+        pos = end_pos
+    return b"".join(chunks)
+
+
 def _build_viettel_sinvoice_xls(
     groups: list[dict[str, Any]],
     custom_note: str = "",
@@ -1510,6 +1555,19 @@ def _build_viettel_sinvoice_xls(
             ws.write(current_row, 41, round(total_discount_before_tax, 2))
             ws.write(current_row, 42, "8")
             current_row += 1
+
+    dv_bytes = _extract_biff8_sheet_data_validations(VIETTEL_TEMPLATE_PATH, sheet_index=0)
+    if dv_bytes:
+        orig_get_biff_data = ws.get_biff_data
+
+        def _get_biff_data_with_dv() -> bytes:
+            raw = orig_get_biff_data()
+            eof_marker = b"\x0a\x00\x00\x00"
+            if raw.endswith(eof_marker):
+                return raw[:-4] + dv_bytes + eof_marker
+            return raw + dv_bytes
+
+        ws.get_biff_data = _get_biff_data_with_dv
 
     out = BytesIO()
     wb.save(out)
@@ -1660,6 +1718,19 @@ def _build_standard_xlsx(
         ws.column_dimensions[ws.cell(row=1, column=idx).column_letter].width = width
 
     ws.freeze_panes = "A2"
+    dv_bytes = _extract_biff8_sheet_data_validations(VIETTEL_TEMPLATE_PATH, sheet_index=0)
+    if dv_bytes:
+        orig_get_biff_data = ws.get_biff_data
+
+        def _get_biff_data_with_dv() -> bytes:
+            raw = orig_get_biff_data()
+            eof_marker = b"\x0a\x00\x00\x00"
+            if raw.endswith(eof_marker):
+                return raw[:-4] + dv_bytes + eof_marker
+            return raw + dv_bytes
+
+        ws.get_biff_data = _get_biff_data_with_dv
+
     out = BytesIO()
     wb.save(out)
     out.seek(0)

@@ -4164,11 +4164,11 @@ def get_partial_delivery_context(
     if sku_keys:
         dp_rows = db.scalars(
             select(DistributorProduct).where(
-                func.upper(func.trim(DistributorProduct.dms_code)).in_(sku_keys)
+                func.upper(func.trim(DistributorProduct.distributor_sku)).in_(sku_keys)
             )
         ).all()
         for dp in dp_rows:
-            code_key = (dp.dms_code or "").strip().upper()
+            code_key = (dp.distributor_sku or "").strip().upper()
             if code_key and code_key not in dp_by_code:
                 dp_by_code[code_key] = dp
 

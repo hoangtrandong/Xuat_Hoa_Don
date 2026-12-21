@@ -592,19 +592,37 @@ export default function DeliveryOrderDetailModal({
             <div>
               <span className="block text-[10px] font-semibold text-slate-500">Trạng thái / Thời điểm</span>
               <span className="font-bold text-sky-700">
-                {DO_STATUS_LABELS[record.status] ?? record.status}
+                {record.status === "PARTIAL_DELIVERED"
+                  ? record.partial_settled
+                    ? "Đã chốt giao 1 phần"
+                    : "Giao 1 phần (Chờ chốt SL)"
+                  : (DO_STATUS_LABELS[record.status] ?? record.status)}
               </span>
               <div className="text-[10px] text-slate-500">
                 Tạo: {formatDateTime(record.created_at)}
               </div>
             </div>
             <div className="text-right">
-              <span className="block text-[10px] font-semibold text-slate-500">Tổng thu hộ (COD)</span>
-              <span className="text-sm font-bold text-rose-600">
+              <span className="block text-[10px] font-semibold text-slate-500">
+                {record.status === "PARTIAL_DELIVERED" && record.partial_settled
+                  ? "COD gốc (đã thay thế)"
+                  : "Tổng thu hộ (COD)"}
+              </span>
+              <span
+                className={`text-sm font-bold ${
+                  record.status === "PARTIAL_DELIVERED" && record.partial_settled
+                    ? "line-through text-slate-400"
+                    : "text-rose-600"
+                }`}
+              >
                 {formatNumber(record.total_amount)}
               </span>
               <div className="text-[10px] text-slate-500">
-                {record.order_count} đơn · {formatNumber(record.total_qty)} SP
+                {record.status === "PARTIAL_DELIVERED" &&
+                record.partial_settled &&
+                (record.settled_order_numbers || []).length > 0
+                  ? `→ ${(record.settled_order_numbers || []).join(", ")}`
+                  : `${record.order_count} đơn · ${formatNumber(record.total_qty)} SP`}
               </div>
             </div>
           </div>

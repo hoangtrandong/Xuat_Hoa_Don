@@ -11,7 +11,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "20261221_migrate_product_fks_to_dp"
+revision = "20261221_prod_fks_to_dp"
 down_revision = "20261217_dist_inv_src_mode"
 branch_labels = None
 depends_on = None
@@ -119,6 +119,7 @@ def upgrade() -> None:
                     WHERE UPPER(TRIM(dp.distributor_sku)) = UPPER(TRIM(COALESCE(NULLIF(p.npp_code, ''), p.sku)))
                        OR UPPER(TRIM(dp.distributor_sku)) = UPPER(TRIM(p.sku))
                 )
+                ORDER BY UPPER(TRIM(COALESCE(NULLIF(p.npp_code, ''), p.sku))), p.id ASC
                 ON CONFLICT DO NOTHING
                 """
             )

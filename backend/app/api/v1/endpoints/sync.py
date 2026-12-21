@@ -1747,6 +1747,27 @@ def _revert_split_or_merge_order(
         ).all()
         _enforce_today_only_for_non_admin(involved_rows, is_admin=False, action_label="hoàn tác tách/gộp")
 
+    # Nếu là đơn chốt giao 1 phần (có DO-TT-... gắn với đơn con) -> dùng luồng hoàn tác chốt giao 1 phần chuyên biệt
+    has_partial_settled_do = bool(
+        synthetic_orders
+        and db.scalar(
+            select(DeliveryOrder.id)
+            .join(DeliveryOrderSource, DeliveryOrderSource.delivery_order_id == DeliveryOrder.id)
+            .where(
+                DeliveryOrderSource.order_number.in_(synthetic_orders),
+                DeliveryOrder.code.like("DO-TT-%"),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+    if has_partial_settled_do:
+        return _revert_partial_delivery_settle(
+            db=db,
+            order_number=target,
+            actor="admin" if is_admin else "user",
+        )
+
     try:
         from app.services.delivery_order_service import ensure_orders_not_dispatched_in_do
         ensure_orders_not_dispatched_in_do(db, synthetic_orders, action_label="hoàn tác tách/gộp")
@@ -4650,6 +4671,153 @@ def confirm_partial_delivery_settle(
             + "."
         ),
     }
+
+
+def _revert_partial_delivery_settle(
+    db: Session,
+    order_number: str,
+    actor: str = "system",
+) -> dict[str, Any]:
+    """Hoàn tác chốt giao 1 phần (chỉ cho phép khi Thủ kho chưa nhận hàng hoàn và đơn con chưa khớp DMS / chưa xuất HĐĐT)."""
+    clean_num = (order_number or "").strip()
+    if not clean_num:
+        raise HTTPException(status_code=400, detail="Số đơn hàng không hợp lệ.")
+
+    # 1. Tìm bản ghi SPLIT liên kết giữa đơn gốc và đơn thực giao con (-TT*)
+    rep = db.scalar(
+        select(VinamilkOrderReplacement).where(
+            VinamilkOrderReplacement.replacement_type == "SPLIT",
+            or_(
+                func.upper(func.trim(VinamilkOrderReplacement.new_order_number)) == clean_num.upper(),
+                func.upper(func.trim(VinamilkOrderReplacement.replaced_order_number)) == clean_num.upper(),
+            ),
+        ).limit(1)
+    )
+    if rep is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Không tìm thấy dữ liệu chốt giao 1 phần cho đơn {clean_num}.",
+        )
+
+    child_num = rep.new_order_number.strip()
+    source_num = (rep.replaced_order_number or "").strip()
+
+    # 2. Chặn nếu đơn thực giao con đã được khớp đơn DMS đánh lại (RECONCILE_REPLACED)
+    reconciled_by = db.scalar(
+        select(VinamilkOrderReplacement.new_order_number)
+        .where(
+            VinamilkOrderReplacement.replacement_type == "RECONCILE_REPLACED",
+            func.upper(VinamilkOrderReplacement.replaced_order_number).like(f"%{child_num.upper()}%"),
+        )
+        .limit(1)
+    )
+    if reconciled_by:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Đơn thực giao {child_num} đã khớp với đơn DMS {reconciled_by}. Vui lòng hoàn tác khớp đơn DMS trước.",
+        )
+
+    # 3. Kiểm tra & hủy phiếu trả kho (DeliveryReturn) gắn với đơn thực giao
+    from app.models.finance import DeliveryReturn
+    from app.models.inventory import DeliveryOrderItem
+
+    linked_returns = list(
+        db.scalars(
+            select(DeliveryReturn).where(
+                func.upper(func.trim(DeliveryReturn.replacement_order_number)) == child_num.upper()
+            )
+        ).all()
+    )
+    cancelled_return_codes: list[str] = []
+    for ret in linked_returns:
+        if ret.status in ("WAREHOUSE_RECEIVED", "APPROVED"):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Thủ kho đã xác nhận nhận hàng hoàn (phiếu {ret.code}), "
+                    "không thể hoàn tác chốt giao 1 phần để tránh lệch tồn kho và công nợ."
+                ),
+            )
+        if ret.status == "PENDING_WAREHOUSE":
+            ret.status = "CANCELLED"
+            ret.rejected_by = actor
+            tag = f"Hủy do hoàn tác chốt giao 1 phần đơn {source_num}"
+            ret.note = f"{ret.note} | {tag}" if ret.note else tag
+            cancelled_return_codes.append(ret.code)
+
+    # 4. Xóa DO thực giao (DO-TT-...) cùng các dòng nguồn và dòng hàng của nó
+    settled_dos = list(
+        db.scalars(
+            select(DeliveryOrder)
+            .join(DeliveryOrderSource, DeliveryOrderSource.delivery_order_id == DeliveryOrder.id)
+            .where(
+                func.upper(func.trim(DeliveryOrderSource.order_number)) == child_num.upper(),
+                DeliveryOrder.code.like("DO-TT-%"),
+            )
+        ).all()
+    )
+    deleted_do_codes: list[str] = []
+    for s_do in settled_dos:
+        deleted_do_codes.append(s_do.code)
+        db.execute(delete(DeliveryOrderItem).where(DeliveryOrderItem.delivery_order_id == s_do.id))
+        db.execute(delete(DeliveryOrderSource).where(DeliveryOrderSource.delivery_order_id == s_do.id))
+        db.delete(s_do)
+
+    # 5. Xóa liên kết SPLIT và snapshot đơn thực giao con
+    db.delete(rep)
+    db.execute(
+        delete(VinamilkOrderSnapshot).where(
+            func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == child_num.upper(),
+            VinamilkOrderSnapshot.is_synthetic.is_(True),
+        )
+    )
+
+    # 6. Khôi phục DO gốc & DeliveryRequestOrder gốc từ PARTIAL_DELIVERED về IN_TRANSIT
+    orig_dos = list(
+        db.scalars(
+            select(DeliveryOrder)
+            .join(DeliveryOrderSource, DeliveryOrderSource.delivery_order_id == DeliveryOrder.id)
+            .where(func.upper(func.trim(DeliveryOrderSource.order_number)) == source_num.upper())
+        ).all()
+    )
+    for orig_do in orig_dos:
+        if orig_do.status == "PARTIAL_DELIVERED":
+            orig_do.status = "IN_TRANSIT" if orig_do.delivery_request_id else "ASSIGNED"
+
+    orig_dros = list(
+        db.scalars(
+            select(DeliveryRequestOrder).where(
+                func.upper(func.trim(DeliveryRequestOrder.order_number)) == source_num.upper(),
+                DeliveryRequestOrder.delivery_status == "PARTIAL_DELIVERED",
+            )
+        ).all()
+    )
+    for dro in orig_dros:
+        dro.delivery_status = "IN_TRANSIT"
+
+    db.commit()
+    return {
+        "reverted_orders": [child_num],
+        "deleted_synthetic_orders": [child_num],
+        "restored_orders": [source_num],
+        "deleted_do_codes": deleted_do_codes,
+        "cancelled_return_codes": cancelled_return_codes,
+        "message": (
+            f"Đã hoàn tác chốt giao 1 phần đơn {source_num} (xóa {child_num}"
+            + (f", hủy phiếu trả kho {', '.join(cancelled_return_codes)}" if cancelled_return_codes else "")
+            + "). Anh có thể chốt lại số lượng mới."
+        ),
+    }
+
+
+@router.post("/vinamilk-orders/{order_number}/revert-partial-delivery")
+def revert_partial_delivery_settle(
+    order_number: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    actor = getattr(current_user, "username", None) or "system"
+    return _revert_partial_delivery_settle(db=db, order_number=order_number, actor=actor)
 
 
 @router.post("/vinamilk-orders/split")

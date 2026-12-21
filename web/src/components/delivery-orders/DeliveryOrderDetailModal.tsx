@@ -993,9 +993,52 @@ export default function DeliveryOrderDetailModal({
                 </button>
               )}
             {record.status === "PARTIAL_DELIVERED" && (
-              <span className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-300">
-                Đã chốt giao 1 phần / Đã hủy DO gốc
-              </span>
+              <>
+                <span className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-300">
+                  Đã chốt giao 1 phần / Đã hủy DO gốc
+                </span>
+                {record.sources && record.sources.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      const ordNum = record.sources[0].order_number;
+                      if (
+                        !window.confirm(
+                          `Xác nhận hoàn tác chốt giao 1 phần cho đơn ${ordNum}? Hệ thống sẽ xóa đơn thực giao (-TT), hủy phiếu trả kho chờ nhận và đưa DO về Đang giao để nhập lại số lượng.`
+                        )
+                      ) {
+                        return;
+                      }
+                      setBusy(true);
+                      setError("");
+                      try {
+                        const res = await apiFetch(
+                          `${API_URL}/sync/vinamilk-orders/${encodeURIComponent(ordNum)}/revert-partial-delivery`,
+                          { method: "POST" }
+                        );
+                        const data = (await res.json().catch(() => ({}))) as {
+                          message?: string;
+                          detail?: string;
+                        };
+                        if (!res.ok) {
+                          throw new Error(data.detail || "Không thể hoàn tác chốt giao 1 phần.");
+                        }
+                        onUpdated(data.message || `Đã hoàn tác chốt giao 1 phần đơn ${ordNum}.`);
+                        onClose();
+                      } catch (e) {
+                        setError(e instanceof Error ? e.message : "Lỗi hoàn tác chốt giao 1 phần.");
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-500/40 dark:bg-rose-950/50 dark:text-rose-200 dark:hover:bg-rose-900/60"
+                    title="Hoàn tác chốt giao 1 phần để nhập lại số lượng mới (chỉ dùng khi Thủ kho chưa nhận hàng hoàn)"
+                  >
+                    Hoàn tác chốt giao 1 phần
+                  </button>
+                )}
+              </>
             )}
             {record.is_master && ["DRAFT", "ASSIGNED", "IN_TRANSIT"].includes(record.status) && (
               <button

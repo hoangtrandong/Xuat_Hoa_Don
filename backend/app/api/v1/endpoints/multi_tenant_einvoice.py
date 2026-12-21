@@ -4423,6 +4423,7 @@ class DmsConsolidationExportRequest(BaseModel):
     supplier_code: str | None = None
     default_vat_rate: float = 8.0
     exclude_invoiced: bool = True
+    only_delivered: bool | None = None
     group_keys: list[str] = Field(min_length=1)
     provider: str = "VIETTEL"  # VIETTEL | MISA | VNPT | EASYINVOICE
     custom_note: str = ""
@@ -4439,6 +4440,7 @@ def preview_dms_invoice_consolidation(
     supplier_code: str | None = Query(default=None),
     default_vat_rate: float = Query(default=8.0, ge=0, le=20),
     exclude_invoiced: bool = Query(default=True),
+    only_delivered: bool | None = Query(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -4463,6 +4465,7 @@ def preview_dms_invoice_consolidation(
         supplier_code=supplier_code,
         default_vat_rate=default_vat_rate,
         exclude_invoiced=exclude_invoiced,
+        only_delivered=only_delivered,
     )
     data["supported_providers"] = list(SUPPORTED_PROVIDERS.values())
     return data
@@ -4496,6 +4499,7 @@ def export_dms_consolidated_invoices(
         supplier_code=payload.supplier_code,
         default_vat_rate=payload.default_vat_rate,
         exclude_invoiced=payload.exclude_invoiced,
+        only_delivered=payload.only_delivered,
     )
     wanted_keys = set(payload.group_keys)
     selected_groups = [g for g in data["groups"] if g["group_key"] in wanted_keys]
@@ -5169,6 +5173,7 @@ class DmsConsolidationIntrustIssueRequest(BaseModel):
     supplier_code: str | None = None
     default_vat_rate: float = 8.0
     exclude_invoiced: bool = True
+    only_delivered: bool | None = None
     group_keys: list[str] = Field(min_length=1)
     invoice_config_id: int | None = None
     publish_immediately: bool = False
@@ -5228,6 +5233,7 @@ def issue_consolidated_groups_via_intrust(
         supplier_code=payload.supplier_code,
         default_vat_rate=payload.default_vat_rate,
         exclude_invoiced=payload.exclude_invoiced,
+        only_delivered=payload.only_delivered,
     )
     wanted_keys = set(payload.group_keys)
     selected_groups = [g for g in data["groups"] if g["group_key"] in wanted_keys and g.get("is_valid")]

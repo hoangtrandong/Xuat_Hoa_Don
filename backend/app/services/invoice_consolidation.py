@@ -165,6 +165,7 @@ def consolidate_dms_orders_for_invoicing(
     supplier_code: str | None = None,
     default_vat_rate: float = 8.0,
     exclude_invoiced: bool = True,
+    only_delivered: bool | None = None,
 ) -> dict[str, Any]:
     """Tổng hợp & gom đơn hàng DMS theo ngày thành các nhóm hóa đơn dự kiến.
 
@@ -189,6 +190,10 @@ def consolidate_dms_orders_for_invoicing(
             allocation_mode = (dist_obj.company_allocation_mode or "BY_CUSTOMER").upper()
             raw_src_mode = (getattr(dist_obj, "invoice_source_mode", None) or "DMS_ORDER").strip().upper()
             invoice_source_mode = "ACTUAL_DELIVERY" if raw_src_mode == "ACTUAL_DELIVERY" else "DMS_ORDER"
+
+    apply_delivered_filter = (
+        only_delivered if only_delivered is not None else (invoice_source_mode == "ACTUAL_DELIVERY")
+    )
 
     # 1. Truy vấn đơn hàng DMS trong khoảng ngày đã chọn
     date_expr = (
@@ -231,7 +236,7 @@ def consolidate_dms_orders_for_invoicing(
                 (s.customer_code or "").strip().upper().startswith("AMDUONG-")
                 or (isinstance(s.raw_payload, dict) and s.raw_payload.get("_is_variance_order"))
                 or (
-                    invoice_source_mode != "ACTUAL_DELIVERY"
+                    not apply_delivered_filter
                     and isinstance(s.raw_payload, dict)
                     and s.raw_payload.get("_exclude_from_einvoice_in_dms_mode")
                 )
@@ -268,10 +273,10 @@ def consolidate_dms_orders_for_invoicing(
             and (s.order_number or "").strip().upper() not in excluded_by_replacement
         ]
 
-    # Nếu NPP chọn chế độ xuất HĐ theo giao hàng thực tế (ACTUAL_DELIVERY):
+    # Nếu chế độ xuất HĐ theo giao hàng thực tế (ACTUAL_DELIVERY) hoặc người dùng bật lọc only_delivered:
     # Chỉ giữ các đơn DMS ĐÃ GIAO HÀNG THÀNH CÔNG (DELIVERED trên DO hoặc DeliveryRequestOrder)
     # và tự động loại bỏ các DO ở trạng thái OFFSET (Bù Dương kho) để không xuất HĐĐT lần 2.
-    if invoice_source_mode == "ACTUAL_DELIVERY" and snapshots:
+    if apply_delivered_filter and snapshots:
         from app.models.inventory import (
             DeliveryOrder,
             DeliveryOrderSource,
@@ -1351,6 +1356,7 @@ def consolidate_dms_orders_for_invoicing(
         "distributor_id": distributor_id,
         "company_allocation_mode": allocation_mode,
         "invoice_source_mode": invoice_source_mode,
+        "only_delivered_applied": apply_delivered_filter,
         "default_vat_rate": float(default_vat_rate),
         "summary": {
             "total_groups": len(result_groups),

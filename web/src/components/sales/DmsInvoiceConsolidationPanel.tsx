@@ -150,6 +150,8 @@ interface ConsolidationResponse {
   date_field: string;
   distributor_id: number | null;
   company_allocation_mode?: string;
+  invoice_source_mode?: "DMS_ORDER" | "ACTUAL_DELIVERY";
+  only_delivered_applied?: boolean;
   default_vat_rate: number;
   summary: {
     total_groups: number;
@@ -205,6 +207,7 @@ export default function DmsInvoiceConsolidationPanel({
   const [supplierCode, setSupplierCode] = useState<string>("ALL");
   const [vatRate, setVatRate] = useState<number>(8);
   const [excludeInvoiced, setExcludeInvoiced] = useState<boolean>(true);
+  const [deliveryFilterMode, setDeliveryFilterMode] = useState<"AUTO" | "DELIVERED" | "ALL">("AUTO");
   const [validityFilter, setValidityFilter] = useState<"ALL" | "VALID" | "INVALID">("ALL");
   const [missingFlagFilter, setMissingFlagFilter] = useState<string>("ALL");
 
@@ -282,6 +285,8 @@ export default function DmsInvoiceConsolidationPanel({
       if (distributorId !== null) params.set("distributor_id", String(distributorId));
       if (companyId !== "ALL") params.set("company_id", companyId);
       if (supplierCode !== "ALL") params.set("supplier_code", supplierCode);
+      if (deliveryFilterMode === "DELIVERED") params.set("only_delivered", "true");
+      else if (deliveryFilterMode === "ALL") params.set("only_delivered", "false");
 
       const res = await apiFetch(`${API_URL}/einvoice/dms-consolidation?${params.toString()}`);
       const payload = await res.json();
@@ -297,7 +302,7 @@ export default function DmsInvoiceConsolidationPanel({
     } finally {
       setLoading(false);
     }
-  }, [fromDate, toDate, dateField, vatRate, excludeInvoiced, distributorId, companyId, supplierCode]);
+  }, [fromDate, toDate, dateField, vatRate, excludeInvoiced, deliveryFilterMode, distributorId, companyId, supplierCode]);
 
   useEffect(() => {
     void fetchConsolidation();
@@ -421,6 +426,12 @@ export default function DmsInvoiceConsolidationPanel({
           supplier_code: supplierCode !== "ALL" ? supplierCode : null,
           default_vat_rate: vatRate,
           exclude_invoiced: excludeInvoiced,
+          only_delivered:
+            deliveryFilterMode === "DELIVERED"
+              ? true
+              : deliveryFilterMode === "ALL"
+              ? false
+              : null,
           group_keys: selectedGroups.map((g) => g.group_key),
           provider,
           custom_note: customNote.trim(),
@@ -488,6 +499,12 @@ export default function DmsInvoiceConsolidationPanel({
           supplier_code: supplierCode !== "ALL" ? supplierCode : null,
           default_vat_rate: vatRate,
           exclude_invoiced: excludeInvoiced,
+          only_delivered:
+            deliveryFilterMode === "DELIVERED"
+              ? true
+              : deliveryFilterMode === "ALL"
+              ? false
+              : null,
           group_keys: selectedGroups.map((g) => g.group_key),
           publish_immediately: publishImmediately,
           custom_note: customNote.trim(),
@@ -631,6 +648,26 @@ export default function DmsInvoiceConsolidationPanel({
                   {sup}
                 </option>
               ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+              Trạng thái giao hàng
+            </label>
+            <select
+              value={deliveryFilterMode}
+              onChange={(e) =>
+                setDeliveryFilterMode(e.target.value as "AUTO" | "DELIVERED" | "ALL")
+              }
+              className={inputCls}
+              title="Lọc chỉ lấy các đơn đã giao hàng thành công (DELIVERED) hoặc lấy theo cấu hình NPP"
+            >
+              <option value="AUTO">
+                Mặc định NPP ({data?.invoice_source_mode === "ACTUAL_DELIVERY" ? "Chỉ đơn đã giao" : "Tất cả đơn DMS"})
+              </option>
+              <option value="DELIVERED">Chỉ đơn đã giao thành công (DELIVERED)</option>
+              <option value="ALL">Tất cả đơn DMS (không lọc giao hàng)</option>
             </select>
           </div>
 

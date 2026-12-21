@@ -4141,11 +4141,30 @@ def get_partial_delivery_context(
         entry["discount_amount"] = round(entry["discount_amount"] + disc_v, 2)
         entry["net_amount"] = round(entry["net_amount"] + net_v, 2)
 
+    # Lấy quy cách boxes_per_carton và ĐVT từ bảng distributor_products (Single Source of Truth)
+    sku_keys = list(by_sku.keys())
+    dp_by_code: dict[str, DistributorProduct] = {}
+    if sku_keys:
+        dp_rows = db.scalars(
+            select(DistributorProduct).where(
+                func.upper(func.trim(DistributorProduct.dms_code)).in_(sku_keys)
+            )
+        ).all()
+        for dp in dp_rows:
+            code_key = (dp.dms_code or "").strip().upper()
+            if code_key and code_key not in dp_by_code:
+                dp_by_code[code_key] = dp
+
     lines_out = []
     for entry in by_sku.values():
         entry["unit_price"] = (
             round(entry["gross_amount"] / entry["sale_qty"], 4) if entry["sale_qty"] > 0 else 0.0
         )
+        dp = dp_by_code.get(entry["product_code"])
+        bpc = int(dp.boxes_per_carton or 1) if dp and dp.boxes_per_carton else 1
+        entry["boxes_per_carton"] = bpc if bpc > 1 else 1
+        if (not entry["unit_name"] or entry["unit_name"] == "ĐV") and dp and dp.unit:
+            entry["unit_name"] = dp.unit.strip()
         lines_out.append(entry)
 
     first = snaps[0]

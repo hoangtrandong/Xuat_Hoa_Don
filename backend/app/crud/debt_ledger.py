@@ -851,14 +851,15 @@ def create_delivery_return(
     now = datetime.utcnow()
     total_amount = float(amount or 0.0)
 
-    order_items_by_prod: dict[int, DeliveryRequestOrderItem] = {}
+    order_items_by_prod: dict[int, list[DeliveryRequestOrderItem]] = {}
     if target_order:
         for oi in db.scalars(
-            select(DeliveryRequestOrderItem).where(
-                DeliveryRequestOrderItem.delivery_request_order_id == target_order.id
-            )
+            select(DeliveryRequestOrderItem)
+            .where(DeliveryRequestOrderItem.delivery_request_order_id == target_order.id)
+            .order_by(DeliveryRequestOrderItem.id.asc())
         ).all():
-            order_items_by_prod[oi.product_id] = oi
+            canon_pid = canonical_product_id(db, oi.product_id)
+            order_items_by_prod.setdefault(canon_pid, []).append(oi)
 
     prepared_items = []
     if items:
@@ -886,8 +887,8 @@ def create_delivery_return(
             p_id = canonical_product_id(db, p_id)
 
             if p_id in order_items_by_prod:
-                oi = order_items_by_prod[p_id]
-                max_returnable = oi.ordered_qty - int(oi.returned_qty or 0)
+                oi_list = order_items_by_prod[p_id]
+                max_returnable = sum(max(0, oi.ordered_qty - int(oi.returned_qty or 0)) for oi in oi_list)
                 if qty > max_returnable:
                     raise ValueError(
                         f"Sản phẩm {prod.npp_code} trả về ({qty}) vượt quá số lượng có thể trả của đơn ({max_returnable})."
@@ -975,9 +976,16 @@ def create_delivery_return(
 
         if auto_receive:
             if pit["product_id"] in order_items_by_prod:
-                oi = order_items_by_prod[pit["product_id"]]
-                oi.returned_qty = int(oi.returned_qty or 0) + pit["quantity"]
-                oi.delivered_qty = max(0, oi.ordered_qty - oi.returned_qty)
+                rem = int(pit["quantity"])
+                for oi in order_items_by_prod[pit["product_id"]]:
+                    if rem <= 0:
+                        break
+                    avail = max(0, oi.ordered_qty - int(oi.returned_qty or 0))
+                    take = min(rem, avail)
+                    if take > 0:
+                        oi.returned_qty = int(oi.returned_qty or 0) + take
+                        oi.delivered_qty = max(0, oi.ordered_qty - oi.returned_qty)
+                        rem -= take
 
             if restore_stock:
                 f_lot, f_loc, f_exp = _restore_item_to_lot(
@@ -1056,14 +1064,15 @@ def receive_delivery_return(
         item_id = it.item_id if hasattr(it, "item_id") else it.get("item_id")
         override_map[item_id] = it
 
-    order_items_by_prod: dict[int, DeliveryRequestOrderItem] = {}
+    order_items_by_prod: dict[int, list[DeliveryRequestOrderItem]] = {}
     if target_order:
         for oi in db.scalars(
-            select(DeliveryRequestOrderItem).where(
-                DeliveryRequestOrderItem.delivery_request_order_id == target_order.id
-            )
+            select(DeliveryRequestOrderItem)
+            .where(DeliveryRequestOrderItem.delivery_request_order_id == target_order.id)
+            .order_by(DeliveryRequestOrderItem.id.asc())
         ).all():
-            order_items_by_prod[oi.product_id] = oi
+            canon_pid = canonical_product_id(db, oi.product_id)
+            order_items_by_prod.setdefault(canon_pid, []).append(oi)
 
     good_credit_amount = 0.0
     total_actual_amount = 0.0
@@ -1104,10 +1113,18 @@ def receive_delivery_return(
         total_actual_amount += actual_amt
 
         if actual_qty > 0:
-            if item.product_id in order_items_by_prod:
-                oi = order_items_by_prod[item.product_id]
-                oi.returned_qty = int(oi.returned_qty or 0) + actual_qty
-                oi.delivered_qty = max(0, oi.ordered_qty - oi.returned_qty)
+            canon_item_pid = canonical_product_id(db, item.product_id)
+            if canon_item_pid in order_items_by_prod:
+                rem = int(actual_qty)
+                for oi in order_items_by_prod[canon_item_pid]:
+                    if rem <= 0:
+                        break
+                    avail = max(0, oi.ordered_qty - int(oi.returned_qty or 0))
+                    take = min(rem, avail)
+                    if take > 0:
+                        oi.returned_qty = int(oi.returned_qty or 0) + take
+                        oi.delivered_qty = max(0, oi.ordered_qty - oi.returned_qty)
+                        rem -= take
 
             if restore_stock:
                 f_lot, f_loc, f_exp = _restore_item_to_lot(

@@ -830,8 +830,15 @@ def consolidate_dms_orders_for_invoicing(
             else:
                 comp = None
         else:
-            comp = cust_comp
-            allocation_source = "BY_CUSTOMER" if cust_comp else "UNASSIGNED"
+            if cust_comp is not None:
+                comp = cust_comp
+                allocation_source = "BY_CUSTOMER"
+            elif allow_missing_tax_as_retail and customer is None and prod_comp is not None:
+                comp = prod_comp
+                allocation_source = "BY_PRODUCT"
+            else:
+                comp = None
+                allocation_source = "UNASSIGNED"
         comp_id = comp.id if comp else None
 
         if company_id is not None and comp_id != company_id:
@@ -940,6 +947,10 @@ def consolidate_dms_orders_for_invoicing(
                 )
             elif customer is not None:
                 grp["missing_companies"].add(f"{customer.code} ({customer.name})")
+            elif allow_missing_tax_as_retail:
+                grp["missing_companies"].add(
+                    f"KH {cust_code_effective or order_num} (chưa có Công ty QL mặc định trên SP)"
+                )
 
         # Tra cứu Mã SP DMS -> Sản phẩm xuất hóa đơn chuẩn (Single Source of Truth) + tỷ lệ quy đổi
         npp_lookup_sku = ((prod._npp_code or prod.sku) if prod else raw_prod_code).strip().upper()
@@ -1175,12 +1186,19 @@ def consolidate_dms_orders_for_invoicing(
         validation_errors: list[str] = []
         missing_flags: list[str] = []
 
+        is_no_invoice_retail = False
         if grp["missing_customers"]:
             missing_flags.append("CUSTOMER")
             codes_str = ", ".join(sorted(grp["missing_customers"]))
-            validation_errors.append(
-                f"Chưa đăng ký thông tin Khách hàng cho mã KH: {codes_str}"
-            )
+            if allow_missing_tax_as_retail:
+                is_no_invoice_retail = True
+                grp["warnings"].add(
+                    f"Khách hàng chưa đăng ký danh mục (mã KH: {codes_str}) — xuất diện Khách không lấy HĐ (giữ tên KH/cửa hàng trên đơn DMS, để trống MST/CCCD)."
+                )
+            else:
+                validation_errors.append(
+                    f"Chưa đăng ký thông tin Khách hàng cho mã KH: {codes_str}"
+                )
         if grp["missing_companies"]:
             missing_flags.append("COMPANY")
             codes_str = ", ".join(sorted(grp["missing_companies"]))
@@ -1192,7 +1210,6 @@ def consolidate_dms_orders_for_invoicing(
             validation_errors.append(
                 f"Chưa gán Công ty quản lý ({mode_label}) cho: {codes_str}"
             )
-        is_no_invoice_retail = False
         if grp["missing_tax_or_cccd"]:
             missing_flags.append("TAX_OR_CCCD")
             codes_str = ", ".join(sorted(grp["missing_tax_or_cccd"]))

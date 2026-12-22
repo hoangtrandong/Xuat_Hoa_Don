@@ -819,13 +819,16 @@ export default function DmsInvoiceConsolidationPanel({
               onChange={(e) => {
                 const checked = e.target.checked;
                 setAllowMissingTaxAsRetail(checked);
-                if (checked && missingFlagFilter === "TAX_OR_CCCD") {
+                if (
+                  checked &&
+                  (missingFlagFilter === "TAX_OR_CCCD" || missingFlagFilter === "CUSTOMER")
+                ) {
                   setValidityFilter("ALL");
                 }
               }}
               className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
             />
-            Cho phép xuất KH <strong>Thiếu MST/CCCD</strong> (Khách không lấy HĐ)
+            Cho phép xuất KH <strong>Chưa ĐK / Thiếu MST-CCCD</strong> (Khách không lấy HĐ)
           </label>
           <div className="flex items-center gap-2">
             <span className="text-slate-500 flex items-center gap-1">
@@ -859,7 +862,10 @@ export default function DmsInvoiceConsolidationPanel({
               onChange={(e) => {
                 const val = e.target.value;
                 setMissingFlagFilter(val);
-                if (val === "TAX_OR_CCCD" && allowMissingTaxAsRetail) {
+                if (
+                  (val === "TAX_OR_CCCD" || val === "CUSTOMER") &&
+                  allowMissingTaxAsRetail
+                ) {
                   setValidityFilter("ALL");
                 } else if (val !== "ALL" && validityFilter === "VALID") {
                   setValidityFilter("INVALID");

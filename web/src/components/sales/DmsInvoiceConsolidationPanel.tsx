@@ -61,6 +61,7 @@ interface ConsolidatedGroup {
   validation_errors: string[];
   warnings?: string[];
   missing_flags: string[];
+  is_no_invoice_retail?: boolean;
   require_bank_transfer?: boolean;
   export_status?: "PENDING" | "EXPORTED" | "CANCELLED_TAX_STOCK";
   export_invoice_id?: number | null;
@@ -222,6 +223,7 @@ export default function DmsInvoiceConsolidationPanel({
   const [supplierCode, setSupplierCode] = useState<string>("ALL");
   const [vatRate, setVatRate] = useState<number>(8);
   const [excludeInvoiced, setExcludeInvoiced] = useState<boolean>(false);
+  const [allowMissingTaxAsRetail, setAllowMissingTaxAsRetail] = useState<boolean>(false);
   const [deliveryFilterMode, setDeliveryFilterMode] = useState<"AUTO" | "DELIVERED" | "ALL">("AUTO");
   const [validityFilter, setValidityFilter] = useState<"ALL" | "VALID" | "INVALID">("ALL");
   const [exportStatusFilter, setExportStatusFilter] = useState<
@@ -300,6 +302,7 @@ export default function DmsInvoiceConsolidationPanel({
         date_field: dateField,
         default_vat_rate: String(vatRate),
         exclude_invoiced: String(excludeInvoiced),
+        allow_missing_tax_as_retail: String(allowMissingTaxAsRetail),
       });
       if (distributorId !== null) params.set("distributor_id", String(distributorId));
       if (companyId !== "ALL") params.set("company_id", companyId);
@@ -325,7 +328,7 @@ export default function DmsInvoiceConsolidationPanel({
     } finally {
       setLoading(false);
     }
-  }, [fromDate, toDate, dateField, vatRate, excludeInvoiced, deliveryFilterMode, distributorId, companyId, supplierCode]);
+  }, [fromDate, toDate, dateField, vatRate, excludeInvoiced, allowMissingTaxAsRetail, deliveryFilterMode, distributorId, companyId, supplierCode]);
 
   useEffect(() => {
     void fetchConsolidation();
@@ -483,6 +486,7 @@ export default function DmsInvoiceConsolidationPanel({
           supplier_code: supplierCode !== "ALL" ? supplierCode : null,
           default_vat_rate: vatRate,
           exclude_invoiced: false,
+          allow_missing_tax_as_retail: allowMissingTaxAsRetail,
           only_delivered:
             deliveryFilterMode === "DELIVERED"
               ? true
@@ -808,6 +812,21 @@ export default function DmsInvoiceConsolidationPanel({
             />
             Chỉ lấy các đơn hàng DMS <strong>chưa xuất hóa đơn</strong>
           </label>
+          <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={allowMissingTaxAsRetail}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setAllowMissingTaxAsRetail(checked);
+                if (checked && missingFlagFilter === "TAX_OR_CCCD") {
+                  setValidityFilter("ALL");
+                }
+              }}
+              className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+            />
+            Cho phép xuất KH <strong>Thiếu MST/CCCD</strong> (Khách không lấy HĐ)
+          </label>
           <div className="flex items-center gap-2">
             <span className="text-slate-500 flex items-center gap-1">
               <Filter size={12} /> Trạng thái hồ sơ:
@@ -840,7 +859,9 @@ export default function DmsInvoiceConsolidationPanel({
               onChange={(e) => {
                 const val = e.target.value;
                 setMissingFlagFilter(val);
-                if (val !== "ALL" && validityFilter === "VALID") {
+                if (val === "TAX_OR_CCCD" && allowMissingTaxAsRetail) {
+                  setValidityFilter("ALL");
+                } else if (val !== "ALL" && validityFilter === "VALID") {
                   setValidityFilter("INVALID");
                 }
               }}
@@ -1312,6 +1333,10 @@ export default function DmsInvoiceConsolidationPanel({
                             ) : grp.buyer_citizen_id ? (
                               <span className="font-mono text-[10px] bg-purple-50 text-purple-800 border border-purple-200 rounded px-1">
                                 CCCD: {grp.buyer_citizen_id}
+                              </span>
+                            ) : grp.is_no_invoice_retail ? (
+                              <span className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                Khách không lấy HĐ (không MST/CCCD)
                               </span>
                             ) : (
                               <span className="text-[10px] text-red-600 font-semibold">

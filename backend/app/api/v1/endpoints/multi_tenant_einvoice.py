@@ -4424,6 +4424,7 @@ class DmsConsolidationExportRequest(BaseModel):
     default_vat_rate: float = 8.0
     exclude_invoiced: bool = True
     only_delivered: bool | None = None
+    allow_missing_tax_as_retail: bool = False
     group_keys: list[str] = Field(min_length=1)
     provider: str = "VIETTEL"  # VIETTEL | MISA | VNPT | EASYINVOICE
     custom_note: str = ""
@@ -4441,6 +4442,7 @@ def preview_dms_invoice_consolidation(
     default_vat_rate: float = Query(default=8.0, ge=0, le=20),
     exclude_invoiced: bool = Query(default=True),
     only_delivered: bool | None = Query(default=None),
+    allow_missing_tax_as_retail: bool = Query(default=False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -4466,6 +4468,7 @@ def preview_dms_invoice_consolidation(
         default_vat_rate=default_vat_rate,
         exclude_invoiced=exclude_invoiced,
         only_delivered=only_delivered,
+        allow_missing_tax_as_retail=allow_missing_tax_as_retail,
     )
     data["supported_providers"] = list(SUPPORTED_PROVIDERS.values())
     return data
@@ -4500,6 +4503,7 @@ def export_dms_consolidated_invoices(
         default_vat_rate=payload.default_vat_rate,
         exclude_invoiced=payload.exclude_invoiced,
         only_delivered=payload.only_delivered,
+        allow_missing_tax_as_retail=payload.allow_missing_tax_as_retail,
     )
     wanted_keys = set(payload.group_keys)
     selected_groups = [g for g in data["groups"] if g["group_key"] in wanted_keys]
@@ -4596,6 +4600,7 @@ def export_dms_consolidated_invoices_batch(
         default_vat_rate=payload.default_vat_rate,
         exclude_invoiced=False,
         only_delivered=payload.only_delivered,
+        allow_missing_tax_as_retail=payload.allow_missing_tax_as_retail,
     )
 
     wanted_keys = set(payload.group_keys)
@@ -5506,6 +5511,7 @@ class DmsConsolidationIntrustIssueRequest(BaseModel):
     default_vat_rate: float = 8.0
     exclude_invoiced: bool = True
     only_delivered: bool | None = None
+    allow_missing_tax_as_retail: bool = False
     group_keys: list[str] = Field(min_length=1)
     invoice_config_id: int | None = None
     publish_immediately: bool = False

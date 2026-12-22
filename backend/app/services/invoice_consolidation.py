@@ -166,6 +166,7 @@ def consolidate_dms_orders_for_invoicing(
     default_vat_rate: float = 8.0,
     exclude_invoiced: bool = True,
     only_delivered: bool | None = None,
+    allow_missing_tax_as_retail: bool = False,
 ) -> dict[str, Any]:
     """Tổng hợp & gom đơn hàng DMS theo ngày thành các nhóm hóa đơn dự kiến.
 
@@ -1191,12 +1192,19 @@ def consolidate_dms_orders_for_invoicing(
             validation_errors.append(
                 f"Chưa gán Công ty quản lý ({mode_label}) cho: {codes_str}"
             )
+        is_no_invoice_retail = False
         if grp["missing_tax_or_cccd"]:
             missing_flags.append("TAX_OR_CCCD")
             codes_str = ", ".join(sorted(grp["missing_tax_or_cccd"]))
-            validation_errors.append(
-                f"Chưa đăng ký Mã số thuế (MST) hoặc CCCD cho: {codes_str}"
-            )
+            if allow_missing_tax_as_retail:
+                is_no_invoice_retail = True
+                grp["warnings"].add(
+                    f"Khách không lấy hóa đơn (thiếu MST/CCCD cho mã KH: {codes_str}) — xuất giữ nguyên tên KH/cửa hàng, để trống MST/CCCD."
+                )
+            else:
+                validation_errors.append(
+                    f"Chưa đăng ký Mã số thuế (MST) hoặc CCCD cho: {codes_str}"
+                )
         if grp["both_tax_and_cccd"]:
             missing_flags.append("BOTH_TAX_AND_CCCD")
             codes_str = ", ".join(sorted(grp["both_tax_and_cccd"]))
@@ -1401,6 +1409,7 @@ def consolidate_dms_orders_for_invoicing(
                 "validation_errors": validation_errors,
                 "warnings": sorted(grp["warnings"]),
                 "missing_flags": missing_flags,
+                "is_no_invoice_retail": is_no_invoice_retail,
                 "require_bank_transfer": require_bank_transfer,
                 "export_status": export_status,
                 "export_invoice_id": matched_export_meta["export_invoice_id"] if matched_export_meta else None,

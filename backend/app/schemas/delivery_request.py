@@ -183,6 +183,7 @@ class DailyEmployeeSettlement(BaseModel):
     paid_cash: float
     transferred_debt: float
     returned: float
+    reconcile_adjustment: float = 0.0
     unpaid: float
     cash_remitted: float = 0.0
     cash_pending_remittance: float = 0.0

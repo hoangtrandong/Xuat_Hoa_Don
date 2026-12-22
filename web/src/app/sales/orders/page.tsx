@@ -2882,6 +2882,23 @@ return Array.from(map.values());
               </span>
             );
           }
+          if (text === "Đã giao (TT)") {
+            return (
+              <span
+                className="inline-flex items-center rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700"
+                title="Đơn đánh lại thay thế cho đơn giao 1 phần trước đó (ngày giao & công nợ tính theo ngày thực giao đơn cũ)"
+              >
+                Đã giao (TT)
+              </span>
+            );
+          }
+          if (text === "Giao 1 phần/ Đã hủy") {
+            return (
+              <span className="inline-flex items-center rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-xs font-medium text-rose-700">
+                Giao 1 phần/ Đã hủy
+              </span>
+            );
+          }
           if (text === "Đã Hủy") {
             return (
               <span className="inline-flex items-center rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-xs font-medium text-rose-700">
@@ -4559,7 +4576,7 @@ return Array.from(map.values());
                     customerCode={customerCode}
                     onConfirmed={({ returnCode, oldOrderNumber, newOrderNumber }) => {
                       setToast(
-                        `Đã chuyển đơn ${oldOrderNumber} sang Giao 1 phần, đơn ${newOrderNumber} sang Đã giao và tạo lệnh trả kho ${returnCode}.`
+                        `Đã chuyển đơn ${oldOrderNumber} sang "Giao 1 phần/ Đã hủy", đơn ${newOrderNumber} sang "Đã giao (TT)" (theo ngày thực giao đơn cũ) và tạo lệnh trả kho ${returnCode}.`
                       );
                       void loadLocalOrders().catch(() => {});
                     }}

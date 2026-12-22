@@ -800,6 +800,12 @@ def _apply_return_settlement(
     if good_credit_amount > 0:
         party_type = (ret.settlement_party_type or "EMPLOYEE").upper()
         party_id = ret.settlement_party_id or ret.employee_id
+        # Quy tắc mốc thời gian công nợ: ưu tiên lấy ngày nhỏ nhất (ngày xuất kho/giao thực tế của đơn cũ)
+        effective_doc_date = (
+            dr.completed_at
+            if (dr is not None and dr.completed_at is not None and dr.completed_at < now)
+            else now
+        )
         db.add(DebtLedgerEntry(
             party_type=party_type,
             party_id=party_id,
@@ -808,7 +814,7 @@ def _apply_return_settlement(
             source_type="DELIVERY_RETURN",
             source_id=ret.id,
             source_code=ret.code,
-            document_date=now,
+            document_date=effective_doc_date,
             note=note or f"Trả hàng phiếu {ret.code} (gốc {dr.code}) - NV {emp.code}",
             created_by=acted_by,
             created_at=now,
@@ -1249,13 +1255,29 @@ def cancel_delivery_return(
     ret.reject_reason = (reason or "").strip() or "Hủy yêu cầu trả hàng"
 
     if ret.return_type == "ORDER_REPLACEMENT" and ret.replacement_order_number:
-        from app.models.vinamilk import VinamilkOrderReplacement
+        from app.models.vinamilk import VinamilkOrderReplacement, VinamilkOrderSnapshot
         rep = db.get(VinamilkOrderReplacement, ret.replacement_order_number)
         if rep and getattr(rep, "replacement_type", "MANUAL") not in ("SPLIT", "MERGE"):
             if not ret.order or rep.replaced_order_number == ret.order.order_number:
                 db.delete(rep)
         if ret.order and ret.order.delivery_status == "PARTIAL_DELIVERED" and float(ret.order.returned_amount or 0) <= 0:
             ret.order.delivery_status = "PENDING"
+        # Reset processing_status trên snapshot của đơn cũ và đơn mới khi hủy phiếu trả hàng thay thế
+        if ret.order and ret.order.order_number:
+            for s in db.scalars(
+                select(VinamilkOrderSnapshot).where(
+                    func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == ret.order.order_number.strip().upper()
+                )
+            ).all():
+                if s.processing_status in ("Giao 1 phần/ Đã hủy", "Giao 1 phần"):
+                    s.processing_status = None
+        for s in db.scalars(
+            select(VinamilkOrderSnapshot).where(
+                func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == ret.replacement_order_number.strip().upper()
+            )
+        ).all():
+            if s.processing_status in ("Đã giao", "Đã giao (TT)"):
+                s.processing_status = None
 
     db.commit()
     db.refresh(ret)

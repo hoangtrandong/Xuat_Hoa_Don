@@ -96,13 +96,17 @@ def build_sales_summary(
 
     replacement_rows = db.scalars(select(VinamilkOrderReplacement)).all()
     split_or_merged_originals: set[str] = set()
+    reconciled_new_orders: set[str] = set()
     replacements: dict[str, str] = {}
     for item in replacement_rows:
-        rep_type = getattr(item, "replacement_type", "MANUAL") or "MANUAL"
+        rep_type = (getattr(item, "replacement_type", "MANUAL") or "MANUAL").strip().upper()
         if rep_type in ("SPLIT", "MERGE"):
             for old_num in (item.replaced_order_number or "").split(","):
                 if old_num.strip():
                     split_or_merged_originals.add(old_num.strip())
+        elif rep_type == "RECONCILE_REPLACED":
+            if item.new_order_number and item.new_order_number.strip():
+                reconciled_new_orders.add(item.new_order_number.strip())
         else:
             replacements[item.new_order_number] = item.replaced_order_number
 
@@ -142,8 +146,9 @@ def build_sales_summary(
     unknown_rows = 0
 
     for row in rows:
-        if row.order_number in split_or_merged_originals:
-            # Đơn gốc đã bị tách/gộp: doanh số được tính theo các đơn Tách / Gộp mới tạo.
+        if row.order_number in split_or_merged_originals or row.order_number in reconciled_new_orders:
+            # Đơn gốc đã bị tách/gộp hoặc đơn DMS đánh lại đã khớp bù (RECONCILE_REPLACED):
+            # doanh số đã được tính trên các đơn con thực giao.
             continue
         payload = row.raw_payload if isinstance(row.raw_payload, dict) else {}
         qty, promo_qty, value = _line_amounts(payload)

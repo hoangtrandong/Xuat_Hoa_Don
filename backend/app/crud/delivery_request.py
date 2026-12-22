@@ -1180,6 +1180,29 @@ def list_daily_settlements(
         (row[0], row[1]): float(row[2]) for row in employee_day_bank_rows
     }
 
+    # Bút toán điều chỉnh chênh lệch giá khi khớp đơn DMS đánh lại (ORDER_RECONCILE)
+    # document_date đã được gán theo ngày nhỏ nhất (ngày thực giao) -> tự động cộng/trừ vào đúng Quyết toán ngày đó
+    reconcile_adj_by_date_emp: dict[tuple[date, int], float] = {}
+    reconcile_entries = db.execute(
+        select(
+            DebtLedgerEntry.party_id,
+            DebtLedgerEntry.amount,
+            func.coalesce(DebtLedgerEntry.document_date, DebtLedgerEntry.created_at),
+        ).where(
+            DebtLedgerEntry.party_type == "EMPLOYEE",
+            DebtLedgerEntry.source_type == "ORDER_RECONCILE",
+            func.coalesce(DebtLedgerEntry.document_date, DebtLedgerEntry.created_at) >= start_utc,
+            func.coalesce(DebtLedgerEntry.document_date, DebtLedgerEntry.created_at) < end_utc,
+        )
+    ).all()
+    for emp_id_val, amt_val, doc_dt in reconcile_entries:
+        if emp_id_val is None or doc_dt is None:
+            continue
+        b_date = (doc_dt.replace(tzinfo=timezone.utc) + utc_offset).date()
+        reconcile_adj_by_date_emp[(b_date, int(emp_id_val))] = (
+            reconcile_adj_by_date_emp.get((b_date, int(emp_id_val)), 0.0) + float(amt_val or 0.0)
+        )
+
     totals: dict[tuple[date, int | None, str], dict] = {}
     for request in requests:
         completed_at = request.completed_at
@@ -1426,13 +1449,20 @@ def list_daily_settlements(
 
     results = []
     for row in totals.values():
+        reconcile_adj = round(
+            reconcile_adj_by_date_emp.get((row["settlement_date"], row["employee_id"]), 0.0)
+            if row["employee_id"] is not None
+            else 0.0,
+            2,
+        )
+        row["reconcile_adjustment"] = reconcile_adj
         employee_day_paid_bank = employee_day_bank.get(
             (row["settlement_date"], row["employee_id"]), 0.0
         )
         row["paid_bank"] += employee_day_paid_bank
         row["unpaid"] = max(0.0, row["unpaid"] - employee_day_paid_bank)
         row["remaining_employee_debt"] = max(
-            0.0, row["remaining_employee_debt"] - employee_day_paid_bank
+            0.0, row["remaining_employee_debt"] + reconcile_adj - employee_day_paid_bank
         )
         row["cash_remitted"] = remitted_by_date_employee.get(
             (row["settlement_date"], row["employee_id"]), 0.0

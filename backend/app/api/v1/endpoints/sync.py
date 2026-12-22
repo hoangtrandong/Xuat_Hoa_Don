@@ -26,6 +26,7 @@ from app.core.database import get_db
 from app.services.vinamilk_sales_summary import build_sales_summary
 from app.models.customer import Company, Customer, Store
 from app.models.employee import Employee
+from app.models.finance import DebtLedgerEntry
 from app.models.inventory import DeliveryOrder, DeliveryOrderSource, DeliveryRequest, DeliveryRequestOrder
 from app.models.multi_tenant_invoice import Distributor, DistributorSupplierConfig
 from app.models.product import DistributorProduct
@@ -2815,11 +2816,11 @@ def list_local_vinamilk_orders(
         if is_merged_source:
             d_status = "Không áp dụng"
         elif rep_type == "RECONCILE_REPLACED" and rep_order:
-            d_status = "Đã khớp đơn giao"
+            d_status = "Giao 1 phần/ Đã hủy"
         elif rep_type == "PARTIAL_RETURN" and rep_order:
-            d_status = "Đã giao"
+            d_status = "Đã giao (TT)"
         elif rep_type == "PARTIAL_RETURN" and rep_by_list:
-            d_status = "Giao 1 phần"
+            d_status = "Giao 1 phần/ Đã hủy"
 
         raw_proc = (getattr(row, "processing_status", None) or "").strip()
         clean_raw_proc = "" if (raw_proc.upper().startswith("NCC:") or raw_proc == "Đã cập nhật kho") else raw_proc
@@ -2828,11 +2829,11 @@ def list_local_vinamilk_orders(
         elif is_partial_settled_child:
             proc_status = "Đã giao"
         elif rep_type == "RECONCILE_REPLACED" and rep_order:
-            proc_status = "Đã khớp đơn giao"
+            proc_status = "Giao 1 phần/ Đã hủy"
         elif rep_type == "PARTIAL_RETURN" and rep_order:
-            proc_status = "Đã giao"
+            proc_status = "Đã giao (TT)"
         elif rep_type == "PARTIAL_RETURN" and rep_by_list:
-            proc_status = "Giao 1 phần"
+            proc_status = "Giao 1 phần/ Đã hủy"
         elif d_status == "Giao 1 phần":
             proc_status = "Giao 1 phần"
         elif pending_req and not getattr(row, "is_synthetic", False):
@@ -3692,6 +3693,97 @@ class ReconcileReplacedRequest(BaseModel):
     note: str | None = Field(default=None, max_length=500)
 
 
+def _resolve_order_delivery_employee_map(
+    db: Session,
+    order_numbers: list[str],
+) -> dict[str, dict[str, Any]]:
+    """Tra cứu NVGH (employee_id, code, name) theo mã đơn từ DeliveryOrder và DeliveryRequestOrder."""
+    upper_nums = list(dict.fromkeys((n or "").strip().upper() for n in order_numbers if (n or "").strip()))
+    if not upper_nums:
+        return {}
+
+    emp_by_order: dict[str, int] = {}
+    status_rank = {
+        "DELIVERED": 0,
+        "PARTIAL_DELIVERED": 1,
+        "IN_TRANSIT": 2,
+        "ASSIGNED": 3,
+        "DRAFT": 4,
+    }
+    best_rank: dict[str, tuple[int, int]] = {}
+
+    # 1. Ưu tiên từ DeliveryOrder (DO chưa hủy có gắn NVGH)
+    for o_num, do_id, do_status, emp_id in db.execute(
+        select(
+            DeliveryOrderSource.order_number,
+            DeliveryOrder.id,
+            DeliveryOrder.status,
+            DeliveryOrder.employee_id,
+        )
+        .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderSource.delivery_order_id)
+        .where(
+            func.upper(func.trim(DeliveryOrderSource.order_number)).in_(upper_nums),
+            DeliveryOrder.status != "CANCELLED",
+            DeliveryOrder.employee_id.is_not(None),
+        )
+    ).all():
+        if not o_num or emp_id is None:
+            continue
+        key = o_num.strip().upper()
+        rank = (status_rank.get((do_status or "").strip().upper(), 9), -int(do_id or 0))
+        prev = best_rank.get(key)
+        if prev is None or rank < prev:
+            best_rank[key] = rank
+            emp_by_order[key] = int(emp_id)
+
+    # 2. Fallback từ DeliveryRequestOrder (Phiếu xuất kho chưa hủy có gắn NVGH)
+    missing_nums = [n for n in upper_nums if n not in emp_by_order]
+    if missing_nums:
+        dro_rank_map: dict[str, tuple[int, int]] = {}
+        for o_num, dro_id, req_status, emp_id in db.execute(
+            select(
+                DeliveryRequestOrder.order_number,
+                DeliveryRequestOrder.id,
+                DeliveryRequest.status,
+                DeliveryRequestOrder.employee_id,
+            )
+            .join(DeliveryRequest, DeliveryRequest.id == DeliveryRequestOrder.delivery_request_id)
+            .where(
+                func.upper(func.trim(DeliveryRequestOrder.order_number)).in_(missing_nums),
+                DeliveryRequest.status != "CANCELLED",
+                DeliveryRequestOrder.employee_id.is_not(None),
+            )
+        ).all():
+            if not o_num or emp_id is None:
+                continue
+            key = o_num.strip().upper()
+            rank = (0 if (req_status or "").upper() == "COMPLETED" else 1, -int(dro_id or 0))
+            prev = dro_rank_map.get(key)
+            if prev is None or rank < prev:
+                dro_rank_map[key] = rank
+                emp_by_order[key] = int(emp_id)
+
+    if not emp_by_order:
+        return {}
+
+    emp_ids = set(emp_by_order.values())
+    employees = {
+        int(e.id): e
+        for e in db.scalars(select(Employee).where(Employee.id.in_(emp_ids))).all()
+    }
+    result: dict[str, dict[str, Any]] = {}
+    for ord_u, emp_id in emp_by_order.items():
+        emp = employees.get(emp_id)
+        if emp is None:
+            continue
+        result[ord_u] = {
+            "employee_id": int(emp.id),
+            "employee_code": (emp.code or "").strip(),
+            "employee_name": (emp.name or "").strip(),
+        }
+    return result
+
+
 def _compute_reconcile_replaced_preview(
     db: Session,
     new_order_number: str,
@@ -3783,6 +3875,34 @@ def _compute_reconcile_replaced_preview(
         elif tu not in delivered_set:
             errors.append(f"Đơn {t} chưa ở trạng thái Giao thành công (DELIVERED), không thể khớp bù.")
 
+    # Kiểm tra NVGH của các đơn đã giao (target) để xác định NVGH nhận điều chỉnh công nợ chênh lệch giá.
+    # Đơn DMS mới bấm lại thường chưa gắn NVGH nên KHÔNG ràng buộc đơn mới phải trùng NVGH.
+    emp_map = _resolve_order_delivery_employee_map(db, [clean_new, *clean_targets])
+    new_emp_info = emp_map.get(clean_new.upper())
+    target_emp_by_id: dict[int, dict[str, Any]] = {}
+    missing_emp_targets: list[str] = []
+    for t in clean_targets:
+        info = emp_map.get(t.upper())
+        if info is None:
+            missing_emp_targets.append(t)
+        else:
+            target_emp_by_id[info["employee_id"]] = info
+
+    resolved_emp_info: dict[str, Any] | None = None
+    if missing_emp_targets:
+        errors.append(
+            f"Đơn đã giao chưa gắn Nhân viên giao hàng (NVGH): {', '.join(missing_emp_targets)}."
+        )
+    elif len(target_emp_by_id) > 1:
+        labels = ", ".join(
+            f"{v['employee_code']} - {v['employee_name']}" for v in target_emp_by_id.values()
+        )
+        errors.append(
+            f"Các đơn đã giao không cùng Nhân viên giao hàng ({labels}). Vui lòng chọn các đơn cùng NVGH để điều chỉnh công nợ chính xác."
+        )
+    elif len(target_emp_by_id) == 1:
+        resolved_emp_info = next(iter(target_emp_by_id.values()))
+
     target_snaps = (
         list(
             db.scalars(
@@ -3857,18 +3977,33 @@ def _compute_reconcile_replaced_preview(
 
     diff_total_qty = round(total_new_qty - total_tgt_qty, 4)
     diff_total_amt = round(total_new_amt - total_tgt_amt, 2)
+    emp_label = (
+        f"{resolved_emp_info['employee_code']} - {resolved_emp_info['employee_name']}"
+        if resolved_emp_info
+        else "NVGH"
+    )
     if has_qty_mismatch:
         errors.append(
             f"Số lượng từng sản phẩm giữa đơn mới {clean_new} ({total_new_qty:g}) và tổng các đơn đã giao ({total_tgt_qty:g}) chưa khớp."
         )
-    elif abs(diff_total_amt) > 500.0:
+    elif diff_total_amt >= 1.0:
         warnings.append(
-            f"Chênh lệch thành tiền {diff_total_amt:,.0f}đ giữa đơn mới và tổng các đơn đã giao (số lượng đã khớp 100%)."
+            f"Đơn mới cao hơn tổng đơn đã giao +{diff_total_amt:,.0f}đ: xác nhận sẽ tự động GHI TĂNG công nợ +{diff_total_amt:,.0f}đ cho NVGH {emp_label}."
+        )
+    elif diff_total_amt <= -1.0:
+        warnings.append(
+            f"Đơn mới thấp hơn tổng đơn đã giao {diff_total_amt:,.0f}đ: xác nhận sẽ tự động GIẢM TRỪ công nợ {abs(diff_total_amt):,.0f}đ cho NVGH {emp_label}."
         )
 
     return {
         "new_order_number": clean_new,
         "target_order_numbers": clean_targets,
+        "delivery_employee_id": resolved_emp_info["employee_id"] if resolved_emp_info else None,
+        "delivery_employee_code": resolved_emp_info["employee_code"] if resolved_emp_info else None,
+        "delivery_employee_name": resolved_emp_info["employee_name"] if resolved_emp_info else None,
+        "new_order_employee_id": new_emp_info["employee_id"] if new_emp_info else None,
+        "new_order_employee_code": new_emp_info["employee_code"] if new_emp_info else None,
+        "new_order_employee_name": new_emp_info["employee_name"] if new_emp_info else None,
         "total_new_qty": total_new_qty,
         "total_target_qty": total_tgt_qty,
         "diff_qty": diff_total_qty,
@@ -3939,8 +4074,13 @@ def list_reconcile_replaced_candidates(
 
     clean_new_upper = new_order_number.strip().upper()
     eligible_upper = [n for n in order_status_map.keys() if n not in already_reconciled and n != clean_new_upper]
+    emp_lookup = _resolve_order_delivery_employee_map(
+        db,
+        ([new_order_number.strip()] if new_order_number.strip() else []) + eligible_upper,
+    )
+    new_order_emp = emp_lookup.get(clean_new_upper) if clean_new_upper else None
     if not eligible_upper:
-        return {"items": []}
+        return {"items": [], "new_order_employee": new_order_emp}
 
     stmt = (
         select(VinamilkOrderSnapshot)
@@ -3974,6 +4114,7 @@ def list_reconcile_replaced_candidates(
         if entry is None:
             parent_num = split_parent_map.get(ord_num.upper())
             d_status = order_status_map.get(ord_num.upper(), "DELIVERED")
+            emp_info = emp_lookup.get(ord_num.upper())
             entry = {
                 "order_number": ord_num,
                 "order_date": s.order_created_date.isoformat() if s.order_created_date else None,
@@ -3982,6 +4123,9 @@ def list_reconcile_replaced_candidates(
                 "parent_order_number": parent_num,
                 "is_split_child": bool(parent_num),
                 "delivery_status": d_status,
+                "delivery_employee_id": emp_info["employee_id"] if emp_info else None,
+                "delivery_employee_code": emp_info["employee_code"] if emp_info else None,
+                "delivery_employee_name": emp_info["employee_name"] if emp_info else None,
                 "total_qty": 0.0,
                 "total_amount": 0.0,
                 "line_count": 0,
@@ -3992,9 +4136,11 @@ def list_reconcile_replaced_candidates(
         entry["line_count"] += 1
 
     items = list(grouped.values())
-    # Ưu tiên đơn DELIVERED -> đơn con tách (SPLIT) -> ngày mới nhất
+    # Ưu tiên đơn trùng NVGH với đơn mới (nếu có) -> DELIVERED -> đơn con tách (SPLIT) -> ngày mới nhất
+    new_emp_id = new_order_emp["employee_id"] if new_order_emp else None
     items.sort(
         key=lambda x: (
+            0 if (new_emp_id is not None and x.get("delivery_employee_id") == new_emp_id) else 1,
             status_priority.get(x.get("delivery_status", "DELIVERED"), 9),
             0 if x["is_split_child"] else 1,
             x["parent_order_number"] or "",
@@ -4002,7 +4148,7 @@ def list_reconcile_replaced_candidates(
         ),
         reverse=False,
     )
-    return {"items": items[:limit]}
+    return {"items": items[:limit], "new_order_employee": new_order_emp}
 
 
 @router.post("/vinamilk-orders/reconcile-preview")
@@ -4012,6 +4158,58 @@ def preview_reconcile_replaced_orders(
     current_user: User = Depends(get_current_user),
 ):
     return _compute_reconcile_replaced_preview(db, payload.new_order_number, payload.target_order_numbers)
+
+
+def _resolve_reconcile_effective_document_date(
+    db: Session,
+    new_order_number: str,
+    target_order_numbers: list[str],
+) -> datetime:
+    """Tính mốc ngày hạch toán công nợ = min(ngày xuất/giao thực tế của đơn cũ, ngày đơn DMS mới)."""
+    now = datetime.utcnow()
+    target_uppers = [t.strip().upper() for t in target_order_numbers if (t or "").strip()]
+    candidates: list[datetime] = []
+
+    if target_uppers:
+        # 1. Ngày xuất kho hoàn tất (DeliveryRequest.completed_at) của các đơn đã giao
+        for dt in db.scalars(
+            select(DeliveryRequest.completed_at)
+            .join(DeliveryRequestOrder, DeliveryRequestOrder.delivery_request_id == DeliveryRequest.id)
+            .where(
+                func.upper(func.trim(DeliveryRequestOrder.order_number)).in_(target_uppers),
+                DeliveryRequest.status == "COMPLETED",
+                DeliveryRequest.completed_at.is_not(None),
+            )
+        ).all():
+            if dt is not None:
+                candidates.append(dt)
+
+        # 2. Ngày giao hàng trên DeliveryOrder (delivered_at / updated_at)
+        for delivered_dt, updated_dt in db.execute(
+            select(DeliveryOrder.delivered_at, DeliveryOrder.updated_at)
+            .join(DeliveryOrderSource, DeliveryOrderSource.delivery_order_id == DeliveryOrder.id)
+            .where(
+                func.upper(func.trim(DeliveryOrderSource.order_number)).in_(target_uppers),
+                DeliveryOrder.status == "DELIVERED",
+            )
+        ).all():
+            dt = delivered_dt or updated_dt
+            if dt is not None:
+                candidates.append(dt)
+
+    # 3. Ngày tạo đơn DMS mới (chuyển sang naive UTC đầu ngày VN nếu nhỏ hơn)
+    clean_new_u = (new_order_number or "").strip().upper()
+    if clean_new_u:
+        for d in db.scalars(
+            select(VinamilkOrderSnapshot.order_created_date).where(
+                func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == clean_new_u,
+                VinamilkOrderSnapshot.order_created_date.is_not(None),
+            )
+        ).all():
+            if d is not None:
+                candidates.append(datetime(d.year, d.month, d.day, 0, 0, 0) - timedelta(hours=7))
+
+    return min(candidates) if candidates else now
 
 
 @router.post("/vinamilk-orders/reconcile-confirm")
@@ -4054,22 +4252,75 @@ def confirm_reconcile_replaced_orders(
     except Exception:
         pass
 
-    # Đánh dấu trạng thái trên snapshot của đơn mới
+    # Đánh dấu trạng thái trên snapshot của đơn mới -> "Giao 1 phần/ Đã hủy"
     new_snaps = db.scalars(
         select(VinamilkOrderSnapshot).where(
             func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == clean_new.upper()
         )
     ).all()
     for s in new_snaps:
-        s.processing_status = "Đã khớp đơn giao"
+        s.processing_status = "Giao 1 phần/ Đã hủy"
+
+    # Hạch toán chênh lệch giá trị vào công nợ NVGH (đơn mới đắt hơn -> +nợ, rẻ hơn -> -nợ)
+    # Mốc ngày công nợ (document_date) = min(ngày xuất/giao thực tế đơn cũ, ngày đơn mới)
+    diff_amount = round(float(preview.get("diff_amount") or 0.0), 2)
+    delivery_emp_id = preview.get("delivery_employee_id")
+    delivery_emp_code = preview.get("delivery_employee_code") or ""
+    delivery_emp_name = preview.get("delivery_employee_name") or ""
+    effective_doc_date = _resolve_reconcile_effective_document_date(
+        db, clean_new, preview["target_order_numbers"]
+    )
+    debt_adjusted = False
+    if delivery_emp_id is not None and abs(diff_amount) >= 1.0:
+        emp = db.scalar(select(Employee).where(Employee.id == int(delivery_emp_id)).with_for_update())
+        if emp is None:
+            raise HTTPException(status_code=400, detail="Không tìm thấy Nhân viên giao hàng để điều chỉnh công nợ.")
+        now = datetime.utcnow()
+        sign = "+" if diff_amount > 0 else ""
+        adj_label = "Tăng công nợ" if diff_amount > 0 else "Giảm trừ công nợ"
+        ledger_note = (
+            f"{adj_label} lệch giá khớp đơn DMS {clean_new} ↔ {joined_targets} ({sign}{diff_amount:,.0f}đ)"
+        )
+        if payload.note and payload.note.strip():
+            ledger_note = f"{ledger_note} | {payload.note.strip()}"
+        db.add(
+            DebtLedgerEntry(
+                party_type="EMPLOYEE",
+                party_id=int(emp.id),
+                entry_type="ADJUSTMENT",
+                amount=diff_amount,
+                source_type="ORDER_RECONCILE",
+                source_id=None,
+                source_code=clean_new[:50],
+                document_date=effective_doc_date,
+                note=ledger_note[:255],
+                created_by=actor,
+                created_at=now,
+            )
+        )
+        debt_adjusted = True
 
     db.commit()
+    debt_msg = ""
+    if debt_adjusted:
+        emp_lbl = f"{delivery_emp_code} - {delivery_emp_name}".strip(" -")
+        eff_vn_date = (effective_doc_date + timedelta(hours=7)).strftime("%d/%m/%Y")
+        if diff_amount > 0:
+            debt_msg = f" Đã ghi tăng công nợ +{diff_amount:,.0f}đ cho NVGH {emp_lbl} (tính vào ngày {eff_vn_date})."
+        else:
+            debt_msg = f" Đã giảm trừ công nợ {abs(diff_amount):,.0f}đ cho NVGH {emp_lbl} (tính vào ngày {eff_vn_date})."
     return {
         "new_order_number": clean_new,
         "target_order_numbers": preview["target_order_numbers"],
         "replacement_type": "RECONCILE_REPLACED",
         "performed_by": actor,
-        "message": f"Đã khớp đơn DMS {clean_new} với {len(preview['target_order_numbers'])} đơn đã giao ({joined_targets}).",
+        "diff_amount": diff_amount,
+        "debt_adjusted": debt_adjusted,
+        "effective_document_date": (effective_doc_date + timedelta(hours=7)).date().isoformat(),
+        "delivery_employee_id": delivery_emp_id,
+        "delivery_employee_code": delivery_emp_code,
+        "delivery_employee_name": delivery_emp_name,
+        "message": f"Đã khớp đơn DMS {clean_new} (Giao 1 phần/ Đã hủy) với {len(preview['target_order_numbers'])} đơn đã giao ({joined_targets}).{debt_msg}",
     }
 
 
@@ -4079,6 +4330,7 @@ def undo_reconcile_replaced_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    actor = getattr(current_user, "username", None) or "system"
     clean_new = (new_order_number or "").strip()
     rep = db.get(VinamilkOrderReplacement, clean_new)
     if rep is None or getattr(rep, "replacement_type", None) != "RECONCILE_REPLACED":
@@ -4091,10 +4343,55 @@ def undo_reconcile_replaced_order(
         )
     ).all()
     for s in new_snaps:
-        if s.processing_status == "Đã khớp đơn giao":
+        if s.processing_status in ("Đã khớp đơn giao", "Giao 1 phần/ Đã hủy"):
             s.processing_status = None
+
+    # Đảo bút toán công nợ chênh lệch giá (nếu trước đó đã ghi nhận cho NVGH)
+    adj_entries = list(
+        db.scalars(
+            select(DebtLedgerEntry).where(
+                DebtLedgerEntry.source_type == "ORDER_RECONCILE",
+                DebtLedgerEntry.source_code == clean_new[:50],
+                DebtLedgerEntry.entry_type == "ADJUSTMENT",
+            )
+        ).all()
+    )
+    reversed_count = 0
+    if adj_entries:
+        existing_reversals = set(
+            db.scalars(
+                select(DebtLedgerEntry.source_id).where(
+                    DebtLedgerEntry.source_type == "ORDER_RECONCILE",
+                    DebtLedgerEntry.source_code == clean_new[:50],
+                    DebtLedgerEntry.entry_type == "REVERSAL",
+                    DebtLedgerEntry.source_id.is_not(None),
+                )
+            ).all()
+        )
+        now = datetime.utcnow()
+        for adj in adj_entries:
+            if adj.id in existing_reversals:
+                continue
+            db.add(
+                DebtLedgerEntry(
+                    party_type=adj.party_type,
+                    party_id=adj.party_id,
+                    entry_type="REVERSAL",
+                    amount=-float(adj.amount or 0.0),
+                    source_type="ORDER_RECONCILE",
+                    source_id=adj.id,
+                    source_code=clean_new[:50],
+                    document_date=adj.document_date or now,
+                    note=f"Hoàn tác chênh lệch giá khớp đơn DMS {clean_new}"[:255],
+                    created_by=actor,
+                    created_at=now,
+                )
+            )
+            reversed_count += 1
+
     db.commit()
-    return {"message": f"Đã hoàn tác khớp đơn giao cho đơn {clean_new}."}
+    rev_msg = " Đã đảo bút toán điều chỉnh công nợ NVGH." if reversed_count > 0 else ""
+    return {"message": f"Đã hoàn tác khớp đơn giao cho đơn {clean_new}.{rev_msg}"}
 
 
 class PartialDeliveryLineInput(BaseModel):

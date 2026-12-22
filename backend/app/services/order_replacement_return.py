@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -717,6 +717,37 @@ def create_replacement_return(
 
     # Chuyển đơn cũ sang trạng thái Giao 1 phần ngay khi xác nhận thay thế
     locked_old.delivery_status = "PARTIAL_DELIVERED"
+
+    # Cập nhật trạng thái xử lý trên VinamilkOrderSnapshot:
+    # - Đơn giao 1 phần cũ -> "Giao 1 phần/ Đã hủy"
+    # - Đơn mới thay thế  -> "Đã giao (TT)" & gán delivery_date = ngày giao thực tế của đơn cũ (min date)
+    old_snaps = list(
+        db.scalars(
+            select(VinamilkOrderSnapshot).where(
+                func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == old_order_num.upper()
+            )
+        ).all()
+    )
+    candidate_dates: list[date] = []
+    if locked_old.request and locked_old.request.completed_at is not None:
+        candidate_dates.append((locked_old.request.completed_at + timedelta(hours=7)).date())
+    for old_snap in old_snaps:
+        old_snap.processing_status = "Giao 1 phần/ Đã hủy"
+        if old_snap.delivery_date is not None:
+            candidate_dates.append(old_snap.delivery_date)
+        if old_snap.order_created_date is not None:
+            candidate_dates.append(old_snap.order_created_date)
+
+    actual_delivery_date = min(candidate_dates) if candidate_dates else None
+
+    for new_snap in db.scalars(
+        select(VinamilkOrderSnapshot).where(
+            func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == canonical_new_num.upper()
+        )
+    ).all():
+        new_snap.processing_status = "Đã giao (TT)"
+        if actual_delivery_date is not None:
+            new_snap.delivery_date = actual_delivery_date
 
     # Đồng bộ trạng thái DO gốc (nếu là DO đơn -> PARTIAL_DELIVERED; nếu DO tổng nhiều NCC -> giữ nguyên DO tổng, chỉ ghi chú)
     orig_dos = list(

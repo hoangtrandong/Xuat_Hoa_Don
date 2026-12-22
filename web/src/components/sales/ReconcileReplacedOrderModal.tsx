@@ -20,6 +20,9 @@ interface ReconcileCandidate {
   parent_order_number: string | null;
   is_split_child: boolean;
   delivery_status?: string;
+  delivery_employee_id?: number | null;
+  delivery_employee_code?: string | null;
+  delivery_employee_name?: string | null;
   total_qty: number;
   total_amount: number;
   line_count: number;
@@ -40,6 +43,12 @@ interface ComparisonLine {
 interface ReconcilePreview {
   new_order_number: string;
   target_order_numbers: string[];
+  delivery_employee_id?: number | null;
+  delivery_employee_code?: string | null;
+  delivery_employee_name?: string | null;
+  new_order_employee_id?: number | null;
+  new_order_employee_code?: string | null;
+  new_order_employee_name?: string | null;
   total_new_qty: number;
   total_target_qty: number;
   diff_qty: number;
@@ -172,9 +181,14 @@ export default function ReconcileReplacedOrderModal({
     );
   }
 
-  function selectSameParent(parentNum: string) {
+  function selectSameParent(parentNum: string, empId?: number | null) {
     const siblings = candidates
-      .filter((c) => c.parent_order_number === parentNum && (c.delivery_status || "DELIVERED") === "DELIVERED")
+      .filter(
+        (c) =>
+          c.parent_order_number === parentNum &&
+          (c.delivery_status || "DELIVERED") === "DELIVERED" &&
+          (empId == null || c.delivery_employee_id === empId)
+      )
       .map((c) => c.order_number);
     setSelectedTargets((prev) => Array.from(new Set([...prev, ...siblings])));
   }
@@ -261,7 +275,7 @@ export default function ReconcileReplacedOrderModal({
           {/* Section 1: Chọn 1 hoặc nhiều đơn con đã giao */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-100 bg-sky-50/60 px-3 py-2 dark:border-slate-700 dark:bg-slate-800/80">
             <span className="text-[11px] font-bold uppercase text-sky-800 dark:text-sky-300">
-              1. Chọn các đơn đã giao thành công (DELIVERED) cần khớp ({selectedTargets.length} đã chọn)
+              1. Chọn các đơn đã giao thành công (DELIVERED) cùng NVGH ({selectedTargets.length} đã chọn)
             </span>
             <div className="flex flex-wrap items-center gap-3">
               <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
@@ -292,6 +306,7 @@ export default function ReconcileReplacedOrderModal({
                   <th className="w-10 px-2 py-1.5 text-center">Chọn</th>
                   <th className="px-2 py-1.5">Mã đơn đã giao</th>
                   <th className="px-2 py-1.5 text-center">Trạng thái</th>
+                  <th className="px-2 py-1.5">NVGH</th>
                   <th className="px-2 py-1.5">Đơn gốc tách</th>
                   <th className="px-2 py-1.5">Khách hàng</th>
                   <th className="px-2 py-1.5 text-center">Ngày</th>
@@ -302,14 +317,14 @@ export default function ReconcileReplacedOrderModal({
               <tbody>
                 {loadingCandidates ? (
                   <tr>
-                    <td colSpan={8} className="px-3 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                    <td colSpan={9} className="px-3 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
                       <Loader2 size={14} className="mr-1.5 inline animate-spin text-sky-600" />
                       Đang tải danh sách đơn hàng...
                     </td>
                   </tr>
                 ) : candidates.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                    <td colSpan={9} className="px-4 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
                       <div>
                         Không tìm thấy đơn {includeInProgress ? "đã giao / đang giao" : "đã giao thành công (DELIVERED)"} nào khả dụng để khớp.
                       </div>
@@ -353,6 +368,18 @@ export default function ReconcileReplacedOrderModal({
                         <td className="px-2 py-1.5 text-center">
                           {renderDeliveryStatusBadge(c.delivery_status)}
                         </td>
+                        <td className="px-2 py-1.5 text-slate-700 dark:text-slate-200">
+                          {c.delivery_employee_code || c.delivery_employee_name ? (
+                            <span className="text-[11px] font-medium">
+                              <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                                {c.delivery_employee_code}
+                              </span>
+                              {c.delivery_employee_name ? ` - ${c.delivery_employee_name}` : ""}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-red-500">Chưa gắn NVGH</span>
+                          )}
+                        </td>
                         <td className="px-2 py-1.5">
                           {c.parent_order_number ? (
                             <div className="flex items-center gap-1.5">
@@ -364,7 +391,7 @@ export default function ReconcileReplacedOrderModal({
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    selectSameParent(c.parent_order_number!);
+                                    selectSameParent(c.parent_order_number!, c.delivery_employee_id);
                                   }}
                                   className="rounded border border-purple-200 bg-purple-50 px-1.5 py-0.5 text-[9px] font-semibold text-purple-700 hover:bg-purple-100 dark:border-purple-500/40 dark:bg-purple-950/50 dark:text-purple-300"
                                 >
@@ -428,6 +455,35 @@ export default function ReconcileReplacedOrderModal({
                     {activePreview.warnings.map((w, i) => (
                       <div key={i}>• {w}</div>
                     ))}
+                  </div>
+                )}
+
+                {activePreview.delivery_employee_id && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-[11px] ${
+                      activePreview.diff_amount >= 1
+                        ? "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200"
+                        : activePreview.diff_amount <= -1
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-950/40 dark:text-emerald-200"
+                        : "border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-200"
+                    }`}
+                  >
+                    <div>
+                      <span className="font-semibold">NVGH áp dụng:</span>{" "}
+                      <span className="font-mono font-bold">
+                        {activePreview.delivery_employee_code}
+                      </span>{" "}
+                      - {activePreview.delivery_employee_name}
+                    </div>
+                    <div className="font-semibold tabular-nums">
+                      {activePreview.diff_amount >= 1 ? (
+                        <>Ghi TĂNG công nợ NVGH: +{formatNumber(activePreview.diff_amount)}đ</>
+                      ) : activePreview.diff_amount <= -1 ? (
+                        <>GIẢM TRỪ công nợ NVGH: -{formatNumber(Math.abs(activePreview.diff_amount))}đ</>
+                      ) : (
+                        <>Không phát sinh chênh lệch công nợ (0đ)</>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -535,7 +591,7 @@ export default function ReconcileReplacedOrderModal({
         {/* Footer - GEMINI.md standard */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-300 bg-slate-100 px-3 py-2 dark:border-slate-700 dark:bg-slate-800/90">
           <span className="text-[10px] text-slate-500 dark:text-slate-400">
-            Xác nhận sẽ tự hủy DO nháp của đơn {newOrderNumber}, không xuất kho lần 2 và không xuất trùng HĐĐT.
+            Xác nhận sẽ chuyển đơn {newOrderNumber} sang &ldquo;Giao 1 phần/ Đã hủy&rdquo;, tự hủy DO nháp và hạch toán chênh lệch giá (nếu có) vào công nợ NVGH.
           </span>
           <div className="flex items-center gap-2">
             <button

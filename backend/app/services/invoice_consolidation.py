@@ -363,19 +363,66 @@ def consolidate_dms_orders_for_invoicing(
             filtered_snaps.append(snap)
         snapshots = filtered_snaps
 
-    # 2. Lấy danh sách số đơn đã xuất hóa đơn (nếu bật lọc)
+    # 2. Lấy danh sách số đơn đã xuất hóa đơn & trạng thái xuất HĐ (bao gồm cả Đã xuất & Đã hủy do thiếu tồn thuế)
     invoiced_orders: set[str] = set()
-    if exclude_invoiced:
-        issued_stmt = select(IssuedInvoice.source_order_numbers).where(
-            IssuedInvoice.status != "CANCELLED"
+    # Map (company_id_or_0, order_number) -> metadata trạng thái xuất HĐ mới nhất
+    order_export_meta_by_comp: dict[tuple[int, str], dict[str, Any]] = {}
+    order_export_meta_any: dict[str, dict[str, Any]] = {}
+
+    status_stmt = (
+        select(IssuedInvoice)
+        .where(
+            or_(
+                IssuedInvoice.status != "CANCELLED",
+                IssuedInvoice.provider_status == "CANCELLED_TAX_STOCK",
+            )
         )
-        if distributor_id is not None:
-            issued_stmt = issued_stmt.where(IssuedInvoice.distributor_id == distributor_id)
-        for src_nums in db.scalars(issued_stmt).all():
-            if isinstance(src_nums, list):
-                for num in src_nums:
-                    if num:
-                        invoiced_orders.add(str(num).strip())
+        .order_by(IssuedInvoice.id.desc())
+    )
+    if distributor_id is not None:
+        status_stmt = status_stmt.where(IssuedInvoice.distributor_id == distributor_id)
+
+    for inv in db.scalars(status_stmt).all():
+        src_nums = inv.source_order_numbers
+        if not isinstance(src_nums, list):
+            continue
+        is_exported = (inv.status or "").upper() != "CANCELLED"
+        is_cancelled_tax = (
+            (inv.status or "").upper() == "CANCELLED"
+            and (inv.provider_status or "").upper() == "CANCELLED_TAX_STOCK"
+        )
+        if not (is_exported or is_cancelled_tax):
+            continue
+
+        meta = {
+            "export_status": "EXPORTED" if is_exported else "CANCELLED_TAX_STOCK",
+            "export_invoice_id": inv.id,
+            "export_invoice_number": inv.invoice_number,
+            "export_provider": inv.provider,
+            "export_provider_status": inv.provider_status,
+            "export_cancel_reason": (inv.provider_error or inv.note) if is_cancelled_tax else None,
+            "exported_at": (inv.issued_at or inv.created_at).isoformat()
+            if (inv.issued_at or inv.created_at)
+            else None,
+        }
+        comp_key_id = int(inv.seller_company_id or 0)
+        for num in src_nums:
+            if not num:
+                continue
+            ord_str = str(num).strip()
+            if is_exported and exclude_invoiced:
+                invoiced_orders.add(ord_str)
+            # Ưu tiên giữ trạng thái EXPORTED nếu có cả bản ghi cũ CANCELLED_TAX_STOCK
+            existing_comp = order_export_meta_by_comp.get((comp_key_id, ord_str))
+            if existing_comp is None or (
+                existing_comp["export_status"] != "EXPORTED" and is_exported
+            ):
+                order_export_meta_by_comp[(comp_key_id, ord_str)] = meta
+            existing_any = order_export_meta_any.get(ord_str)
+            if existing_any is None or (
+                existing_any["export_status"] != "EXPORTED" and is_exported
+            ):
+                order_export_meta_any[ord_str] = meta
 
     # 3. Nạp danh mục Khách hàng (kèm Công ty quản lý N-N & Địa chỉ) và Sản phẩm (zero N+1)
     cust_stmt = select(Customer).options(
@@ -1098,13 +1145,32 @@ def consolidate_dms_orders_for_invoicing(
     result_groups: list[dict[str, Any]] = []
     valid_count = 0
     invalid_count = 0
+    exported_groups_count = 0
+    cancelled_tax_stock_groups_count = 0
+    pending_groups_count = 0
+    ready_with_tax_stock_count = 0
+    shortage_pending_count = 0
     total_orders_set: set[str] = set()
     total_customers_set: set[str] = set()
     grand_before_tax = 0.0
     grand_vat = 0.0
     grand_payment = 0.0
 
-    for grp in groups_acc.values():
+    def _fmt_qty(v: float) -> str:
+        r = round(float(v), 4)
+        return str(int(r)) if r == int(r) else f"{r:g}"
+
+    # Sắp xếp FIFO theo ngày đơn hàng cũ nhất trước khi phân bổ tồn kho thuế lũy kế
+    ordered_groups = sorted(
+        groups_acc.values(),
+        key=lambda g: (
+            min(g["order_dates"]) if g["order_dates"] else "9999-12-31",
+            g["company_code"] or "ZZZ",
+            g["group_key"],
+        ),
+    )
+
+    for grp in ordered_groups:
         validation_errors: list[str] = []
         missing_flags: list[str] = []
 
@@ -1166,17 +1232,86 @@ def consolidate_dms_orders_for_invoicing(
                 f"Sản phẩm chưa đăng ký trong danh mục sản phẩm: {prods_str}"
             )
 
+        # Xác định trạng thái xuất HĐ hiện tại của nhóm (PENDING | EXPORTED | CANCELLED_TAX_STOCK)
+        ord_nums = sorted(grp["order_numbers"])
+        grp_comp_id = int(grp["company_id"] or 0)
+        matched_export_meta: dict[str, Any] | None = None
+        for ord_num in ord_nums:
+            m = order_export_meta_by_comp.get((grp_comp_id, ord_num))
+            if m is None and grp_comp_id == 0:
+                m = order_export_meta_any.get(ord_num)
+            if m is not None:
+                if matched_export_meta is None or (
+                    matched_export_meta["export_status"] != "EXPORTED"
+                    and m["export_status"] == "EXPORTED"
+                ):
+                    matched_export_meta = m
+
+        export_status = matched_export_meta["export_status"] if matched_export_meta else "PENDING"
+        is_valid = len(validation_errors) == 0
+
+        sorted_items_raw = sorted(
+            grp["items_acc"].values(),
+            key=lambda x: (x["is_promo"], x["product_code"]),
+        )
+        comp_mst = (grp.get("company_tax_code") or "").strip()
+
+        # Pha 1 (Two-Phase Check - All-or-Nothing per Group):
+        # Cộng dồn tổng nhu cầu theo từng (MST, Mã SP xuất HĐ) trong nhóm rồi đối chiếu tồn kho thuế khả dụng.
+        # Không trừ tồn cho các nhóm đã EXPORTED (vì sổ tồn kho thuế đã trừ IssuedInvoice đó rồi).
+        group_sku_needed: dict[tuple[str, str], float] = defaultdict(float)
+        group_sku_unit: dict[tuple[str, str], str] = {}
+        if export_status != "EXPORTED" and comp_mst:
+            for it in sorted_items_raw:
+                if not it.get("is_registered", True):
+                    continue
+                inv_sku_upper = (it["product_code"] or it.get("source_product_code") or "").strip().upper()
+                if not inv_sku_upper:
+                    continue
+                qty_val = round(float(it["quantity"]), 4)
+                group_sku_needed[(comp_mst, inv_sku_upper)] += qty_val
+                group_sku_unit[(comp_mst, inv_sku_upper)] = it["unit_name"]
+
+        shortage_keys: set[tuple[str, str]] = set()
+        tax_shortage_reasons: list[str] = []
+        sku_avail_snapshot: dict[tuple[str, str], float] = {}
+
+        if export_status != "EXPORTED":
+            for sku_key, total_needed in group_sku_needed.items():
+                avail_qty = round(float(tax_balance_lookup.get(sku_key, 0.0)), 4)
+                sku_avail_snapshot[sku_key] = avail_qty
+                projected_bal = round(avail_qty - total_needed, 4)
+                if projected_bal < -1e-6:
+                    shortage_keys.add(sku_key)
+                    inv_sku_upper = sku_key[1]
+                    others = [
+                        f"{x['tax_code']} (+{_fmt_qty(x['balance_qty'])})"
+                        for x in sku_positive_by_mst.get(inv_sku_upper, [])
+                        if x["tax_code"] != comp_mst
+                    ]
+                    other_hint = f" | MST khác đang tồn: {', '.join(others[:2])}" if others else ""
+                    reason = (
+                        f"Âm kho thuế MST {comp_mst} - Mã SP xuất HĐ {inv_sku_upper}: "
+                        f"tồn khả dụng {_fmt_qty(avail_qty)}, cần xuất {_fmt_qty(total_needed)} "
+                        f"{group_sku_unit.get(sku_key, '')} (thiếu {_fmt_qty(abs(projected_bal))}){other_hint}."
+                    )
+                    tax_shortage_reasons.append(reason)
+                    grp["warnings"].add(reason)
+
+        has_tax_stock_shortage = len(shortage_keys) > 0
+
+        # Pha 2 (Commit lũy kế): Chỉ trừ tồn kho khả dụng nếu nhóm HỢP LỆ, đang CHỜ XUẤT và ĐỦ TỒN toàn bộ SKU
+        if is_valid and export_status == "PENDING" and not has_tax_stock_shortage:
+            for sku_key, total_needed in group_sku_needed.items():
+                tax_balance_lookup[sku_key] = round(
+                    tax_balance_lookup.get(sku_key, 0.0) - total_needed, 4
+                )
+
         items_list: list[dict[str, Any]] = []
         grp_before_tax = 0.0
         grp_vat = 0.0
         grp_payment = 0.0
-        for idx, it in enumerate(
-            sorted(
-                grp["items_acc"].values(),
-                key=lambda x: (x["is_promo"], x["product_code"]),
-            ),
-            start=1,
-        ):
+        for idx, it in enumerate(sorted_items_raw, start=1):
             qty = round(float(it["quantity"]), 4)
             src_qty = round(float(it.get("source_quantity", qty)), 4)
             amt = round(float(it["amount_before_tax"]), 2)
@@ -1190,32 +1325,14 @@ def consolidate_dms_orders_for_invoicing(
                     f"SKU {it['product_code']}: quy đổi {src_qty} {it.get('source_unit', '')} theo tỷ lệ {it.get('conversion_ratio')} ra số lẻ ({qty} {it['unit_name']})."
                 )
 
-            # Kiểm tra Tồn kho Thuế theo (MST Công ty xuất, Mã SP xuất hóa đơn) theo ĐVT nhỏ nhất đã quy đổi
-            # Chỉ kiểm tra khi dòng đã gán Mã SP xuất HĐ (tránh báo âm kho giả theo mã DMS chưa gán)
-            def _fmt_qty(v: float) -> str:
-                r = round(float(v), 4)
-                return str(int(r)) if r == int(r) else f"{r:g}"
-
-            comp_mst = (grp.get("company_tax_code") or "").strip()
             inv_sku_upper = (it["product_code"] or it.get("source_product_code") or "").strip().upper()
-            tax_balance_qty: float | None = None
-            is_tax_negative = False
-            if it.get("is_registered", True) and comp_mst and inv_sku_upper:
-                tax_balance_qty = tax_balance_lookup.get((comp_mst, inv_sku_upper), 0.0)
-                projected_bal = round(tax_balance_qty - qty, 4)
-                # Trừ lũy kế để các nhóm hóa đơn tiếp theo trong cùng đợt gom thấy đúng tồn còn lại
-                tax_balance_lookup[(comp_mst, inv_sku_upper)] = projected_bal
-                if projected_bal < -1e-6:
-                    is_tax_negative = True
-                    others = [
-                        f"{x['tax_code']} (+{_fmt_qty(x['balance_qty'])})"
-                        for x in sku_positive_by_mst.get(inv_sku_upper, [])
-                        if x["tax_code"] != comp_mst
-                    ]
-                    other_hint = f" | MST khác đang tồn: {', '.join(others[:2])}" if others else ""
-                    grp["warnings"].add(
-                        f"Âm kho thuế MST {comp_mst} - Mã SP xuất HĐ {inv_sku_upper}: tồn khả dụng {_fmt_qty(tax_balance_qty)}, sắp xuất {_fmt_qty(qty)} {it['unit_name']} (thiếu {_fmt_qty(abs(projected_bal))}){other_hint}."
-                    )
+            sku_key = (comp_mst, inv_sku_upper)
+            tax_balance_qty: float | None = (
+                sku_avail_snapshot.get(sku_key)
+                if (it.get("is_registered", True) and comp_mst and inv_sku_upper and export_status != "EXPORTED")
+                else None
+            )
+            is_tax_negative = sku_key in shortage_keys
 
             items_list.append(
                 {
@@ -1251,14 +1368,24 @@ def consolidate_dms_orders_for_invoicing(
         if not items_list:
             continue
 
-        is_valid = len(validation_errors) == 0
         if is_valid:
             valid_count += 1
         else:
             invalid_count += 1
 
+        if export_status == "EXPORTED":
+            exported_groups_count += 1
+        elif export_status == "CANCELLED_TAX_STOCK":
+            cancelled_tax_stock_groups_count += 1
+        else:
+            pending_groups_count += 1
+            if is_valid:
+                if has_tax_stock_shortage:
+                    shortage_pending_count += 1
+                else:
+                    ready_with_tax_stock_count += 1
+
         cust_codes = sorted(grp["customer_codes"])
-        ord_nums = sorted(grp["order_numbers"])
         total_orders_set.update(ord_nums)
         total_customers_set.update(cust_codes)
         grand_before_tax += grp_before_tax
@@ -1275,6 +1402,15 @@ def consolidate_dms_orders_for_invoicing(
                 "warnings": sorted(grp["warnings"]),
                 "missing_flags": missing_flags,
                 "require_bank_transfer": require_bank_transfer,
+                "export_status": export_status,
+                "export_invoice_id": matched_export_meta["export_invoice_id"] if matched_export_meta else None,
+                "export_invoice_number": matched_export_meta["export_invoice_number"] if matched_export_meta else None,
+                "export_provider": matched_export_meta["export_provider"] if matched_export_meta else None,
+                "export_provider_status": matched_export_meta["export_provider_status"] if matched_export_meta else None,
+                "export_cancel_reason": matched_export_meta["export_cancel_reason"] if matched_export_meta else None,
+                "exported_at": matched_export_meta["exported_at"] if matched_export_meta else None,
+                "has_tax_stock_shortage": has_tax_stock_shortage,
+                "tax_shortage_reasons": tax_shortage_reasons,
                 "company_id": grp["company_id"],
                 "company_code": grp["company_code"],
                 "company_invoice_item_mode": grp["company_invoice_item_mode"],
@@ -1362,6 +1498,11 @@ def consolidate_dms_orders_for_invoicing(
             "total_groups": len(result_groups),
             "valid_groups": valid_count,
             "invalid_groups": invalid_count,
+            "exported_groups": exported_groups_count,
+            "cancelled_tax_stock_groups": cancelled_tax_stock_groups_count,
+            "pending_groups": pending_groups_count,
+            "ready_with_tax_stock_groups": ready_with_tax_stock_count,
+            "shortage_pending_groups": shortage_pending_count,
             "total_orders": len(total_orders_set),
             "total_customers": len(total_customers_set),
             "total_before_tax": round(grand_before_tax, 2),
@@ -1791,3 +1932,89 @@ def export_consolidated_groups(
             zf.writestr(inner_name, file_buf.getvalue())
     zip_buf.seek(0)
     return zip_buf, f"HD_{prov}_TheoCongTy_{stamp}.zip", "application/zip"
+
+
+def allocate_groups_by_tax_stock(
+    db: Session,
+    groups: list[dict[str, Any]],
+    distributor_id: int | None = None,
+) -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], list[str]]]]:
+    """Phân loại các nhóm hóa đơn hợp lệ theo tồn kho thuế khả dụng (Two-Phase Check, FIFO).
+
+    Trả về:
+        - eligible_groups: Các nhóm đảm bảo đủ tồn kho thuế cho toàn bộ SKU (sẽ xuất vào Excel).
+        - shortage_groups: Danh sách tuple (group, reasons) bị thiếu tồn kho thuế (sẽ chuyển Đã hủy).
+    """
+    from app.services.tax_inventory_service import compute_tax_inventory_by_mst
+
+    tax_inv_snapshot = compute_tax_inventory_by_mst(db, distributor_id=distributor_id, page_size=0)
+    tax_balance_lookup: dict[tuple[str, str], float] = dict(tax_inv_snapshot["balance_lookup"])
+    sku_positive_by_mst: dict[str, list[dict[str, Any]]] = tax_inv_snapshot["sku_positive_by_mst"]
+
+    def _fmt_qty(v: float) -> str:
+        r = round(float(v), 4)
+        return str(int(r)) if r == int(r) else f"{r:g}"
+
+    # Ưu tiên FIFO theo ngày đơn hàng cũ nhất trước
+    ordered = sorted(
+        groups,
+        key=lambda g: (
+            min(g.get("order_dates") or ["9999-12-31"]),
+            g.get("company_code") or "ZZZ",
+            g.get("group_key") or "",
+        ),
+    )
+
+    eligible: list[dict[str, Any]] = []
+    shortage: list[tuple[dict[str, Any], list[str]]] = []
+
+    for grp in ordered:
+        comp_mst = (grp.get("company_tax_code") or "").strip()
+        group_sku_needed: dict[tuple[str, str], float] = defaultdict(float)
+        group_sku_unit: dict[tuple[str, str], str] = {}
+
+        if comp_mst:
+            for it in grp.get("items") or []:
+                if not it.get("is_registered", True):
+                    continue
+                inv_sku_upper = (
+                    (it.get("product_code") or it.get("source_product_code") or "").strip().upper()
+                )
+                if not inv_sku_upper:
+                    continue
+                qty_val = round(float(it.get("quantity") or 0.0), 4)
+                if qty_val <= 0:
+                    continue
+                group_sku_needed[(comp_mst, inv_sku_upper)] += qty_val
+                group_sku_unit[(comp_mst, inv_sku_upper)] = str(it.get("unit_name") or "")
+
+        reasons: list[str] = []
+        for sku_key, total_needed in group_sku_needed.items():
+            avail_qty = round(float(tax_balance_lookup.get(sku_key, 0.0)), 4)
+            projected = round(avail_qty - total_needed, 4)
+            if projected < -1e-6:
+                inv_sku_upper = sku_key[1]
+                others = [
+                    f"{x['tax_code']} (+{_fmt_qty(x['balance_qty'])})"
+                    for x in sku_positive_by_mst.get(inv_sku_upper, [])
+                    if x["tax_code"] != comp_mst
+                ]
+                other_hint = f" | MST khác đang tồn: {', '.join(others[:2])}" if others else ""
+                reasons.append(
+                    f"Thiếu tồn thuế MST {comp_mst} - SP {inv_sku_upper}: "
+                    f"tồn {_fmt_qty(avail_qty)}, cần {_fmt_qty(total_needed)} "
+                    f"{group_sku_unit.get(sku_key, '')} (thiếu {_fmt_qty(abs(projected))}){other_hint}"
+                )
+
+        if reasons:
+            # All-or-Nothing: Không trừ tồn của nhóm bị loại để nhường tồn cho nhóm phía sau
+            shortage.append((grp, reasons))
+        else:
+            # Đủ tồn toàn bộ SKU -> trừ lũy kế và đưa vào danh sách xuất Excel
+            for sku_key, total_needed in group_sku_needed.items():
+                tax_balance_lookup[sku_key] = round(
+                    tax_balance_lookup.get(sku_key, 0.0) - total_needed, 4
+                )
+            eligible.append(grp)
+
+    return eligible, shortage

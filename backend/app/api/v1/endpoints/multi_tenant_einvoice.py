@@ -4529,6 +4529,338 @@ def export_dms_consolidated_invoices(
     )
 
 
+# Cache tạm cho các file Excel vừa xuất theo lô (giới hạn 40 lô gần nhất trong RAM)
+from collections import OrderedDict as _OrderedDict
+import uuid as _uuid
+
+_EXPORT_BATCH_FILE_CACHE: "_OrderedDict[str, tuple[bytes, str, str, int | None]]" = _OrderedDict()
+_EXPORT_BATCH_CACHE_MAX = 40
+
+
+def _store_export_batch_file(
+    batch_id: str,
+    content: bytes,
+    filename: str,
+    media_type: str,
+    distributor_id: int | None,
+) -> None:
+    _EXPORT_BATCH_FILE_CACHE[batch_id] = (content, filename, media_type, distributor_id)
+    _EXPORT_BATCH_FILE_CACHE.move_to_end(batch_id)
+    while len(_EXPORT_BATCH_FILE_CACHE) > _EXPORT_BATCH_CACHE_MAX:
+        _EXPORT_BATCH_FILE_CACHE.popitem(last=False)
+
+
+class RestoreCancelledInvoicesRequest(BaseModel):
+    invoice_ids: list[int] = Field(default_factory=list)
+    distributor_id: int | None = None
+
+
+@router.post("/dms-consolidation/export-batch")
+def export_dms_consolidated_invoices_batch(
+    payload: DmsConsolidationExportRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Xuất Excel hàng loạt theo tồn kho thuế (Two-Phase Allocation):
+    - Nhóm đủ tồn kho thuế -> xuất vào file Excel và lưu IssuedInvoice (status=ISSUED, provider_status=EXCEL_EXPORTED).
+    - Nhóm thiếu tồn kho thuế -> không đưa vào file, lưu IssuedInvoice (status=CANCELLED, provider_status=CANCELLED_TAX_STOCK).
+    """
+    from app.services.invoice_consolidation import (
+        allocate_groups_by_tax_stock,
+        consolidate_dms_orders_for_invoicing,
+        export_consolidated_groups,
+    )
+
+    if payload.from_date > payload.to_date:
+        raise HTTPException(status_code=400, detail="Từ ngày không được lớn hơn Đến ngày.")
+
+    _ensure_default_distributors_seeded(db)
+    effective_dist_id = _enforce_user_distributor_scope(current_user, payload.distributor_id)
+
+    # Xác định distributor_id ghi sổ (NOT NULL trên issued_invoices)
+    write_dist_id = effective_dist_id
+    if write_dist_id is None:
+        first_dist = db.scalar(select(Distributor.id).order_by(Distributor.id.asc()))
+        if first_dist is None:
+            raise HTTPException(status_code=400, detail="Chưa có Nhà phân phối nào trong hệ thống.")
+        write_dist_id = int(first_dist)
+
+    data = consolidate_dms_orders_for_invoicing(
+        db,
+        from_date=payload.from_date,
+        to_date=payload.to_date,
+        date_field=payload.date_field,
+        distributor_id=effective_dist_id,
+        company_id=payload.company_id,
+        supplier_code=payload.supplier_code,
+        default_vat_rate=payload.default_vat_rate,
+        exclude_invoiced=False,
+        only_delivered=payload.only_delivered,
+    )
+
+    wanted_keys = set(payload.group_keys)
+    # Chỉ xử lý các nhóm được chọn, hợp lệ và CHƯA xuất hóa đơn trước đó
+    candidate_groups = [
+        g
+        for g in data["groups"]
+        if g["group_key"] in wanted_keys
+        and g.get("is_valid")
+        and g.get("export_status") != "EXPORTED"
+    ]
+    if not candidate_groups:
+        raise HTTPException(
+            status_code=400,
+            detail="Không có nhóm hóa đơn hợp lệ (chưa xuất) nào khớp với lựa chọn.",
+        )
+
+    eligible_groups, shortage_groups = allocate_groups_by_tax_stock(
+        db,
+        candidate_groups,
+        distributor_id=effective_dist_id,
+    )
+
+    batch_id = _uuid.uuid4().hex[:16].upper()
+    now_utc = datetime.utcnow()
+    prov_code = (payload.provider or "VIETTEL").strip().upper()
+
+    # Dọn các bản ghi CANCELLED_TAX_STOCK cũ của cùng tập đơn hàng trong lô này (tránh trùng log)
+    all_batch_orders: set[str] = set()
+    for g in eligible_groups:
+        all_batch_orders.update(str(x).strip() for x in (g.get("order_numbers") or []) if x)
+    for g, _ in shortage_groups:
+        all_batch_orders.update(str(x).strip() for x in (g.get("order_numbers") or []) if x)
+
+    if all_batch_orders:
+        old_cancelled_stmt = select(IssuedInvoice).where(
+            IssuedInvoice.status == "CANCELLED",
+            IssuedInvoice.provider_status == "CANCELLED_TAX_STOCK",
+            IssuedInvoice.distributor_id == write_dist_id,
+        )
+        for old_inv in db.scalars(old_cancelled_stmt).all():
+            old_ords = {str(x).strip() for x in (old_inv.source_order_numbers or []) if x}
+            if old_ords and old_ords.intersection(all_batch_orders):
+                db.delete(old_inv)
+        db.flush()
+
+    exported_group_keys: list[str] = []
+    exported_total_payment = 0.0
+    cancelled_summary: list[dict[str, Any]] = []
+    cancelled_total_payment = 0.0
+
+    # 1. Tạo file Excel trước nếu có nhóm đủ tồn kho thuế (nếu lỗi template thì rollback sạch)
+    filename: str | None = None
+    has_file = False
+    if eligible_groups:
+        try:
+            buf, filename, media_type = export_consolidated_groups(
+                eligible_groups,
+                provider=prov_code,
+                custom_note=payload.custom_note,
+                split_by_company=payload.split_by_company,
+            )
+        except (ValueError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _store_export_batch_file(
+            batch_id=batch_id,
+            content=buf.getvalue(),
+            filename=filename,
+            media_type=media_type,
+            distributor_id=effective_dist_id,
+        )
+        has_file = True
+
+    # 2. Ghi nhận IssuedInvoice cho các nhóm XUẤT EXCEL THÀNH CÔNG
+    for idx, grp in enumerate(eligible_groups, start=1):
+        ord_nums = list(grp.get("order_numbers") or [])
+        cust_codes = list(grp.get("customer_codes") or [])
+        suppliers = list(grp.get("suppliers") or [])
+        inv_rec = IssuedInvoice(
+            distributor_id=write_dist_id,
+            provider=prov_code,
+            invoice_template_code="1/001",
+            invoice_series="EXCEL",
+            invoice_number=f"XL-{batch_id[:6]}-{idx:03d}",
+            transaction_id=batch_id,
+            status="ISSUED",
+            provider_status="EXCEL_EXPORTED",
+            seller_company_id=grp.get("company_id"),
+            seller_tax_code=grp.get("company_tax_code") or None,
+            invoice_type="ORIGINAL",
+            supplier_code=suppliers[0] if suppliers else None,
+            source_order_numbers=ord_nums,
+            buyer_code=cust_codes[0] if cust_codes else None,
+            buyer_name=str(grp.get("buyer_name") or "Khách lẻ")[:255],
+            buyer_legal_name=str(grp.get("buyer_name") or "")[:255] or None,
+            buyer_tax_code=(grp.get("buyer_tax_code") or grp.get("buyer_citizen_id") or None),
+            buyer_address=(str(grp.get("buyer_address") or "")[:255] or None),
+            buyer_email=(str(grp.get("buyer_email") or "")[:120] or None),
+            payment_method="CK" if grp.get("require_bank_transfer") else "TM/CK",
+            subtotal_before_tax=round(float(grp.get("subtotal_before_tax") or 0.0), 2),
+            discount_amount=0.0,
+            vat_rate=float(payload.default_vat_rate),
+            vat_amount=round(float(grp.get("vat_amount") or 0.0), 2),
+            total_payment=round(float(grp.get("total_payment") or 0.0), 2),
+            note=payload.custom_note.strip() or f"Xuất Excel mẫu {prov_code} (Lô {batch_id})",
+            issued_by=getattr(current_user, "username", None),
+            issued_at=now_utc,
+        )
+        db.add(inv_rec)
+        db.flush()
+
+        for line_idx, it in enumerate(grp.get("items") or [], start=1):
+            db.add(
+                IssuedInvoiceItem(
+                    invoice_id=inv_rec.id,
+                    line_number=line_idx,
+                    item_type="PROMOTION" if it.get("is_promo") else "NORMAL",
+                    product_code=str(it.get("product_code") or "")[:80],
+                    product_name=str(it.get("product_name") or "Hàng hóa")[:255],
+                    unit_name=str(it.get("unit_name") or "Đơn vị")[:50],
+                    quantity=float(it.get("quantity") or 0.0),
+                    unit_price=round(float(it.get("unit_price") or 0.0), 2),
+                    discount_rate=0.0,
+                    discount_amount=round(float(it.get("discount_amount") or 0.0), 2),
+                    amount_before_tax=round(float(it.get("amount_before_tax") or 0.0), 2),
+                    vat_rate=float(it.get("vat_rate") or 0.0),
+                    vat_amount=round(float(it.get("vat_amount") or 0.0), 2),
+                    total_amount=round(float(it.get("total_amount") or 0.0), 2),
+                    source_order_number=ord_nums[0] if ord_nums else None,
+                    source_sku=str(it.get("source_product_code") or "")[:80] or None,
+                    source_quantity=float(it.get("source_quantity") or it.get("quantity") or 0.0),
+                    source_unit=str(it.get("source_unit") or it.get("unit_name") or "")[:50] or None,
+                    conversion_ratio=str(it.get("conversion_ratio") or "")[:30] or None,
+                )
+            )
+        exported_group_keys.append(str(grp["group_key"]))
+        exported_total_payment += float(grp.get("total_payment") or 0.0)
+
+    # 3. Ghi nhận trạng thái ĐÃ HỦY (Thiếu tồn kho thuế) cho các nhóm không đủ tồn
+    for grp, reasons in shortage_groups:
+        ord_nums = list(grp.get("order_numbers") or [])
+        cust_codes = list(grp.get("customer_codes") or [])
+        suppliers = list(grp.get("suppliers") or [])
+        reason_text = "; ".join(reasons)
+        cancel_rec = IssuedInvoice(
+            distributor_id=write_dist_id,
+            provider=prov_code,
+            invoice_template_code="1/001",
+            invoice_series="EXCEL",
+            invoice_number=None,
+            transaction_id=batch_id,
+            status="CANCELLED",
+            provider_status="CANCELLED_TAX_STOCK",
+            provider_error=reason_text,
+            seller_company_id=grp.get("company_id"),
+            seller_tax_code=grp.get("company_tax_code") or None,
+            invoice_type="ORIGINAL",
+            supplier_code=suppliers[0] if suppliers else None,
+            source_order_numbers=ord_nums,
+            buyer_code=cust_codes[0] if cust_codes else None,
+            buyer_name=str(grp.get("buyer_name") or "Khách lẻ")[:255],
+            buyer_legal_name=str(grp.get("buyer_name") or "")[:255] or None,
+            buyer_tax_code=(grp.get("buyer_tax_code") or grp.get("buyer_citizen_id") or None),
+            buyer_address=(str(grp.get("buyer_address") or "")[:255] or None),
+            payment_method="CK" if grp.get("require_bank_transfer") else "TM/CK",
+            subtotal_before_tax=round(float(grp.get("subtotal_before_tax") or 0.0), 2),
+            discount_amount=0.0,
+            vat_rate=float(payload.default_vat_rate),
+            vat_amount=round(float(grp.get("vat_amount") or 0.0), 2),
+            total_payment=round(float(grp.get("total_payment") or 0.0), 2),
+            note=f"Hủy xuất Excel do thiếu tồn kho thuế (Lô {batch_id})",
+            issued_by=getattr(current_user, "username", None),
+            issued_at=now_utc,
+        )
+        db.add(cancel_rec)
+        cancelled_total_payment += float(grp.get("total_payment") or 0.0)
+        cancelled_summary.append(
+            {
+                "group_key": str(grp["group_key"]),
+                "buyer_name": str(grp.get("buyer_name") or ""),
+                "company_code": str(grp.get("company_code") or ""),
+                "total_payment": round(float(grp.get("total_payment") or 0.0), 2),
+                "reasons": reasons,
+            }
+        )
+
+    db.commit()
+
+    return {
+        "batch_id": batch_id,
+        "has_file": has_file,
+        "filename": filename,
+        "provider": prov_code,
+        "exported_count": len(eligible_groups),
+        "cancelled_count": len(shortage_groups),
+        "exported_total_payment": round(exported_total_payment, 2),
+        "cancelled_total_payment": round(cancelled_total_payment, 2),
+        "exported_group_keys": exported_group_keys,
+        "cancelled_groups": cancelled_summary,
+    }
+
+
+@router.get("/dms-consolidation/export-batch/{batch_id}/download")
+def download_dms_export_batch_file(
+    batch_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Tải file Excel vừa tạo từ lô xuất export-batch."""
+    entry = _EXPORT_BATCH_FILE_CACHE.get(batch_id.strip().upper())
+    if entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail="File xuất Excel đã hết hạn trong bộ nhớ tạm. Vui lòng thực hiện xuất lại nếu cần.",
+        )
+    content, filename, media_type, dist_id = entry
+    if dist_id is not None:
+        _enforce_user_distributor_scope(current_user, dist_id)
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
+    )
+
+
+@router.post("/dms-consolidation/restore-cancelled")
+def restore_cancelled_tax_stock_invoices(
+    payload: RestoreCancelledInvoicesRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Khôi phục các nhóm hóa đơn bị Đã hủy (Thiếu tồn thuế) về trạng thái Chờ xuất để xuất bù khi đã có tồn kho thuế."""
+    effective_dist_id = _enforce_user_distributor_scope(current_user, payload.distributor_id)
+    ids = [int(i) for i in payload.invoice_ids if i]
+    if not ids:
+        raise HTTPException(status_code=400, detail="Chưa chọn hóa đơn cần khôi phục.")
+
+    stmt = select(IssuedInvoice).where(
+        IssuedInvoice.id.in_(ids),
+        IssuedInvoice.status == "CANCELLED",
+        IssuedInvoice.provider_status == "CANCELLED_TAX_STOCK",
+    )
+    if effective_dist_id is not None:
+        stmt = stmt.where(IssuedInvoice.distributor_id == effective_dist_id)
+
+    records = db.scalars(stmt).all()
+    if not records:
+        raise HTTPException(
+            status_code=404,
+            detail="Không tìm thấy bản ghi Đã hủy (Thiếu tồn thuế) hợp lệ để khôi phục.",
+        )
+
+    restored_count = len(records)
+    for rec in records:
+        db.delete(rec)
+    db.commit()
+
+    return {
+        "restored_count": restored_count,
+        "message": f"Đã khôi phục {restored_count} nhóm hóa đơn về trạng thái Chờ xuất.",
+    }
+
+
 class GdtSoldInvoiceSyncRequest(BaseModel):
     distributor_id: int | None = None
     tax_credential_id: int

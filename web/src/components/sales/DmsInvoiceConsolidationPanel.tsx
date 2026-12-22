@@ -17,6 +17,7 @@ import {
   Loader2,
   Package,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   Users,
   X,
@@ -61,6 +62,15 @@ interface ConsolidatedGroup {
   warnings?: string[];
   missing_flags: string[];
   require_bank_transfer?: boolean;
+  export_status?: "PENDING" | "EXPORTED" | "CANCELLED_TAX_STOCK";
+  export_invoice_id?: number | null;
+  export_invoice_number?: string | null;
+  export_provider?: string | null;
+  export_provider_status?: string | null;
+  export_cancel_reason?: string | null;
+  exported_at?: string | null;
+  has_tax_stock_shortage?: boolean;
+  tax_shortage_reasons?: string[];
   company_invoice_item_mode?: string;
   allocation_source?: "BY_PRODUCT" | "BY_CUSTOMER" | "HYBRID" | "UNASSIGNED";
   company_id: number | null;
@@ -157,6 +167,11 @@ interface ConsolidationResponse {
     total_groups: number;
     valid_groups: number;
     invalid_groups: number;
+    exported_groups?: number;
+    cancelled_tax_stock_groups?: number;
+    pending_groups?: number;
+    ready_with_tax_stock_groups?: number;
+    shortage_pending_groups?: number;
     total_orders: number;
     total_customers: number;
     total_before_tax: number;
@@ -206,10 +221,14 @@ export default function DmsInvoiceConsolidationPanel({
   const [companyId, setCompanyId] = useState<string>("ALL");
   const [supplierCode, setSupplierCode] = useState<string>("ALL");
   const [vatRate, setVatRate] = useState<number>(8);
-  const [excludeInvoiced, setExcludeInvoiced] = useState<boolean>(true);
+  const [excludeInvoiced, setExcludeInvoiced] = useState<boolean>(false);
   const [deliveryFilterMode, setDeliveryFilterMode] = useState<"AUTO" | "DELIVERED" | "ALL">("AUTO");
   const [validityFilter, setValidityFilter] = useState<"ALL" | "VALID" | "INVALID">("ALL");
+  const [exportStatusFilter, setExportStatusFilter] = useState<
+    "ALL" | "PENDING" | "EXPORTED" | "CANCELLED_TAX_STOCK"
+  >("ALL");
   const [missingFlagFilter, setMissingFlagFilter] = useState<string>("ALL");
+  const [restoringIds, setRestoringIds] = useState<Record<number, boolean>>({});
 
   const [companyOptions, setCompanyOptions] = useState<CompanySummaryOption[]>([]);
   const [supplierOptions, setSupplierOptions] = useState<string[]>(["VINAMILK"]);
@@ -295,8 +314,12 @@ export default function DmsInvoiceConsolidationPanel({
       }
       const typed = payload as ConsolidationResponse;
       setData(typed);
-      // Tự động tích chọn tất cả các nhóm hợp lệ để kế toán có thể xuất nhanh
-      setSelectedKeys(typed.groups.filter((g) => g.is_valid).map((g) => g.group_key));
+      // Tự động tích chọn tất cả các nhóm hợp lệ đang Chờ xuất (không tích nhóm đã xuất / đã hủy)
+      setSelectedKeys(
+        typed.groups
+          .filter((g) => g.is_valid && (g.export_status || "PENDING") === "PENDING")
+          .map((g) => g.group_key),
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Lỗi khi tổng hợp đơn hàng DMS.");
     } finally {
@@ -361,20 +384,54 @@ export default function DmsInvoiceConsolidationPanel({
     let list = data.groups;
     if (validityFilter === "VALID") list = list.filter((g) => g.is_valid);
     else if (validityFilter === "INVALID") list = list.filter((g) => !g.is_valid);
+    if (exportStatusFilter !== "ALL") {
+      list = list.filter((g) => (g.export_status || "PENDING") === exportStatusFilter);
+    }
     if (missingFlagFilter !== "ALL") {
       list = list.filter((g) => (g.missing_flags || []).includes(missingFlagFilter));
     }
     return list;
-  }, [data, validityFilter, missingFlagFilter]);
+  }, [data, validityFilter, exportStatusFilter, missingFlagFilter]);
 
   const validGroups = useMemo(
-    () => (data ? data.groups.filter((g) => g.is_valid) : []),
+    () =>
+      data
+        ? data.groups.filter((g) => g.is_valid && (g.export_status || "PENDING") === "PENDING")
+        : [],
     [data],
   );
 
   const selectedGroups = useMemo(
-    () => (data ? data.groups.filter((g) => selectedKeys.includes(g.group_key) && g.is_valid) : []),
+    () =>
+      data
+        ? data.groups.filter(
+            (g) =>
+              selectedKeys.includes(g.group_key) &&
+              g.is_valid &&
+              (g.export_status || "PENDING") === "PENDING",
+          )
+        : [],
     [data, selectedKeys],
+  );
+
+  const selectedReadyGroups = useMemo(
+    () => selectedGroups.filter((g) => !g.has_tax_stock_shortage),
+    [selectedGroups],
+  );
+
+  const selectedShortageGroups = useMemo(
+    () => selectedGroups.filter((g) => Boolean(g.has_tax_stock_shortage)),
+    [selectedGroups],
+  );
+
+  const selectedReadyTotalPayment = useMemo(
+    () => selectedReadyGroups.reduce((sum, g) => sum + g.total_payment, 0),
+    [selectedReadyGroups],
+  );
+
+  const selectedShortageTotalPayment = useMemo(
+    () => selectedShortageGroups.reduce((sum, g) => sum + g.total_payment, 0),
+    [selectedShortageGroups],
   );
 
   const selectedCompaniesCount = useMemo(() => {
@@ -407,14 +464,14 @@ export default function DmsInvoiceConsolidationPanel({
 
   async function handleExportFile() {
     if (selectedGroups.length === 0) {
-      setExportError("Chưa có nhóm hóa đơn hợp lệ nào được chọn.");
+      setExportError("Chưa có nhóm hóa đơn hợp lệ (chờ xuất) nào được chọn.");
       return;
     }
     setExporting(true);
     setExportError("");
     setMessage("");
     try {
-      const res = await apiFetch(`${API_URL}/einvoice/dms-consolidation/export`, {
+      const res = await apiFetch(`${API_URL}/einvoice/dms-consolidation/export-batch`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -425,7 +482,7 @@ export default function DmsInvoiceConsolidationPanel({
           company_id: companyId !== "ALL" ? Number(companyId) : null,
           supplier_code: supplierCode !== "ALL" ? supplierCode : null,
           default_vat_rate: vatRate,
-          exclude_invoiced: excludeInvoiced,
+          exclude_invoiced: false,
           only_delivered:
             deliveryFilterMode === "DELIVERED"
               ? true
@@ -438,35 +495,94 @@ export default function DmsInvoiceConsolidationPanel({
           split_by_company: splitByCompany,
         }),
       });
+      const result = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.detail || "Không thể xuất file hóa đơn điện tử.");
+        throw new Error(result.detail || "Không thể xuất file hóa đơn điện tử.");
       }
 
-      const disp = res.headers.get("Content-Disposition") || "";
-      const match = disp.match(/filename="?([^"]+)"?/i);
-      const ext = provider === "VIETTEL" ? "xls" : "xlsx";
-      const fallbackName = `HD_${provider}_${fromDate}_${toDate}.${selectedCompaniesCount > 1 && splitByCompany ? "zip" : ext}`;
-      const filename = match?.[1] || fallbackName;
+      const exportedCount = Number(result.exported_count || 0);
+      const cancelledCount = Number(result.cancelled_count || 0);
+      const batchId = String(result.batch_id || "");
 
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
+      if (result.has_file && batchId) {
+        const dlRes = await apiFetch(
+          `${API_URL}/einvoice/dms-consolidation/export-batch/${encodeURIComponent(batchId)}/download`,
+        );
+        if (!dlRes.ok) {
+          throw new Error("Đã chốt trạng thái xuất nhưng không thể tải file Excel.");
+        }
+        const disp = dlRes.headers.get("Content-Disposition") || "";
+        const match = disp.match(/filename="?([^"]+)"?/i);
+        const ext = provider === "VIETTEL" ? "xls" : "xlsx";
+        const fallbackName =
+          String(result.filename || "") ||
+          `HD_${provider}_${fromDate}_${toDate}.${selectedCompaniesCount > 1 && splitByCompany ? "zip" : ext}`;
+        const filename = match?.[1] || fallbackName;
 
-      setMessage(
-        `Đã xuất thành công ${selectedGroups.length} nhóm hóa đơn (${filename}) theo mẫu ${provider}.`,
-      );
+        const blob = await dlRes.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+      }
+
       setExportModalOpen(false);
+      // Tắt ẩn đơn đã xuất để kế toán thấy ngay cả 2 trạng thái Đã xuất & Đã hủy trên bảng
+      if (excludeInvoiced) {
+        setExcludeInvoiced(false);
+      } else {
+        await fetchConsolidation();
+      }
+      const summaryParts: string[] = [];
+      if (exportedCount > 0) {
+        summaryParts.push(
+          `Đã xuất Excel thành công ${exportedCount} hóa đơn (${formatNumber(Number(result.exported_total_payment || 0))}) → trạng thái "Đã xuất hóa đơn"`,
+        );
+      }
+      if (cancelledCount > 0) {
+        summaryParts.push(
+          `${cancelledCount} hóa đơn thiếu tồn kho thuế → chuyển trạng thái "Đã hủy (Thiếu tồn thuế)"`,
+        );
+      }
+      setMessage(summaryParts.join(" · ") || "Đã hoàn tất xử lý đợt xuất Excel HĐĐT.");
     } catch (err) {
       setExportError(err instanceof Error ? err.message : "Lỗi khi xuất file HĐĐT.");
     } finally {
       setExporting(false);
+    }
+  }
+
+  async function handleRestoreCancelled(invoiceId: number) {
+    setRestoringIds((prev) => ({ ...prev, [invoiceId]: true }));
+    setError("");
+    setMessage("");
+    try {
+      const res = await apiFetch(`${API_URL}/einvoice/dms-consolidation/restore-cancelled`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          invoice_ids: [invoiceId],
+          distributor_id: distributorId,
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.detail || "Không thể khôi phục hóa đơn.");
+      }
+      await fetchConsolidation();
+      setMessage(payload.message || "Đã khôi phục hóa đơn về trạng thái Chờ xuất.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Lỗi khi khôi phục hóa đơn.");
+    } finally {
+      setRestoringIds((prev) => {
+        const next = { ...prev };
+        delete next[invoiceId];
+        return next;
+      });
     }
   }
 
@@ -964,11 +1080,46 @@ export default function DmsInvoiceConsolidationPanel({
       {/* Bảng kết quả tổng hợp & gom nhóm */}
       <div className="border border-slate-400 bg-white shadow-sm">
         <div className="border-b border-sky-100 bg-sky-50/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Layers size={15} className="text-sky-700" />
             <span className="text-[11px] font-bold uppercase text-sky-900">
               Danh sách Hóa đơn đã gom tự động ({visibleGroups.length})
             </span>
+            <div className="flex flex-wrap items-center gap-1 ml-1">
+              {(
+                [
+                  ["ALL", `Tất cả (${data?.summary.total_groups ?? 0})`, "bg-[#14263d] text-white"],
+                  [
+                    "PENDING",
+                    `Chờ xuất (${data?.summary.pending_groups ?? 0})`,
+                    "bg-sky-700 text-white",
+                  ],
+                  [
+                    "EXPORTED",
+                    `Đã xuất HĐ (${data?.summary.exported_groups ?? 0})`,
+                    "bg-emerald-700 text-white",
+                  ],
+                  [
+                    "CANCELLED_TAX_STOCK",
+                    `Đã hủy - Thiếu tồn thuế (${data?.summary.cancelled_tax_stock_groups ?? 0})`,
+                    "bg-red-700 text-white",
+                  ],
+                ] as const
+              ).map(([k, lbl, activeCls]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setExportStatusFilter(k)}
+                  className={`rounded px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                    exportStatusFilter === k
+                      ? activeCls
+                      : "bg-white border border-slate-300 text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="flex items-center gap-2">
             <span className="text-[11px] text-slate-600">
@@ -1030,12 +1181,13 @@ export default function DmsInvoiceConsolidationPanel({
                 <th className="px-2.5 py-2 text-right">Thuế GTGT</th>
                 <th className="px-2.5 py-2 text-right">Tổng cộng</th>
                 <th className="px-2.5 py-2">Trạng thái kiểm tra</th>
+                <th className="px-2.5 py-2">Trạng thái xuất HĐ</th>
               </tr>
             </thead>
             <tbody>
               {loading && (
                 <tr>
-                  <td colSpan={12} className="px-4 py-8 text-center text-xs text-slate-500">
+                  <td colSpan={13} className="px-4 py-8 text-center text-xs text-slate-500">
                     <Loader2 size={18} className="animate-spin inline mr-2 text-sky-600" />
                     Đang tổng hợp và gom nhóm đơn hàng DMS...
                   </td>
@@ -1043,7 +1195,7 @@ export default function DmsInvoiceConsolidationPanel({
               )}
               {!loading && visibleGroups.length === 0 && (
                 <tr>
-                  <td colSpan={12} className="px-4 py-8 text-center text-xs text-slate-500">
+                  <td colSpan={13} className="px-4 py-8 text-center text-xs text-slate-500">
                     Không có đơn hàng DMS nào trong khoảng ngày {fromDate} → {toDate}.
                   </td>
                 </tr>
@@ -1051,13 +1203,19 @@ export default function DmsInvoiceConsolidationPanel({
               {!loading &&
                 visibleGroups.map((grp) => {
                   const isExpanded = Boolean(expandedKeys[grp.group_key]);
-                  const isChecked = selectedKeys.includes(grp.group_key);
+                  const expStatus = grp.export_status || "PENDING";
+                  const canSelect = grp.is_valid && expStatus === "PENDING";
+                  const isChecked = selectedKeys.includes(grp.group_key) && canSelect;
                   return (
                     <Fragment key={grp.group_key}>
                       <tr
                         onClick={() => toggleExpand(grp.group_key)}
                         className={`invoice-consolidation-group-row border-b border-slate-100 text-xs cursor-pointer transition-colors ${
-                          !grp.is_valid
+                          expStatus === "EXPORTED"
+                            ? "bg-emerald-50/45 hover:bg-emerald-50/80"
+                            : expStatus === "CANCELLED_TAX_STOCK"
+                            ? "bg-red-50/50 hover:bg-red-50/80"
+                            : !grp.is_valid
                             ? "invoice-row-invalid bg-red-50/40 hover:bg-red-50/70"
                             : "invoice-row-valid even:bg-amber-50/40 hover:bg-sky-50/50"
                         }`}
@@ -1068,10 +1226,14 @@ export default function DmsInvoiceConsolidationPanel({
                         >
                           <input
                             type="checkbox"
-                            disabled={!grp.is_valid}
-                            checked={isChecked && grp.is_valid}
+                            disabled={!canSelect}
+                            checked={isChecked}
                             title={
-                              grp.is_valid
+                              expStatus === "EXPORTED"
+                                ? "Nhóm hóa đơn này đã xuất hóa đơn"
+                                : expStatus === "CANCELLED_TAX_STOCK"
+                                ? "Nhóm hóa đơn đang ở trạng thái Đã hủy (Thiếu tồn thuế). Bấm Khôi phục để xuất lại."
+                                : grp.is_valid
                                 ? "Chọn xuất hóa đơn này"
                                 : "Chưa đủ thông tin đăng ký (Khách hàng / Công ty QL / Sản phẩm)"
                             }
@@ -1218,11 +1380,73 @@ export default function DmsInvoiceConsolidationPanel({
                             )}
                           </div>
                         </td>
+                        <td
+                          className="px-2.5 py-2 whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {expStatus === "EXPORTED" ? (
+                            <div className="flex flex-col gap-0.5">
+                              <span className="inline-flex w-fit items-center gap-1 rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                                <CheckCircle2 size={11} /> Đã xuất hóa đơn
+                              </span>
+                              <span className="text-[9px] text-slate-500">
+                                {grp.export_provider_status === "EXCEL_EXPORTED"
+                                  ? `Excel ${grp.export_provider || ""}`
+                                  : grp.export_provider || "HĐĐT"}
+                                {grp.export_invoice_number ? ` · ${grp.export_invoice_number}` : ""}
+                              </span>
+                            </div>
+                          ) : expStatus === "CANCELLED_TAX_STOCK" ? (
+                            <div className="flex flex-col gap-1">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  title={grp.export_cancel_reason || "Thiếu tồn kho thuế khi xuất Excel"}
+                                  className="inline-flex w-fit items-center gap-1 rounded border border-red-300 bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-800"
+                                >
+                                  <AlertTriangle size={11} /> Đã hủy
+                                </span>
+                                {grp.export_invoice_id && (
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(restoringIds[grp.export_invoice_id])}
+                                    onClick={() => void handleRestoreCancelled(grp.export_invoice_id!)}
+                                    title="Khôi phục về Chờ xuất để xuất bù khi đã có hóa đơn đầu vào"
+                                    className="inline-flex items-center gap-0.5 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[9px] font-semibold text-slate-700 hover:bg-sky-50 hover:border-sky-400 hover:text-sky-800 disabled:opacity-50"
+                                  >
+                                    {restoringIds[grp.export_invoice_id] ? (
+                                      <Loader2 size={9} className="animate-spin" />
+                                    ) : (
+                                      <RotateCcw size={9} />
+                                    )}
+                                    Khôi phục
+                                  </button>
+                                )}
+                              </div>
+                              <span
+                                title={grp.export_cancel_reason || undefined}
+                                className="max-w-[175px] truncate text-[9px] text-red-700"
+                              >
+                                Thiếu tồn kho thuế
+                              </span>
+                            </div>
+                          ) : grp.has_tax_stock_shortage ? (
+                            <span
+                              title={(grp.tax_shortage_reasons || []).join("\n")}
+                              className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
+                            >
+                              <AlertTriangle size={10} /> Chờ xuất (Thiếu tồn thuế)
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                              Chờ xuất
+                            </span>
+                          )}
+                        </td>
                       </tr>
 
                       {isExpanded && (
                         <tr className="bg-slate-50/90 border-b border-slate-200">
-                          <td colSpan={12} className="px-4 py-3 space-y-2.5">
+                          <td colSpan={13} className="px-4 py-3 space-y-2.5">
                             {(!grp.is_valid || (grp.warnings && grp.warnings.length > 0)) && (
                               <div
                                 className={`grid gap-2.5 ${
@@ -1557,9 +1781,9 @@ export default function DmsInvoiceConsolidationPanel({
             </div>
 
             <div className="p-3.5 space-y-3">
-              <div className="rounded border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900 space-y-0.5">
+              <div className="rounded border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900 space-y-1">
                 <p>
-                  Đang xuất <strong>{selectedGroups.length} nhóm hóa đơn hợp lệ</strong>{" "}
+                  Tổng lựa chọn: <strong>{selectedGroups.length} nhóm hóa đơn hợp lệ</strong>{" "}
                   ({selectedCompaniesCount} Công ty quản lý) — Tổng thanh toán:{" "}
                   <strong>{formatNumber(selectedTotalPayment)}</strong>
                 </p>
@@ -1567,6 +1791,78 @@ export default function DmsInvoiceConsolidationPanel({
                   <p className="text-[11px] text-sky-700">Phạm vi NPP: {distributorLabel}</p>
                 )}
               </div>
+
+              {/* Dự kiến phân bổ theo tồn kho thuế (Dry-run Preview) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="rounded border border-emerald-300 bg-emerald-50/80 px-2.5 py-2 text-emerald-900">
+                  <div className="flex items-center gap-1.5 font-bold text-[11px] uppercase">
+                    <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
+                    Đủ tồn thuế → Xuất Excel
+                  </div>
+                  <p className="mt-0.5 text-sm font-bold text-emerald-800">
+                    {selectedReadyGroups.length} hóa đơn{" "}
+                    <span className="text-[11px] font-normal">
+                      ({formatNumber(selectedReadyTotalPayment)})
+                    </span>
+                  </p>
+                  <p className="text-[10px] text-emerald-700 mt-0.5">
+                    Sẽ đưa vào file Excel &amp; chuyển trạng thái <strong>Đã xuất hóa đơn</strong>.
+                  </p>
+                </div>
+
+                <div
+                  className={`rounded border px-2.5 py-2 ${
+                    selectedShortageGroups.length > 0
+                      ? "border-red-300 bg-red-50/80 text-red-900"
+                      : "border-slate-200 bg-slate-50 text-slate-600"
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-bold text-[11px] uppercase">
+                    <AlertTriangle
+                      size={13}
+                      className={
+                        selectedShortageGroups.length > 0
+                          ? "text-red-600 shrink-0"
+                          : "text-slate-400 shrink-0"
+                      }
+                    />
+                    Thiếu tồn thuế → Đã hủy
+                  </div>
+                  <p className="mt-0.5 text-sm font-bold">
+                    {selectedShortageGroups.length} hóa đơn{" "}
+                    <span className="text-[11px] font-normal">
+                      ({formatNumber(selectedShortageTotalPayment)})
+                    </span>
+                  </p>
+                  <p className="text-[10px] mt-0.5 opacity-90">
+                    {selectedShortageGroups.length > 0
+                      ? 'Không đưa vào Excel, chuyển trạng thái "Đã hủy" (có thể Khôi phục khi có tồn).'
+                      : "Tất cả hóa đơn đã chọn đều đảm bảo tồn kho thuế."}
+                  </p>
+                </div>
+              </div>
+
+              {selectedShortageGroups.length > 0 && (
+                <div className="max-h-28 overflow-y-auto rounded border border-red-200 bg-red-50/50 px-2.5 py-1.5 text-[10px] text-red-800 space-y-1">
+                  <p className="font-bold">
+                    Danh sách hóa đơn sẽ chuyển "Đã hủy" do thiếu tồn kho thuế ({selectedShortageGroups.length}):
+                  </p>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    {selectedShortageGroups.slice(0, 8).map((g) => (
+                      <li key={g.group_key}>
+                        <strong>{g.buyer_name}</strong> ({g.company_code}) —{" "}
+                        {(g.tax_shortage_reasons && g.tax_shortage_reasons[0]) ||
+                          "Thiếu tồn kho thuế"}
+                      </li>
+                    ))}
+                    {selectedShortageGroups.length > 8 && (
+                      <li className="italic">
+                        ...và {selectedShortageGroups.length - 8} hóa đơn khác.
+                      </li>
+                    )}
+                  </ul>
+                </div>
+              )}
 
               <div>
                 <label className="text-[10px] font-semibold text-slate-600 block mb-1">
@@ -1648,7 +1944,11 @@ export default function DmsInvoiceConsolidationPanel({
                   className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
                 >
                   {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
-                  {exporting ? "Đang tạo file..." : `Tải file mẫu ${provider}`}
+                  {exporting
+                    ? "Đang xử lý & tạo file..."
+                    : selectedReadyGroups.length > 0
+                    ? `Xuất ${selectedReadyGroups.length} HĐ mẫu ${provider}`
+                    : `Chốt Đã hủy (${selectedShortageGroups.length} HĐ thiếu tồn)`}
                 </button>
               </div>
             </div>

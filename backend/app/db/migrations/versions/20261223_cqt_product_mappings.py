@@ -118,7 +118,7 @@ def ensure_cqt_product_mappings_schema(bind) -> None:
                     INSERT INTO cqt_product_mappings (
                         distributor_id, company_id, cqt_sku, cqt_name, cqt_unit, supplier,
                         vat_rate, cost_price, invoice_product_id, conversion_num, conversion_den,
-                        is_primary, status, created_at, updated_at
+                        is_primary, total_purchased_qty, status, created_at, updated_at
                     )
                     SELECT DISTINCT ON (UPPER(TRIM(p.sku)))
                         NULL,
@@ -133,6 +133,7 @@ def ensure_cqt_product_mappings_schema(bind) -> None:
                         1,
                         1,
                         FALSE,
+                        0,
                         COALESCE(p.status, 'active'),
                         COALESCE(p.created_at, NOW()),
                         NOW()

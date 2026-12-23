@@ -5,7 +5,7 @@ from typing import List
 
 from app.core.database import get_db
 from app.models.supplier_dictionary import SupplierDictionary
-from app.models.product import Product
+from app.models.product import DistributorProduct, Product
 from app.schemas.supplier_dictionary import (
     SupplierDictionaryCreate,
     SupplierDictionaryUpdate,
@@ -99,9 +99,10 @@ def update_supplier_dictionary(dict_id: int, payload: SupplierDictionaryUpdate, 
     if payload.is_active is not None:
         obj.is_active = payload.is_active
 
-    # Nếu đổi standard_name, cập nhật luôn sang bảng products
+    # Nếu đổi standard_name, cập nhật luôn sang bảng products và distributor_products
     if payload.standard_name is not None and payload.standard_name != old_name:
         db.query(Product).filter(Product.supplier == old_name).update({"supplier": obj.standard_name})
+        db.query(DistributorProduct).filter(DistributorProduct.supplier == old_name).update({"supplier": obj.standard_name})
 
     db.commit()
     db.refresh(obj)

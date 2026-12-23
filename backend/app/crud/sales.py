@@ -6,7 +6,7 @@ from datetime import datetime
 from app.core.sequence import next_document_code
 from app.models.customer import Customer
 from app.models.inventory import Warehouse
-from app.models.product import Product
+from app.models.product import DistributorProduct
 from app.models.sales import SalesOrder, SalesOrderItem
 from app.schemas.sales import SalesOrderCreate
 
@@ -37,8 +37,8 @@ def create(db: Session, obj_in: SalesOrderCreate, employee_id: Optional[int] = N
 
     products = {
         product.id: product
-        for product in db.query(Product)
-        .filter(Product.id.in_({item.product_id for item in obj_in.items}))
+        for product in db.query(DistributorProduct)
+        .filter(DistributorProduct.id.in_({item.product_id for item in obj_in.items}))
         .all()
     }
     if len(products) != len({item.product_id for item in obj_in.items}):
@@ -125,21 +125,21 @@ sales_order = SalesOrderCRUD()
 def get_product_summary_by_customer(db: Session, from_date: Optional[datetime] = None, to_date: Optional[datetime] = None):
     from sqlalchemy import func
     from app.models.customer import Customer
-    from app.models.product import Product
+    from app.models.product import DistributorProduct
 
     stmt = select(
         Customer.id.label("customer_id"),
         Customer.code.label("customer_code"),
         Customer.name.label("customer_name"),
-        Product.id.label("product_id"),
-        Product.sku.label("product_sku"),
-        Product.name.label("product_name"),
+        DistributorProduct.id.label("product_id"),
+        DistributorProduct.distributor_sku.label("product_sku"),
+        DistributorProduct.distributor_product_name.label("product_name"),
         func.sum(SalesOrderItem.quantity).label("total_quantity"),
         func.sum(SalesOrderItem.line_total).label("total_amount")
     ).select_from(SalesOrderItem) \
      .join(SalesOrder, SalesOrder.id == SalesOrderItem.order_id) \
      .join(Customer, Customer.id == SalesOrder.customer_id) \
-     .join(Product, Product.id == SalesOrderItem.product_id)
+     .join(DistributorProduct, DistributorProduct.id == SalesOrderItem.product_id)
 
     if from_date:
         stmt = stmt.where(SalesOrder.created_at >= from_date)
@@ -148,8 +148,8 @@ def get_product_summary_by_customer(db: Session, from_date: Optional[datetime] =
 
     stmt = stmt.group_by(
         Customer.id, Customer.code, Customer.name,
-        Product.id, Product.sku, Product.name
-    ).order_by(Customer.code, Product.sku)
+        DistributorProduct.id, DistributorProduct.distributor_sku, DistributorProduct.distributor_product_name
+    ).order_by(Customer.code, DistributorProduct.distributor_sku)
 
     result = db.execute(stmt).all()
     return result

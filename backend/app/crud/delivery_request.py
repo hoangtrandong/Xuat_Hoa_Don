@@ -1336,8 +1336,8 @@ def list_daily_settlements(
                     bpc = max(1, item.boxes_per_carton)
                     if item.product_id not in prod_map:
                         unit_name = "Hộp"
-                        if prod and hasattr(prod, "unit") and prod.unit:
-                            unit_name = prod.unit.name
+                        if prod and getattr(prod, "unit", None):
+                            unit_name = prod.unit if isinstance(prod.unit, str) else getattr(prod.unit, "name", "Hộp")
                         prod_map[item.product_id] = {
                             "product_id": item.product_id,
                             "sku": item.sku,
@@ -1369,8 +1369,8 @@ def list_daily_settlements(
                     r_bpc = max(1, r_prod.boxes_per_carton or 1) if r_prod else 1
                     if ret_item.product_id not in prod_map:
                         r_unit_name = "Hộp"
-                        if r_prod and hasattr(r_prod, "unit") and r_prod.unit:
-                            r_unit_name = r_prod.unit.name
+                        if r_prod and getattr(r_prod, "unit", None):
+                            r_unit_name = r_prod.unit if isinstance(r_prod.unit, str) else getattr(r_prod.unit, "name", "Hộp")
                         prod_map[ret_item.product_id] = {
                             "product_id": ret_item.product_id,
                             "sku": ret_item.sku or "",

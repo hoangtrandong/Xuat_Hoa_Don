@@ -143,12 +143,15 @@ def upload_inventory_import(warehouse_id: int, file: UploadFile = File(...), db:
         invoice_number = str(rows[7][1] or "").strip() if len(rows) > 7 and len(rows[7]) > 1 else None
         invoice_number = invoice_number or None
         document_date = _parse_import_datetime(rows[7][7] if len(rows) > 7 and len(rows[7]) > 7 else None)
-        products = {
-        product.distributor_sku.strip().upper(): product
-        for product in db.scalars(select(DistributorProduct).order_by(DistributorProduct.id.asc())).all()
-        if product.distributor_sku
-    }
-        products_by_id = {product.id: product for product in products.values()}
+        all_dp_rows = db.scalars(
+            select(DistributorProduct).order_by(DistributorProduct.id.asc())
+        ).all()
+        products: dict[str, DistributorProduct] = {}
+        products_by_id: dict[int, DistributorProduct] = {}
+        for product in all_dp_rows:
+            products_by_id[product.id] = product
+            if product.distributor_sku:
+                products.setdefault(product.distributor_sku.strip().upper(), product)
         directory = NppDirectory(db)
         grouped: dict[tuple[int, str, datetime], dict[str, Any]] = {}
         for row_number, values in enumerate(rows[15:], 16):
@@ -480,12 +483,17 @@ def upload_opening_stock(
             else:
                 all_ips[invoice_code] = invoice_product
         all_products = db.scalars(
-        select(DistributorProduct)
-        .where(DistributorProduct.status == "active")
-        .order_by(DistributorProduct.id.asc())
-    ).all()
-        products_by_sku = {p.sku.strip().upper(): p for p in all_products if p.sku}
-        products_by_npp = {p._npp_code.strip().upper(): p for p in all_products if p._npp_code}
+            select(DistributorProduct)
+            .where(DistributorProduct.status == "active")
+            .order_by(DistributorProduct.id.asc())
+        ).all()
+        products_by_sku: dict[str, DistributorProduct] = {}
+        products_by_inv_code: dict[str, DistributorProduct] = {}
+        for p in all_products:
+            if p.distributor_sku:
+                products_by_sku.setdefault(p.distributor_sku.strip().upper(), p)
+            if p.invoice_product_code:
+                products_by_inv_code.setdefault(p.invoice_product_code.strip().upper(), p)
 
         existing_locations = {
             loc.code.strip().upper(): loc
@@ -575,7 +583,7 @@ def upload_opening_stock(
                     errors.append(f"Dòng {row_num}: {exc}")
                     continue
             else:
-                prod = products_by_sku.get(code_val) or products_by_npp.get(code_val)
+                prod = products_by_sku.get(code_val) or products_by_inv_code.get(code_val)
 
             if prod is None:
                 errors.append(f"Dòng {row_num}: Không tìm thấy Mã SP XHĐ '{code_val}' trong danh mục.")

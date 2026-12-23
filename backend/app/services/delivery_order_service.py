@@ -4,10 +4,13 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+import logging
 import math
 import re
 from typing import Any
 from uuid import uuid4
+
+logger = logging.getLogger(__name__)
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
@@ -1933,8 +1936,9 @@ def auto_create_dos_for_orders(
                     commit=False,
                 )
                 created.extend(dos)
-        except Exception:
+        except Exception as exc:
             # Bỏ qua mềm nếu đơn thiếu map SKU hoặc dữ liệu chưa đủ, không làm lỗi luồng sync
+            logger.warning("auto_create_dos_for_orders skipped order %s: %s", num, exc)
             continue
 
     if commit and created:

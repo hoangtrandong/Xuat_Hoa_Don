@@ -1,9 +1,12 @@
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import unicodedata
 from collections import defaultdict
+
+logger = logging.getLogger(__name__)
 from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -1948,14 +1951,21 @@ def _save_snapshot(
         snapshot.raw_payload = {**row, "Nguồn đồng bộ": "VINAMILK"}
         snapshot.sync_source = "VINAMILK"
         saved += 1
+    db.flush()
     try:
         from app.crud.product import sync_products_from_system_data
+
+        with db.begin_nested():
+            sync_products_from_system_data(db, commit=False)
+    except Exception as sync_prod_exc:
+        logger.warning("sync_products_from_system_data skipped during snapshot save: %s", sync_prod_exc)
+
+    try:
         from app.services.delivery_order_service import (
             auto_create_dos_for_orders,
             sync_draft_dos_from_snapshots,
         )
-        db.flush()
-        sync_products_from_system_data(db, commit=False)
+
         touched_order_numbers = sorted(
             {
                 (_field(row, ("orderNumber", "saleOrderNumber", "saleOrderCode", "orderCode", "Số đơn hàng")) or "").strip()
@@ -1964,22 +1974,24 @@ def _save_snapshot(
             - {""}
         )
         if touched_order_numbers:
-            sync_draft_dos_from_snapshots(
-                db,
-                touched_order_numbers,
-                performed_by="Hệ thống",
-                commit=False,
-            )
+            with db.begin_nested():
+                sync_draft_dos_from_snapshots(
+                    db,
+                    touched_order_numbers,
+                    performed_by="Hệ thống",
+                    commit=False,
+                )
         if new_order_numbers:
-            auto_create_dos_for_orders(
-                db,
-                list(new_order_numbers),
-                only_recent_days=2,
-                performed_by="Hệ thống",
-                commit=False,
-            )
-    except Exception:
-        pass
+            with db.begin_nested():
+                auto_create_dos_for_orders(
+                    db,
+                    list(new_order_numbers),
+                    only_recent_days=2,
+                    performed_by="Hệ thống",
+                    commit=False,
+                )
+    except Exception as do_exc:
+        logger.exception("Post-snapshot DO sync/auto-create failed: %s", do_exc)
     return saved, new_order_numbers
 
 def read_cookie() -> str:

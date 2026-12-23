@@ -1,6 +1,6 @@
 """Migrate 13 business foreign keys from legacy `products.id` to `distributor_products.id`.
 
-Revision ID: 20261221_migrate_product_fks_to_dp
+Revision ID: 20261221_prod_fks_to_dp
 Revises: 20261217_dist_inv_src_mode
 Create Date: 2026-12-21
 """
@@ -35,36 +35,88 @@ BUSINESS_PRODUCT_FKS: list[tuple[str, str, str | None]] = [
 ]
 
 
-def _add_column_if_missing(table: str, col: sa.Column) -> None:
+def _get_fks_for_column(table: str, column: str) -> list[dict]:
     bind = op.get_bind()
     insp = sa.inspect(bind)
-    existing = {c["name"] for c in insp.get_columns(table)}
-    if col.name not in existing:
-        op.add_column(table, col)
+    return [
+        fk
+        for fk in insp.get_foreign_keys(table)
+        if column in (fk.get("constrained_columns") or [])
+    ]
 
 
 def _drop_fks_referencing_table(table: str, column: str, ref_table: str) -> None:
-    bind = op.get_bind()
-    insp = sa.inspect(bind)
-    for fk in insp.get_foreign_keys(table):
-        if fk.get("referred_table") == ref_table and column in (fk.get("constrained_columns") or []):
+    for fk in _get_fks_for_column(table, column):
+        if fk.get("referred_table") == ref_table:
             name = fk.get("name")
             if name:
                 op.drop_constraint(name, table, type_="foreignkey")
 
 
-def upgrade() -> None:
+def _ensure_dp_fk_postgres(table_name: str, col_name: str, ondelete: str | None) -> None:
+    """Create FK -> distributor_products(id) safely using NOT VALID + conditional VALIDATE."""
     bind = op.get_bind()
-    dialect = bind.dialect.name
     insp = sa.inspect(bind)
-    existing_tables = set(insp.get_table_names())
+    col_info = next((c for c in insp.get_columns(table_name) if c["name"] == col_name), None)
+    if col_info and col_info.get("nullable", False):
+        op.execute(
+            sa.text(
+                f"""
+                UPDATE {table_name} t
+                SET {col_name} = NULL
+                WHERE t.{col_name} IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM distributor_products dp WHERE dp.id = t.{col_name}
+                  )
+                """
+            )
+        )
 
-    # 1. Backfill any legacy `products` rows that do not yet exist in `distributor_products`
-    #    Match by normalized npp_code or sku.
-    if "products" not in existing_tables:
+    existing_dp_fks = [
+        fk for fk in _get_fks_for_column(table_name, col_name)
+        if fk.get("referred_table") == "distributor_products"
+    ]
+    if not existing_dp_fks:
+        fk_name = f"fk_{table_name}_{col_name}_dp"
+        on_del_sql = f" ON DELETE {ondelete}" if ondelete else ""
+        op.execute(
+            sa.text(
+                f'ALTER TABLE "{table_name}" ADD CONSTRAINT "{fk_name}" '
+                f'FOREIGN KEY ("{col_name}") REFERENCES "distributor_products" ("id"){on_del_sql} NOT VALID'
+            )
+        )
+        orphan_count = bind.execute(
+            sa.text(
+                f"""
+                SELECT COUNT(*) FROM "{table_name}" t
+                WHERE t."{col_name}" IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM "distributor_products" dp WHERE dp.id = t."{col_name}"
+                  )
+                """
+            )
+        ).scalar()
+        if not orphan_count:
+            op.execute(
+                sa.text(f'ALTER TABLE "{table_name}" VALIDATE CONSTRAINT "{fk_name}"')
+            )
+
+
+def migrate_business_fks_to_dp() -> None:
+    """Idempotently migrate all 13 business product FKs from `products` to `distributor_products`."""
+    bind = op.get_bind()
+    if bind.dialect.name != "postgresql":
         return
 
-    if dialect == "postgresql":
+    insp = sa.inspect(bind)
+    existing_tables = set(insp.get_table_names())
+    if "distributor_products" not in existing_tables:
+        return
+
+    has_legacy_products = "products" in existing_tables
+
+    if has_legacy_products:
+        # 1. Backfill any legacy `products` rows that do not yet exist in `distributor_products`
         op.execute(
             sa.text(
                 """
@@ -103,7 +155,8 @@ def upgrade() -> None:
                     NOW()
                 FROM products p
                 LEFT JOIN product_units u ON u.id = p.unit_id
-                WHERE NOT EXISTS (
+                WHERE COALESCE(NULLIF(TRIM(p.npp_code), ''), NULLIF(TRIM(p.sku), '')) IS NOT NULL
+                  AND NOT EXISTS (
                     SELECT 1 FROM distributor_products dp
                     WHERE UPPER(TRIM(dp.distributor_sku)) = UPPER(TRIM(COALESCE(NULLIF(p.npp_code, ''), p.sku)))
                        OR UPPER(TRIM(dp.distributor_sku)) = UPPER(TRIM(p.sku))
@@ -114,7 +167,7 @@ def upgrade() -> None:
             )
         )
 
-        # 3. Build temporary mapping old products.id -> canonical distributor_products.id (MIN(id) per SKU)
+        # 2. Build temporary mapping old products.id -> canonical distributor_products.id
         op.execute(sa.text("DROP TABLE IF EXISTS _tmp_legacy_product_map"))
         op.execute(
             sa.text(
@@ -139,33 +192,63 @@ def upgrade() -> None:
             )
         )
 
-        # 4. Repoint all 13 business tables to distributor_products.id
-        for table_name, col_name, ondelete in BUSINESS_PRODUCT_FKS:
-            if table_name not in existing_tables:
-                continue
-            _drop_fks_referencing_table(table_name, col_name, "products")
+    # 3. Repoint all 13 business tables to distributor_products.id safely
+    for table_name, col_name, ondelete in BUSINESS_PRODUCT_FKS:
+        if table_name not in existing_tables:
+            continue
+
+        fks = _get_fks_for_column(table_name, col_name)
+        has_products_fk = any(fk.get("referred_table") == "products" for fk in fks)
+        has_dp_fk = any(fk.get("referred_table") == "distributor_products" for fk in fks)
+
+        # Nếu đã chuyển hoàn tất sang distributor_products và không còn FK trỏ sang products -> bỏ qua
+        if has_dp_fk and not has_products_fk:
+            continue
+
+        _drop_fks_referencing_table(table_name, col_name, "products")
+
+        # Chỉ remap old_id -> new_id nếu bảng vẫn đang có FK trỏ sang products (tránh remap nhầm lần 2)
+        if has_legacy_products and has_products_fk:
+            if table_name == "promotion_rule_reward_products":
+                # Tránh UniqueViolation trên composite PK (promotion_rule_id, product_id) khi nhiều old_id gộp về 1 new_id
+                op.execute(
+                    sa.text(
+                        """
+                        DELETE FROM promotion_rule_reward_products t
+                        USING _tmp_legacy_product_map m
+                        WHERE t.product_id = m.old_id
+                          AND m.new_id IS NOT NULL
+                          AND EXISTS (
+                              SELECT 1
+                              FROM promotion_rule_reward_products t2
+                              LEFT JOIN _tmp_legacy_product_map m2 ON m2.old_id = t2.product_id
+                              WHERE t2.promotion_rule_id = t.promotion_rule_id
+                                AND COALESCE(m2.new_id, t2.product_id) = m.new_id
+                                AND t2.product_id < t.product_id
+                          )
+                        """
+                    )
+                )
             op.execute(
                 sa.text(
                     f"""
-                    UPDATE {table_name} t
-                    SET {col_name} = m.new_id
+                    UPDATE "{table_name}" t
+                    SET "{col_name}" = m.new_id
                     FROM _tmp_legacy_product_map m
-                    WHERE t.{col_name} = m.old_id
+                    WHERE t."{col_name}" = m.old_id
                       AND m.new_id IS NOT NULL
                     """
                 )
             )
-            fk_name = f"fk_{table_name}_{col_name}_dp"
-            op.create_foreign_key(
-                fk_name,
-                table_name,
-                "distributor_products",
-                [col_name],
-                ["id"],
-                ondelete=ondelete,
-            )
 
+        _ensure_dp_fk_postgres(table_name, col_name, ondelete)
+
+    if has_legacy_products:
         op.execute(sa.text("DROP TABLE IF EXISTS _tmp_legacy_product_map"))
+
+
+def upgrade() -> None:
+    migrate_business_fks_to_dp()
 
 
 def downgrade() -> None:

@@ -99,6 +99,18 @@ class PendingOrderForDOOut(BaseModel):
     employee_code: Optional[str] = None
 
 
+class UnregisteredDmsProductOut(BaseModel):
+    product_code: str
+    product_name: str
+    supplier: Optional[str] = None
+    unit: Optional[str] = None
+    unit_price: float = 0.0
+    order_count: int = 0
+    total_qty: int = 0
+    order_numbers: List[str] = Field(default_factory=list)
+    latest_order_date: Optional[date] = None
+
+
 class CreateDOFromOrdersRequest(BaseModel):
     order_numbers: List[str] = Field(min_length=1)
     auto_merge_by_store: bool = True

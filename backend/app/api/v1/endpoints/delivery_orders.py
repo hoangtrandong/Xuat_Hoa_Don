@@ -1,6 +1,6 @@
 from datetime import date
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user
@@ -26,6 +26,7 @@ from app.schemas.delivery_order import (
     ReportNegativeByOrderRequest,
     SplitDeliveryOrderRequest,
     StockVarianceSummaryOut,
+    UnregisteredDmsProductOut,
     UpdateDOStatusRequest,
 )
 from app.services import delivery_order_service as service
@@ -77,6 +78,14 @@ def get_pending_orders_for_do(
     db: Session = Depends(get_db),
 ):
     return service.list_pending_orders_for_do(db, search=search, limit=limit)
+
+
+@router.get("/unregistered-products", response_model=List[UnregisteredDmsProductOut])
+def get_unregistered_dms_products(
+    days: int = Query(14, ge=1, le=90),
+    db: Session = Depends(get_db),
+):
+    return service.list_unregistered_dms_products(db, days=days)
 
 
 @router.get("/merge-suggestions", response_model=List[MergeSuggestionGroupOut])

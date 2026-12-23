@@ -40,6 +40,7 @@ import OrderDetailReplacementPanel from "@/components/sales/OrderDetailReplaceme
 import ReconcileReplacedOrderModal from "@/components/sales/ReconcileReplacedOrderModal";
 import PartialDeliverySettleModal from "@/components/sales/PartialDeliverySettleModal";
 import ReplaceOrderReturnModal from "@/components/sales/ReplaceOrderReturnModal";
+import UnregisteredDmsProductsAlert from "@/components/delivery-orders/UnregisteredDmsProductsAlert";
 import OrderSyncProgressPanel, {
   type SyncProgressLogEntry,
   type SyncProgressState,
@@ -3921,6 +3922,8 @@ return Array.from(map.values());
           </div>
         }
       />
+
+      <UnregisteredDmsProductsAlert />
 
       <div className="grid grid-cols-2 overflow-hidden border border-slate-300 bg-white shadow-sm sm:grid-cols-3 xl:grid-cols-5">
         {[

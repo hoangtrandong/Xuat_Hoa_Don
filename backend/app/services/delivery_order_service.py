@@ -446,6 +446,125 @@ def list_pending_orders_for_do(
     return results[:limit]
 
 
+def list_unregistered_dms_products(
+    db: Session,
+    days: int = 14,
+) -> list[dict[str, Any]]:
+    """Quét các đơn hàng DMS gần đây (chưa có DO hiệu lực) để phát hiện mã sản phẩm DMS mới
+    chưa được đăng ký trong bảng `distributor_products`, giúp cảnh báo người dùng đăng ký kịp thời."""
+    cutoff = (datetime.utcnow() + VN_OFFSET).date() - timedelta(days=max(1, min(90, int(days))))
+
+    registered_skus = {
+        (sku or "").strip().upper()
+        for sku in db.scalars(select(DistributorProduct.distributor_sku)).all()
+        if sku and sku.strip()
+    }
+
+    active_do_orders = {
+        (num or "").strip().upper()
+        for num in db.scalars(
+            select(DeliveryOrderSource.order_number)
+            .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderSource.delivery_order_id)
+            .where(DeliveryOrder.status != "CANCELLED")
+        ).all()
+        if num
+    }
+
+    snaps = db.scalars(
+        select(VinamilkOrderSnapshot).where(
+            VinamilkOrderSnapshot.order_created_date >= cutoff,
+            VinamilkOrderSnapshot.product_code.is_not(None),
+            func.trim(VinamilkOrderSnapshot.product_code) != "",
+        )
+    ).all()
+
+    grouped: dict[str, dict[str, Any]] = {}
+    for snap in snaps:
+        ord_num = (snap.order_number or "").strip()
+        if not ord_num or ord_num.upper() in active_do_orders:
+            continue
+        if snap.returned is True:
+            continue
+        st = (snap.status or "").strip().lower()
+        if st in ("đã hủy", "hủy", "cancelled", "canceled") or st == "đơn âm_dương":
+            continue
+        if (snap.processing_status or "").strip() == "Đơn Âm_Dương":
+            continue
+
+        code = (snap.product_code or "").strip().upper()
+        if not code or code in registered_skus:
+            continue
+
+        sale_qty, promo_qty, total_qty, gross_amt, _, net_amt = _snapshot_line_metrics(snap)
+        if total_qty <= 0:
+            continue
+
+        payload = snap.raw_payload if isinstance(snap.raw_payload, dict) else {}
+        raw_unit = str(
+            payload.get("ĐVT") or payload.get("unitName") or payload.get("unit") or ""
+        ).strip()
+        raw_supplier = str(
+            payload.get("Nguồn đồng bộ") or snap.sync_source or ""
+        ).strip()
+        unit_price = (
+            round(float(gross_amt) / sale_qty, 2)
+            if sale_qty > 0
+            else (round(float(net_amt) / total_qty, 2) if total_qty > 0 else 0.0)
+        )
+
+        entry = grouped.get(code)
+        if entry is None:
+            entry = {
+                "product_code": code,
+                "product_name": (snap.product_name or code).strip(),
+                "supplier": raw_supplier or None,
+                "unit": raw_unit or None,
+                "unit_price": unit_price,
+                "order_numbers_set": set(),
+                "total_qty": 0,
+                "latest_order_date": snap.order_created_date,
+            }
+            grouped[code] = entry
+        else:
+            if not entry["unit"] and raw_unit:
+                entry["unit"] = raw_unit
+            if not entry["supplier"] and raw_supplier:
+                entry["supplier"] = raw_supplier
+            if entry["unit_price"] <= 0 and unit_price > 0:
+                entry["unit_price"] = unit_price
+            if snap.order_created_date and (
+                entry["latest_order_date"] is None or snap.order_created_date > entry["latest_order_date"]
+            ):
+                entry["latest_order_date"] = snap.order_created_date
+
+        entry["order_numbers_set"].add(ord_num)
+        entry["total_qty"] += total_qty
+
+    results: list[dict[str, Any]] = []
+    for entry in grouped.values():
+        sorted_orders = sorted(entry["order_numbers_set"])
+        results.append({
+            "product_code": entry["product_code"],
+            "product_name": entry["product_name"],
+            "supplier": entry["supplier"],
+            "unit": entry["unit"],
+            "unit_price": entry["unit_price"],
+            "order_count": len(sorted_orders),
+            "total_qty": entry["total_qty"],
+            "order_numbers": sorted_orders[:50],
+            "latest_order_date": entry["latest_order_date"],
+        })
+
+    results.sort(
+        key=lambda x: (
+            -(x["latest_order_date"].toordinal() if x.get("latest_order_date") else 0),
+            -x["order_count"],
+            x["product_code"],
+        )
+    )
+    return results
+
+
 def create_dos_from_orders(
     db: Session,
     order_numbers: list[str],

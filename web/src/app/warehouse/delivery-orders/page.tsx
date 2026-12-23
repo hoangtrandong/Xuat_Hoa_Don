@@ -33,6 +33,7 @@ import DispatchDeliveryOrdersModal from "@/components/delivery-orders/DispatchDe
 import DeliveryOrderDetailModal, {
   type DeliveryOrderRecord,
 } from "@/components/delivery-orders/DeliveryOrderDetailModal";
+import UnregisteredDmsProductsAlert from "@/components/delivery-orders/UnregisteredDmsProductsAlert";
 import { API_URL, apiFetch } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
 import { formatDateTime, formatNumber, formatVNDFull, splitCartons } from "@/lib/format";
@@ -1303,6 +1304,9 @@ export default function DeliveryOrdersPage() {
           </div>
         </div>
       )}
+
+      {/* Cảnh báo mã SP DMS mới chưa đăng ký (đang giữ đơn chưa tạo được DO) */}
+      <UnregisteredDmsProductsAlert onChanged={() => void loadData()} />
 
       {/* KPI Cards (Clickable quick filters) */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">

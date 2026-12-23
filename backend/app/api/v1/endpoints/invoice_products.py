@@ -14,7 +14,7 @@ from app.core.auth import (
 )
 from app.core.database import get_db
 from app.models.customer import Company
-from app.models.product import DistributorProduct, InvoiceProduct, Product, ProductCompany
+from app.models.product import CqtProductMapping, DistributorProduct, InvoiceProduct, Product, ProductCompany
 from app.models.user import User
 from app.schemas.invoice_product import (
     InvoiceProductBulkAssignCompany,
@@ -285,6 +285,8 @@ def delete_invoice_product(
     for pc in db.scalars(select(ProductCompany).where(ProductCompany.invoice_product_id == item.id)).all():
         pc.invoice_product_id = None
         pc.npp_code = None
+    for cm in db.scalars(select(CqtProductMapping).where(CqtProductMapping.invoice_product_id == item.id)).all():
+        cm.invoice_product_id = None
 
     code = item.code
     db.delete(item)
@@ -315,6 +317,8 @@ def bulk_delete_invoice_products(
         for pc in db.scalars(select(ProductCompany).where(ProductCompany.invoice_product_id.in_(ids))).all():
             pc.invoice_product_id = None
             pc.npp_code = None
+        for cm in db.scalars(select(CqtProductMapping).where(CqtProductMapping.invoice_product_id.in_(ids))).all():
+            cm.invoice_product_id = None
         for it in items:
             db.delete(it)
         db.commit()

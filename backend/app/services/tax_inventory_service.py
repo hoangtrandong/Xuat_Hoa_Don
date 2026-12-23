@@ -22,6 +22,7 @@ from app.models.multi_tenant_invoice import (
     TaxInventoryOpeningBalance,
 )
 from app.models.product import (
+    CqtProductMapping,
     DistributorProduct,
     InvoiceProduct,
     Product,
@@ -258,14 +259,28 @@ def compute_tax_inventory_by_mst(
             ip_by_code[code_u] = ip
 
     cqt_sku_to_ip: dict[str, InvoiceProduct] = {}
+    cqt_mst_sku_to_ip: dict[tuple[str, str], InvoiceProduct] = {}
+
+    # Ưu tiên đọc từ bảng chuẩn Phase 3: cqt_product_mappings
+    for m_mst, m_sku, m_ip_id in db.execute(
+        select(Company.tax_code, CqtProductMapping.cqt_sku, CqtProductMapping.invoice_product_id)
+        .outerjoin(Company, Company.id == CqtProductMapping.company_id)
+        .where(CqtProductMapping.invoice_product_id.is_not(None))
+    ).all():
+        clean_sku = (m_sku or "").strip().upper()
+        clean_mst = (m_mst or "").strip()
+        if clean_sku and m_ip_id in ip_by_id:
+            if clean_mst:
+                cqt_mst_sku_to_ip[(clean_mst, clean_sku)] = ip_by_id[m_ip_id]
+            cqt_sku_to_ip.setdefault(clean_sku, ip_by_id[m_ip_id])
+
+    # Fallback bổ sung từ bảng legacy products + product_companies (đảm bảo không sót dữ liệu)
     for p_sku, p_ip_id in db.execute(
         select(Product.sku, Product.invoice_product_id).where(Product.invoice_product_id.is_not(None))
     ).all():
         if p_sku and p_ip_id in ip_by_id:
-            cqt_sku_to_ip[p_sku.strip().upper()] = ip_by_id[p_ip_id]
+            cqt_sku_to_ip.setdefault(p_sku.strip().upper(), ip_by_id[p_ip_id])
 
-    # Ánh xạ ưu tiên theo từng cặp (MST đầu vào, SKU CQT) -> Sản phẩm xuất hóa đơn
-    cqt_mst_sku_to_ip: dict[tuple[str, str], InvoiceProduct] = {}
     for pc_mst, p_sku, pc_ip_id in db.execute(
         select(Company.tax_code, Product.sku, ProductCompany.invoice_product_id)
         .join(Product, Product.id == ProductCompany.product_id)
@@ -275,7 +290,7 @@ def compute_tax_inventory_by_mst(
         clean_mst = (pc_mst or "").strip()
         clean_sku = (p_sku or "").strip().upper()
         if clean_mst and clean_sku and pc_ip_id in ip_by_id:
-            cqt_mst_sku_to_ip[(clean_mst, clean_sku)] = ip_by_id[pc_ip_id]
+            cqt_mst_sku_to_ip.setdefault((clean_mst, clean_sku), ip_by_id[pc_ip_id])
 
     dms_sku_to_ip: dict[str, InvoiceProduct] = {}
     dp_ip_stmt = select(DistributorProduct.distributor_sku, DistributorProduct.invoice_product_id).where(
@@ -1474,18 +1489,30 @@ def _resolve_target_invoice_product_codes(
     ip = db.scalar(ip_stmt)
 
     if ip is None:
-        prod_ip_id = db.scalar(
-            select(Product.invoice_product_id).where(
-                func.upper(Product.sku) == clean,
-                Product.invoice_product_id.is_not(None),
+        mapped_ip_id = db.scalar(
+            select(CqtProductMapping.invoice_product_id).where(
+                func.upper(func.trim(CqtProductMapping.cqt_sku)) == clean,
+                CqtProductMapping.invoice_product_id.is_not(None),
             )
         )
-        if prod_ip_id:
-            ip = db.get(InvoiceProduct, prod_ip_id)
+        if not mapped_ip_id:
+            mapped_ip_id = db.scalar(
+                select(Product.invoice_product_id).where(
+                    func.upper(Product.sku) == clean,
+                    Product.invoice_product_id.is_not(None),
+                )
+            )
+        if mapped_ip_id:
+            ip = db.get(InvoiceProduct, mapped_ip_id)
 
     codes: set[str] = {clean}
     if ip is not None:
         codes.add((ip.code or "").strip().upper())
+        for m_sku in db.scalars(
+            select(CqtProductMapping.cqt_sku).where(CqtProductMapping.invoice_product_id == ip.id)
+        ).all():
+            if m_sku:
+                codes.add(m_sku.strip().upper())
         for p_sku in db.scalars(
             select(Product.sku).where(Product.invoice_product_id == ip.id)
         ).all():

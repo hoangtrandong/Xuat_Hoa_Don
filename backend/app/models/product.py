@@ -345,3 +345,44 @@ class DmsNonInvoiceProduct(Base):
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class CqtProductMapping(Base):
+    """Bảng ánh xạ gọn cho mảng Thuế (Phase 3): map (MST Công ty QL, SKU đầu vào CQT) -> Sản phẩm XHĐ (invoice_products).
+    Thay thế dần cụm bảng legacy `products` + `product_companies` + `product_groups`.
+    """
+
+    __tablename__ = "cqt_product_mappings"
+    __table_args__ = (
+        UniqueConstraint("company_id", "cqt_sku", name="uq_cqt_product_mappings_company_sku"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("distributors.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    company_id: Mapped[int | None] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    cqt_sku: Mapped[str] = mapped_column(String(60), index=True)
+    cqt_name: Mapped[str] = mapped_column(String(255), default="")
+    cqt_unit: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    supplier: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    vat_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cost_price: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
+    invoice_product_id: Mapped[int | None] = mapped_column(
+        ForeignKey("invoice_products.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    conversion_num: Mapped[int] = mapped_column(Integer, default=1)
+    conversion_den: Mapped[int] = mapped_column(Integer, default=1)
+    invoice_name_override: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    invoice_unit_name: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_purchased_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    total_purchased_qty: Mapped[float] = mapped_column(Float, default=0)
+    status: Mapped[str] = mapped_column(String(20), default="active", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    company: Mapped[Optional["Company"]] = relationship(foreign_keys=[company_id])
+    invoice_product: Mapped[Optional["InvoiceProduct"]] = relationship(foreign_keys=[invoice_product_id])

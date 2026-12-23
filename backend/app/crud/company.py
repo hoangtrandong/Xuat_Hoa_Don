@@ -347,11 +347,14 @@ def sync_companies_from_purchase_invoices(
                     if inv_date and (rec["last_date"] is None or inv_date > rec["last_date"]):
                         rec["last_date"] = inv_date
 
+            from app.services.cqt_mapping_sync import sync_cqt_mapping_from_product_company
+
+            prod_by_id = {p.id: p for p in products_by_sku.values()}
             for (prod_id, comp_id), stats in agg.items():
                 link = link_map.get((prod_id, comp_id))
+                prod_obj = prod_by_id.get(prod_id)
                 if link is None:
                     is_primary = prod_id not in products_with_primary
-                    prod_obj = next((p for p in products_by_sku.values() if p.id == prod_id), None)
                     inherited_npp = (
                         (prod_obj._npp_code or "").strip().upper() or None
                         if (is_primary and prod_obj is not None)
@@ -386,6 +389,11 @@ def sync_companies_from_purchase_invoices(
                             float(link.total_purchased_qty or 0.0) + stats["qty"], 4
                         )
                     sku_links_upserted += 1
+                if prod_obj is not None:
+                    try:
+                        sync_cqt_mapping_from_product_company(db, prod_obj, link)
+                    except Exception:
+                        pass
 
     if commit:
         db.commit()

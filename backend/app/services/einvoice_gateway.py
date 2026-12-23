@@ -15,7 +15,7 @@ from app.models.multi_tenant_invoice import (
     IssuedInvoice,
     IssuedInvoiceItem,
 )
-from app.models.product import Product, ProductGroup, ProductGroupItem
+from app.models.product import DistributorProduct
 from app.models.vinamilk import VinamilkOrderSnapshot
 from app.services.intrust_einvoice_client import (
     IntrustEInvoiceClient,
@@ -761,24 +761,19 @@ class InvoiceFormEngine:
             ).all()
             customers_by_code = {c.code.strip().upper(): c for c in cust_rows if c.code}
 
-        # Tra cứu mã sản phẩm NPP nội bộ nếu cấu hình yêu cầu DISTRIBUTOR_SKU
-        prod_codes = {s.product_code for s in snapshots if s.product_code}
-        products_by_sku: dict[str, Product] = {}
+        # Tra cứu mã sản phẩm DMS (kèm Sản phẩm XHĐ) từ distributor_products
+        prod_codes = {s.product_code.strip().upper() for s in snapshots if s.product_code}
+        products_by_sku: dict[str, DistributorProduct] = {}
         if prod_codes:
             prod_rows = db.scalars(
-                select(Product)
-                .options(
-                    selectinload(Product.unit),
-                    selectinload(Product.group_items)
-                    .selectinload(ProductGroupItem.group)
-                    .selectinload(ProductGroup.company_links),
-                    selectinload(Product.group_items)
-                    .selectinload(ProductGroupItem.group)
-                    .selectinload(ProductGroup.representative_product),
-                )
-                .where(Product.sku.in_(prod_codes))
+                select(DistributorProduct)
+                .options(selectinload(DistributorProduct.invoice_product))
+                .where(func.upper(DistributorProduct.distributor_sku).in_(prod_codes))
+                .order_by(DistributorProduct.id.asc())
             ).all()
-            products_by_sku = {p.sku: p for p in prod_rows}
+            for p in prod_rows:
+                if p.distributor_sku:
+                    products_by_sku.setdefault(p.distributor_sku.strip().upper(), p)
 
         # Nếu cấu hình xuất HĐĐT theo thực giao (DELIVERED), tra cứu số lượng trả hàng đã nhập kho
         effective_qty_source = (getattr(config, "invoice_qty_source", None) or "DELIVERED").upper()
@@ -792,7 +787,7 @@ class InvoiceFormEngine:
                 ret_rows = db.execute(
                     select(
                         DeliveryRequestOrder.order_number,
-                        Product.sku,
+                        DistributorProduct.distributor_sku,
                         func.coalesce(
                             DeliveryReturnItem.actual_received_qty,
                             DeliveryReturnItem.quantity,
@@ -800,7 +795,7 @@ class InvoiceFormEngine:
                     )
                     .join(DeliveryReturn, DeliveryReturn.id == DeliveryReturnItem.delivery_return_id)
                     .join(DeliveryRequestOrder, DeliveryRequestOrder.id == DeliveryReturn.order_id)
-                    .join(Product, Product.id == DeliveryReturnItem.product_id)
+                    .join(DistributorProduct, DistributorProduct.id == DeliveryReturnItem.product_id)
                     .where(
                         func.upper(DeliveryRequestOrder.order_number).in_(upper_order_nums),
                         DeliveryReturn.status.in_(("WAREHOUSE_RECEIVED", "APPROVED")),
@@ -885,7 +880,7 @@ class InvoiceFormEngine:
                 raw = row.raw_payload if isinstance(row.raw_payload, dict) else {}
                 raw_sku = row.product_code or _safe_str(raw, ("Mã sản phẩm", "productCode"), "SKU")
                 raw_name = row.product_name or _safe_str(raw, ("Tên sản phẩm", "productName"), raw_sku)
-                prod_obj = products_by_sku.get(raw_sku)
+                prod_obj = products_by_sku.get((raw_sku or "").strip().upper())
 
                 # Chọn mã SKU hiển thị trên form hóa đơn theo cấu hình NPP
                 if config.product_code_source == "DISTRIBUTOR_SKU" and prod_obj is not None:
@@ -895,10 +890,17 @@ class InvoiceFormEngine:
                     display_code = raw_sku
                     display_name = raw_name
 
+                fallback_unit = "Hộp"
+                if prod_obj is not None:
+                    inv_p = getattr(prod_obj, "invoice_product", None)
+                    if inv_p and getattr(inv_p, "unit_name", None):
+                        fallback_unit = inv_p.unit_name
+                    elif getattr(prod_obj, "unit", None):
+                        fallback_unit = prod_obj.unit if isinstance(prod_obj.unit, str) else getattr(prod_obj.unit, "name", "Hộp")
                 unit_name = _safe_str(
                     raw,
                     ("ĐVT", "unit", "uom"),
-                    prod_obj.unit.name if (prod_obj and prod_obj.unit) else "Hộp",
+                    fallback_unit,
                 )
                 qty = _safe_float(raw, ("Số lượng", "quantity", "qty"), 0.0)
                 if effective_qty_source == "DELIVERED" and row.order_number and raw_sku:

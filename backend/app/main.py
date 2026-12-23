@@ -430,6 +430,12 @@ async def lifespan(_: FastAPI):
             except Exception as fk_exc:
                 logger.error("Startup FK safety-net error: %s", fk_exc, exc_info=True)
             try:
+                from app.services.cqt_mapping_sync import ensure_cqt_mappings_backfilled_pg
+
+                ensure_cqt_mappings_backfilled_pg(engine)
+            except Exception as cqt_exc:
+                logger.error("Startup cqt_product_mappings backfill error: %s", cqt_exc, exc_info=True)
+            try:
                 sync_default_roles()
                 admin_status = bootstrap_administrator_from_environment()
                 logger.info("Initial administrator bootstrap: %s.", admin_status)

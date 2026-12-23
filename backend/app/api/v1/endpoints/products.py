@@ -1054,7 +1054,9 @@ def update_product_company_npp_code(
 
 
 def _sync_product_fallback_invoice_product(db: Session, product: ProductModel) -> None:
-    """Giữ Product.invoice_product_id và Product._npp_code đồng bộ với MST chính (hoặc MST đầu tiên có gán)."""
+    """Giữ Product.invoice_product_id, Product._npp_code và cqt_product_mappings đồng bộ với MST chính."""
+    from app.services.cqt_mapping_sync import sync_cqt_mapping_from_product_company
+
     links = db.scalars(
         select(ProductCompany)
         .where(ProductCompany.product_id == product.id)
@@ -1065,6 +1067,10 @@ def _sync_product_fallback_invoice_product(db: Session, product: ProductModel) -
         )
     ).all()
     if not links:
+        try:
+            sync_cqt_mapping_from_product_company(db, product, None)
+        except Exception:
+            pass
         return
     primary_link = next((l for l in links if l.invoice_product_id is not None), None)
     if primary_link is not None and primary_link.invoice_product_id is not None:
@@ -1083,6 +1089,11 @@ def _sync_product_fallback_invoice_product(db: Session, product: ProductModel) -
         if not primary_code:
             product.internal_name = None
             product.internal_unit = None
+    for l in links:
+        try:
+            sync_cqt_mapping_from_product_company(db, product, l)
+        except Exception:
+            pass
 
 
 @router.patch("/{product_id}/invoice-product")

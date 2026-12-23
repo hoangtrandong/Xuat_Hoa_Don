@@ -419,6 +419,8 @@ export default function DeliveryOrdersPage() {
   const [selectedStores, setSelectedStores] = useState<string[]>([]);
   const [selectedSuppliers, setSelectedSuppliers] = useState<string[]>([]);
   const [search, setSearch] = useState("");
+  const [orderNumberSearch, setOrderNumberSearch] = useState("");
+  const [debouncedOrderNumber, setDebouncedOrderNumber] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
 
   const session = useAuthSession();
@@ -434,16 +436,27 @@ export default function DeliveryOrdersPage() {
   const [detailDO, setDetailDO] = useState<DeliveryOrderRecord | null>(null);
   const [merging, setMerging] = useState(false);
 
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedOrderNumber(orderNumberSearch.trim());
+    }, 350);
+    return () => clearTimeout(t);
+  }, [orderNumberSearch]);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
       const params = new URLSearchParams({ limit: "500" });
-      if (dateFrom) params.set("date_from", dateFrom);
-      if (dateTo) params.set("date_to", dateTo);
-      if (dateFrom || dateTo) {
-        params.set("date_field", dateField);
-        params.set("include_backlog", includeBacklog ? "true" : "false");
+      if (debouncedOrderNumber) {
+        params.set("order_number", debouncedOrderNumber);
+      } else {
+        if (dateFrom) params.set("date_from", dateFrom);
+        if (dateTo) params.set("date_to", dateTo);
+        if (dateFrom || dateTo) {
+          params.set("date_field", dateField);
+          params.set("include_backlog", includeBacklog ? "true" : "false");
+        }
       }
       const sugParams = new URLSearchParams();
       if (dateFrom) sugParams.set("date_from", dateFrom);
@@ -468,7 +481,7 @@ export default function DeliveryOrdersPage() {
     } finally {
       setLoading(false);
     }
-  }, [dateFrom, dateTo, dateField, includeBacklog]);
+  }, [dateFrom, dateTo, dateField, includeBacklog, debouncedOrderNumber]);
 
   useEffect(() => {
     void loadData();
@@ -633,7 +646,8 @@ export default function DeliveryOrdersPage() {
         (o.employee_name || "").toLowerCase().includes(q) ||
         (o.delivery_request_code || "").toLowerCase().includes(q) ||
         (o.suppliers || []).some((s) => s.toLowerCase().includes(q)) ||
-        o.sources.some((s) => (s.order_number || "").toLowerCase().includes(q))
+        o.sources.some((s) => (s.order_number || "").toLowerCase().includes(q)) ||
+        (o.items || []).some((it) => (it.source_order_number || "").toLowerCase().includes(q))
       );
     });
 
@@ -657,6 +671,7 @@ export default function DeliveryOrdersPage() {
     selectedStores.length > 0 ||
     selectedSuppliers.length > 0 ||
     search.trim() !== "" ||
+    orderNumberSearch.trim() !== "" ||
     datePreset !== "7D" ||
     dateField !== "created_at" ||
     includeBacklog;
@@ -682,6 +697,8 @@ export default function DeliveryOrdersPage() {
     setSelectedStores([]);
     setSelectedSuppliers([]);
     setSearch("");
+    setOrderNumberSearch("");
+    setDebouncedOrderNumber("");
     setSelectedIds([]);
   }
 
@@ -712,7 +729,10 @@ export default function DeliveryOrdersPage() {
         (sg.customer_code || "").toLowerCase().includes(q) ||
         (sg.merge_date || "").toLowerCase().includes(q) ||
         formatISODateVN(sg.merge_date).toLowerCase().includes(q) ||
-        (sg.delivery_order_codes || []).some((c) => c.toLowerCase().includes(q))
+        (sg.delivery_order_codes || []).some((c) => c.toLowerCase().includes(q)) ||
+        (sg.delivery_orders || []).some((d) =>
+          (d.orders || []).some((ord) => (ord.order_number || "").toLowerCase().includes(q))
+        )
     );
   }, [suggestions, suggestionSearch]);
 
@@ -1566,30 +1586,84 @@ export default function DeliveryOrdersPage() {
             />
           </div>
 
-          <div className="relative w-full sm:w-72">
-            <Search
-              size={14}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
-            />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tìm mã DO, số đơn SO, cửa hàng, NVGH..."
-              className="w-full rounded border border-slate-300 bg-white py-1.5 pl-8 pr-7 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
-            />
-            {search && (
-              <button
-                type="button"
-                onClick={() => setSearch("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                title="Xóa từ khóa"
-              >
-                <X size={12} />
-              </button>
-            )}
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div className="relative w-full sm:w-64">
+              <Search
+                size={14}
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sky-500"
+              />
+              <input
+                type="text"
+                value={orderNumberSearch}
+                onChange={(e) => setOrderNumberSearch(e.target.value)}
+                placeholder="Tìm theo số đơn hàng (xuyên ngày)..."
+                title="Nhập 1 hoặc nhiều số đơn hàng (cách nhau bởi dấu phẩy hoặc khoảng trắng) để tìm DO trên toàn bộ lịch sử"
+                className={`w-full rounded border py-1.5 pl-8 pr-7 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 ${
+                  orderNumberSearch.trim()
+                    ? "border-sky-400 bg-sky-50/50 font-medium"
+                    : "border-slate-300 bg-white"
+                }`}
+              />
+              {orderNumberSearch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderNumberSearch("");
+                    setDebouncedOrderNumber("");
+                  }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  title="Xóa số đơn hàng"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+
+            <div className="relative w-full sm:w-64">
+              <Search
+                size={14}
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Lọc nhanh mã DO, cửa hàng, NVGH..."
+                className="w-full rounded border border-slate-300 bg-white py-1.5 pl-8 pr-7 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  title="Xóa từ khóa"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
+
+        {debouncedOrderNumber && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] text-sky-900">
+            <span>
+              Đang tìm Lệnh Giao Hàng chứa đơn hàng{" "}
+              <strong className="font-mono">{debouncedOrderNumber}</strong> trên{" "}
+              <strong>toàn bộ lịch sử</strong> (bỏ qua bộ lọc khoảng ngày).
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setOrderNumberSearch("");
+                setDebouncedOrderNumber("");
+              }}
+              className="font-semibold text-sky-700 hover:underline"
+            >
+              Quay lại lọc theo ngày
+            </button>
+          </div>
+        )}
 
         {/* Active Filter Chips */}
         {(selectedEmployees.length > 0 ||

@@ -259,6 +259,7 @@ def list_delivery_orders(
     variance_type: str | None = None,
     approval_status: str | None = None,
     search: str | None = None,
+    order_number: str | None = None,
     employee_id: int | None = None,
     store_id: int | None = None,
     route: str | None = None,
@@ -283,7 +284,30 @@ def list_delivery_orders(
         stmt = stmt.where(DeliveryOrder.store_id == store_id)
     if is_master is not None:
         stmt = stmt.where(DeliveryOrder.is_master.is_(is_master))
-    if date_from or date_to:
+
+    order_tokens = [
+        tok.strip().upper()
+        for tok in re.split(r"[\s,;]+", (order_number or "").strip())
+        if tok and tok.strip()
+    ]
+    if order_tokens:
+        token_clauses = []
+        for tok in order_tokens:
+            like_pat = f"%{tok}%"
+            token_clauses.append(
+                DeliveryOrder.sources.any(
+                    func.upper(DeliveryOrderSource.order_number).like(like_pat)
+                )
+            )
+            token_clauses.append(
+                DeliveryOrder.items.any(
+                    func.upper(DeliveryOrderItem.source_order_number).like(like_pat)
+                )
+            )
+        stmt = stmt.where(or_(*token_clauses))
+
+    # Khi tìm trực tiếp theo số đơn hàng, bỏ qua khoảng ngày để tìm xuyên toàn bộ lịch sử DO
+    if (date_from or date_to) and not order_tokens:
         date_conditions = []
         if date_field == "created_at":
             vn_offset = timedelta(hours=7)
@@ -301,7 +325,7 @@ def list_delivery_orders(
             if date_to:
                 date_conditions.append(DeliveryOrder.planned_date <= date_to)
         if date_conditions:
-            from sqlalchemy import and_, or_
+            from sqlalchemy import and_
             in_range = and_(*date_conditions)
             if include_backlog:
                 backlog_statuses = ("DRAFT", "ASSIGNED", "IN_TRANSIT", "PARTIAL_DELIVERED", "FAILED")
@@ -341,6 +365,7 @@ def list_delivery_orders(
             or q in (r.delivery_request_code or "").lower()
             or any(q in s.lower() for s in r.suppliers)
             or any(q in (s.order_number or "").lower() for s in r.sources)
+            or any(q in (it.source_order_number or "").lower() for it in (r.items or []))
         ]
     return _enrich_dos_with_invoice_products(db, rows[:limit])
 

@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from app.models.sales import SalesOrder, SalesOrderItem
 from app.models.customer import Customer
 from app.services.vinamilk_customer_code import normalize_vinamilk_customer_code
-from app.models.product import Product, ProductUnit, ProductCategory
+from app.models.product import DistributorProduct
 from app.models.employee import Employee
 from app.models.inventory import Warehouse
 
@@ -25,17 +25,12 @@ def sync_from_excel(db: Session, file_path: str):
         db.add(warehouse)
         db.commit()
 
-    # get default category
-    category = db.query(ProductCategory).first()
-    if not category:
-        category = ProductCategory(code="DEF", name="Default Category")
-        db.add(category)
-        db.commit()
-
     # Caching dictionaries to avoid N+1 queries
     cust_cache = {c.code: c for c in db.query(Customer).all()}
-    prod_cache = {p.sku: p for p in db.query(Product).all()}
-    unit_cache = {u.name: u for u in db.query(ProductUnit).all()}
+    prod_cache: dict[str, DistributorProduct] = {}
+    for p in db.query(DistributorProduct).order_by(DistributorProduct.id.asc()).all():
+        if p.distributor_sku:
+            prod_cache.setdefault(p.distributor_sku.strip().upper(), p)
 
     orders_dict = {}
 
@@ -63,26 +58,9 @@ def sync_from_excel(db: Session, file_path: str):
                 db.flush()
                 cust_cache[cust_code] = customer
 
-        # Product
-        prod_sku = str(row_dict.get('Mã sản phẩm'))
-        prod_name = str(row_dict.get('Sản phẩm') or '')
-        prod_unit_name = str(row_dict.get('ĐVT') or 'CAI')
-        
-        product = None
-        if prod_sku and prod_sku != 'None':
-            product = prod_cache.get(prod_sku)
-            if not product:
-                unit = unit_cache.get(prod_unit_name)
-                if not unit:
-                    unit = ProductUnit(code=prod_unit_name[:10], name=prod_unit_name)
-                    db.add(unit)
-                    db.flush()
-                    unit_cache[prod_unit_name] = unit
-                    
-                product = Product(sku=prod_sku, name=prod_name, category_id=category.id, unit_id=unit.id)
-                db.add(product)
-                db.flush()
-                prod_cache[prod_sku] = product
+        # Product (tra cứu từ distributor_products - không tự tạo Product legacy)
+        prod_sku = str(row_dict.get('Mã sản phẩm') or '').strip().upper()
+        product = prod_cache.get(prod_sku) if (prod_sku and prod_sku != 'NONE') else None
 
         if order_code not in orders_dict:
             # parse date

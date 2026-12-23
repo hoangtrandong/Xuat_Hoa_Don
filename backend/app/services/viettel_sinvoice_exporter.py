@@ -10,7 +10,7 @@ from xlutils.copy import copy
 
 from app.models.vinamilk import VinamilkOrderSnapshot
 from app.services.vinamilk_customer_code import normalize_vinamilk_customer_code
-from app.models.product import Product
+from app.models.product import CqtProductMapping, DistributorProduct
 from app.models.customer import Customer
 from app.models.multi_tenant_invoice import Distributor
 
@@ -44,14 +44,33 @@ def export_orders_to_viettel_sinvoice(
     if not snapshots:
         raise ValueError("Không tìm thấy dữ liệu cho các số đơn hàng đã chọn.")
 
-    # 2. Xây dựng bảng tra cứu sản phẩm SKU CQT theo npp_code hoặc sku
-    prod_map: Dict[str, Product] = {}
-    all_products = db.scalars(select(Product)).all()
-    for p in all_products:
-        if p.sku:
-            prod_map[p.sku.strip().upper()] = p
-        if p._npp_code:
-            prod_map[p._npp_code.strip().upper()] = p
+    # 2. Xây dựng bảng tra cứu sản phẩm (ưu tiên DistributorProduct kèm InvoiceProduct -> CqtProductMapping)
+    prod_info_map: Dict[str, Tuple[str, str, Optional[str]]] = {}
+    for cm in db.scalars(
+        select(CqtProductMapping).options(selectinload(CqtProductMapping.invoice_product))
+    ).all():
+        sku_u = (cm.cqt_sku or "").strip().upper()
+        if not sku_u:
+            continue
+        inv_p = cm.invoice_product
+        code_out = (inv_p.code if inv_p else cm.cqt_sku).strip()
+        name_out = (inv_p.name if inv_p else (cm.invoice_name_override or cm.cqt_name or sku_u)).strip()
+        unit_out = (inv_p.unit_name if inv_p else (cm.invoice_unit_name or cm.cqt_unit)) or None
+        prod_info_map.setdefault(sku_u, (code_out, name_out, unit_out))
+
+    for dp in db.scalars(
+        select(DistributorProduct)
+        .options(selectinload(DistributorProduct.invoice_product))
+        .order_by(DistributorProduct.id.asc())
+    ).all():
+        sku_u = (dp.distributor_sku or "").strip().upper()
+        if not sku_u:
+            continue
+        inv_p = dp.invoice_product
+        code_out = (inv_p.code if inv_p else (dp.invoice_product_code or dp.distributor_sku)).strip()
+        name_out = (inv_p.name if inv_p else (dp.invoice_product_name or dp.distributor_product_name or sku_u)).strip()
+        unit_out = (inv_p.unit_name if inv_p else dp.unit) or None
+        prod_info_map[sku_u] = (code_out, name_out, unit_out)
 
     # 3. Tra cứu thông tin Nhà phân phối & Khách hàng để lấy địa chỉ động (tránh hardcode)
     dist_obj = db.get(Distributor, distributor_id) if distributor_id else None
@@ -139,11 +158,11 @@ def export_orders_to_viettel_sinvoice(
             raw = snap.raw_payload or {}
             raw_sup = str(raw.get("Nguồn đồng bộ") or raw.get("Nhà cung cấp") or "VINAMILK")
             raw_code = (snap.product_code or "").strip().upper()
-            prod = prod_map.get(raw_code)
+            info = prod_info_map.get(raw_code)
 
-            cqt_sku = prod.sku if prod else raw_code
-            cqt_name = prod.name if prod else (snap.product_name or "Hàng hóa")
-            cqt_unit = (prod.unit.name if (prod and prod.unit) else None) or raw.get("ĐVT") or "THUNG"
+            cqt_sku = info[0] if info else raw_code
+            cqt_name = info[1] if info else (snap.product_name or "Hàng hóa")
+            cqt_unit = (info[2] if info else None) or raw.get("ĐVT") or "THUNG"
             promo_name = _extract_promo_name(raw, raw_sup)
 
             qty = float(raw.get("Số lượng") or raw.get("quantity") or 0.0)
@@ -308,11 +327,11 @@ def export_orders_to_viettel_sinvoice(
                 raw = snap.raw_payload or {}
                 snap_sup = str(raw.get("Nguồn đồng bộ") or raw.get("Nhà cung cấp") or raw_sup)
                 raw_code = (snap.product_code or "").strip().upper()
-                prod = prod_map.get(raw_code)
+                info = prod_info_map.get(raw_code)
 
-                cqt_sku = prod.sku if prod else raw_code
-                cqt_name = prod.name if prod else (snap.product_name or "Hàng hóa")
-                cqt_unit = (prod.unit.name if (prod and prod.unit) else None) or raw.get("ĐVT") or "THUNG"
+                cqt_sku = info[0] if info else raw_code
+                cqt_name = info[1] if info else (snap.product_name or "Hàng hóa")
+                cqt_unit = (info[2] if info else None) or raw.get("ĐVT") or "THUNG"
                 promo_name = _extract_promo_name(raw, snap_sup)
 
                 qty = float(raw.get("Số lượng") or raw.get("quantity") or 0.0)

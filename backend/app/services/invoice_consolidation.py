@@ -17,6 +17,7 @@ from xlutils.copy import copy as xl_copy
 from app.models.customer import Company, Customer, CustomerCompany
 from app.models.multi_tenant_invoice import Distributor, IssuedInvoice
 from app.models.product import (
+    CqtProductMapping,
     DistributorProduct,
     DmsNonInvoiceProduct,
     InvoiceProduct,
@@ -513,7 +514,28 @@ def consolidate_dms_orders_for_invoicing(
             if distributor_product.company_id is not None and (sku, None) not in distributor_invoice_profile_map:
                 distributor_invoice_profile_map[(sku, None)] = (invoice_code, invoice_name)
 
-    # Nạp sẵn bảng ProductCompany (kèm Company & InvoiceProduct) 1 lần để phân giải Công ty quản lý & Quy đổi quy cách (zero N+1)
+    # Nạp sẵn bảng CqtProductMapping (Phase 3) để phân giải Công ty QL & Sản phẩm XHĐ không phụ thuộc bảng products cũ
+    cqt_map_rows = db.scalars(
+        select(CqtProductMapping)
+        .options(
+            selectinload(CqtProductMapping.company),
+            selectinload(CqtProductMapping.invoice_product).selectinload(InvoiceProduct.default_company),
+        )
+        .order_by(CqtProductMapping.is_primary.desc(), CqtProductMapping.last_purchased_at.desc().nullslast())
+    ).all()
+    cqt_primary_company_by_sku: dict[str, Company] = {}
+    cqt_ip_by_sku: dict[str, InvoiceProduct] = {}
+    for cm in cqt_map_rows:
+        sku_u = (cm.cqt_sku or "").strip().upper()
+        if not sku_u:
+            continue
+        if cm.company is not None and sku_u not in cqt_primary_company_by_sku:
+            if distributor_id is None or cm.company.distributor_id in (None, distributor_id):
+                cqt_primary_company_by_sku[sku_u] = cm.company
+        if cm.invoice_product is not None and sku_u not in cqt_ip_by_sku:
+            cqt_ip_by_sku[sku_u] = cm.invoice_product
+
+    # Nạp sẵn bảng ProductCompany (fallback legacy) để phân giải Công ty quản lý & Quy đổi quy cách (zero N+1)
     pc_links = db.scalars(
         select(ProductCompany)
         .options(
@@ -778,6 +800,8 @@ def consolidate_dms_orders_for_invoicing(
                 pre_ip = pre_dp.invoice_product
             elif (pre_dp.invoice_product_code or "").strip():
                 pre_ip = invoice_product_by_code.get(pre_dp.invoice_product_code.strip().upper())
+        if pre_ip is None:
+            pre_ip = cqt_ip_by_sku.get(raw_prod_code) or cqt_ip_by_sku.get(npp_lookup_sku)
         if pre_ip is None and prod is not None and prod.invoice_product is not None:
             pre_ip = prod.invoice_product
 
@@ -792,9 +816,11 @@ def consolidate_dms_orders_for_invoicing(
             if customer.company is not None and customer.company.id not in seen_cids:
                 cust_companies.insert(0, customer.company)
 
-        # Công ty theo Sản phẩm: ưu tiên Công ty QL mặc định trên Sản phẩm XHĐ -> ProductCompany -> DistributorProduct.company
+        # Công ty theo Sản phẩm: ưu tiên Công ty QL mặc định trên Sản phẩm XHĐ -> CqtProductMapping -> ProductCompany -> DistributorProduct.company
         prod_comp: Company | None = (
             (pre_ip.default_company if (pre_ip and pre_ip.default_company) else None)
+            or cqt_primary_company_by_sku.get(raw_prod_code)
+            or cqt_primary_company_by_sku.get(npp_lookup_sku)
             or (prod_primary_company.get(prod.id) if prod else None)
             or (pre_dp.company if (pre_dp and pre_dp.company) else None)
         )

@@ -53,6 +53,237 @@ def run_database_migrations() -> None:
         raise
 
 
+def _ensure_business_product_fks_to_dp(engine) -> None:
+    """Safety-net chạy lúc startup (không phụ thuộc alembic_version):
+    đảm bảo toàn bộ 13 bảng nghiệp vụ trỏ FK sang `distributor_products(id)` thay vì bảng `products` cũ.
+    """
+    from sqlalchemy import text
+
+    if engine.dialect.name != "postgresql":
+        return
+
+    business_fks: list[tuple[str, str, str | None]] = [
+        ("inventory_lots", "product_id", None),
+        ("inventory_transactions", "product_id", None),
+        ("inventory_transfer_items", "product_id", None),
+        ("supplier_goods_discrepancies", "product_id", None),
+        ("employee_borrow_entries", "product_id", None),
+        ("delivery_request_items", "product_id", None),
+        ("delivery_request_order_items", "product_id", None),
+        ("delivery_order_items", "product_id", None),
+        ("delivery_return_items", "product_id", None),
+        ("sales_order_items", "product_id", None),
+        ("promotion_items", "product_id", None),
+        ("promotion_rules", "reward_product_id", None),
+        ("promotion_rule_reward_products", "product_id", "CASCADE"),
+    ]
+
+    with engine.connect() as conn:
+        conn.execute(text("SET lock_timeout = '5s'"))
+        conn.execute(text("SET statement_timeout = '30s'"))
+
+        # Kiểm tra nhanh trên pg_constraint xem có bảng nào còn FK trỏ sang `products` không
+        legacy_fk_rows = conn.execute(
+            text(
+                """
+                SELECT
+                    c.conname,
+                    t.relname AS table_name,
+                    a.attname AS col_name,
+                    rt.relname AS ref_table
+                FROM pg_constraint c
+                JOIN pg_class t ON t.oid = c.conrelid
+                JOIN pg_class rt ON rt.oid = c.confrelid
+                JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(c.conkey)
+                WHERE c.contype = 'f'
+                  AND rt.relname IN ('products', 'distributor_products')
+                  AND t.relname = ANY(:tables)
+                """
+            ),
+            {"tables": [t for t, _, _ in business_fks]},
+        ).all()
+
+        fks_by_tc: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        for conname, tname, cname, rname in legacy_fk_rows:
+            fks_by_tc.setdefault((tname, cname), []).append((conname, rname))
+
+        existing_tables = {
+            r[0]
+            for r in conn.execute(
+                text(
+                    "SELECT tablename FROM pg_tables WHERE schemaname = current_schema()"
+                )
+            ).all()
+        }
+        if "distributor_products" not in existing_tables:
+            return
+
+        pending_targets = []
+        for tname, cname, ondel in business_fks:
+            if tname not in existing_tables:
+                continue
+            entries = fks_by_tc.get((tname, cname), [])
+            has_prod_fk = any(ref == "products" for _, ref in entries)
+            has_dp_fk = any(ref == "distributor_products" for _, ref in entries)
+            if has_prod_fk or not has_dp_fk:
+                pending_targets.append((tname, cname, ondel, entries, has_prod_fk))
+
+        if not pending_targets:
+            return
+
+        logger.info(
+            "Startup FK safety-net: migrating %d table(s) from legacy products -> distributor_products...",
+            len(pending_targets),
+        )
+        has_legacy_products = "products" in existing_tables
+
+        if has_legacy_products:
+            with conn.begin_nested():
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO distributor_products (
+                            distributor_id, distributor_name, distributor_sku, distributor_product_name,
+                            invoice_product_id, conversion_num, conversion_den, supplier, unit,
+                            unit_price, boxes_per_carton, company_id, status, created_at, updated_at
+                        )
+                        SELECT DISTINCT ON (UPPER(TRIM(COALESCE(NULLIF(p.npp_code, ''), p.sku))))
+                            NULL, '',
+                            UPPER(TRIM(COALESCE(NULLIF(p.npp_code, ''), p.sku))),
+                            COALESCE(NULLIF(p.internal_name, ''), p.name, p.sku),
+                            p.invoice_product_id, 1, 1,
+                            COALESCE(p.supplier, ''),
+                            COALESCE(NULLIF(p.internal_unit, ''), u.code, 'HOP'),
+                            COALESCE(p.base_price, 0),
+                            GREATEST(COALESCE(p.boxes_per_carton, 1), 1),
+                            NULL, COALESCE(p.status, 'active'),
+                            COALESCE(p.created_at, NOW()), NOW()
+                        FROM products p
+                        LEFT JOIN product_units u ON u.id = p.unit_id
+                        WHERE COALESCE(NULLIF(TRIM(p.npp_code), ''), NULLIF(TRIM(p.sku), '')) IS NOT NULL
+                          AND NOT EXISTS (
+                            SELECT 1 FROM distributor_products dp
+                            WHERE UPPER(TRIM(dp.distributor_sku)) = UPPER(TRIM(COALESCE(NULLIF(p.npp_code, ''), p.sku)))
+                               OR UPPER(TRIM(dp.distributor_sku)) = UPPER(TRIM(p.sku))
+                          )
+                        ORDER BY UPPER(TRIM(COALESCE(NULLIF(p.npp_code, ''), p.sku))), p.id ASC
+                        ON CONFLICT DO NOTHING
+                        """
+                    )
+                )
+            conn.execute(text("DROP TABLE IF EXISTS _tmp_legacy_product_map"))
+            conn.execute(
+                text(
+                    """
+                    CREATE TEMP TABLE _tmp_legacy_product_map AS
+                    SELECT
+                        p.id AS old_id,
+                        COALESCE(
+                            (SELECT MIN(dp.id) FROM distributor_products dp
+                             WHERE UPPER(TRIM(dp.distributor_sku)) = UPPER(TRIM(COALESCE(NULLIF(p.npp_code, ''), p.sku)))),
+                            (SELECT MIN(dp.id) FROM distributor_products dp
+                             WHERE UPPER(TRIM(dp.distributor_sku)) = UPPER(TRIM(p.sku)))
+                        ) AS new_id
+                    FROM products p
+                    """
+                )
+            )
+
+        for tname, cname, ondel, entries, has_prod_fk in pending_targets:
+            try:
+                with conn.begin_nested():
+                    for conname, ref in entries:
+                        if ref == "products":
+                            conn.execute(
+                                text(f'ALTER TABLE "{tname}" DROP CONSTRAINT IF EXISTS "{conname}"')
+                            )
+
+                    if has_legacy_products and has_prod_fk:
+                        if tname == "promotion_rule_reward_products":
+                            conn.execute(
+                                text(
+                                    """
+                                    DELETE FROM promotion_rule_reward_products t
+                                    USING _tmp_legacy_product_map m
+                                    WHERE t.product_id = m.old_id
+                                      AND m.new_id IS NOT NULL
+                                      AND EXISTS (
+                                          SELECT 1
+                                          FROM promotion_rule_reward_products t2
+                                          LEFT JOIN _tmp_legacy_product_map m2 ON m2.old_id = t2.product_id
+                                          WHERE t2.promotion_rule_id = t.promotion_rule_id
+                                            AND COALESCE(m2.new_id, t2.product_id) = m.new_id
+                                            AND t2.product_id < t.product_id
+                                      )
+                                    """
+                                )
+                            )
+                        conn.execute(
+                            text(
+                                f"""
+                                UPDATE "{tname}" t
+                                SET "{cname}" = m.new_id
+                                FROM _tmp_legacy_product_map m
+                                WHERE t."{cname}" = m.old_id
+                                  AND m.new_id IS NOT NULL
+                                """
+                            )
+                        )
+
+                    is_nullable = conn.execute(
+                        text(
+                            """
+                            SELECT is_nullable FROM information_schema.columns
+                            WHERE table_schema = current_schema()
+                              AND table_name = :t AND column_name = :c
+                            """
+                        ),
+                        {"t": tname, "c": cname},
+                    ).scalar()
+                    if str(is_nullable or "").upper() == "YES":
+                        conn.execute(
+                            text(
+                                f"""
+                                UPDATE "{tname}" t
+                                SET "{cname}" = NULL
+                                WHERE t."{cname}" IS NOT NULL
+                                  AND NOT EXISTS (SELECT 1 FROM distributor_products dp WHERE dp.id = t."{cname}")
+                                """
+                            )
+                        )
+
+                    has_dp_fk = any(ref == "distributor_products" for _, ref in entries)
+                    if not has_dp_fk:
+                        fk_name = f"fk_{tname}_{cname}_dp"
+                        on_del_sql = f" ON DELETE {ondel}" if ondel else ""
+                        conn.execute(
+                            text(
+                                f'ALTER TABLE "{tname}" ADD CONSTRAINT "{fk_name}" '
+                                f'FOREIGN KEY ("{cname}") REFERENCES "distributor_products" ("id"){on_del_sql} NOT VALID'
+                            )
+                        )
+                        orphan_cnt = conn.execute(
+                            text(
+                                f"""
+                                SELECT COUNT(*) FROM "{tname}" t
+                                WHERE t."{cname}" IS NOT NULL
+                                  AND NOT EXISTS (SELECT 1 FROM distributor_products dp WHERE dp.id = t."{cname}")
+                                """
+                            )
+                        ).scalar()
+                        if not orphan_cnt:
+                            conn.execute(
+                                text(f'ALTER TABLE "{tname}" VALIDATE CONSTRAINT "{fk_name}"')
+                            )
+                    logger.info("Startup FK safety-net: %s.%s -> distributor_products.id OK", tname, cname)
+            except Exception as tbl_exc:
+                logger.error("Startup FK safety-net failed for %s.%s: %s", tname, cname, tbl_exc)
+
+        if has_legacy_products:
+            conn.execute(text("DROP TABLE IF EXISTS _tmp_legacy_product_map"))
+        conn.commit()
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     from sqlalchemy import text
@@ -194,6 +425,10 @@ async def lifespan(_: FastAPI):
                     conn.commit()
             except Exception as exc:
                 logger.warning("Could not auto-create tables: %s", exc)
+            try:
+                _ensure_business_product_fks_to_dp(engine)
+            except Exception as fk_exc:
+                logger.error("Startup FK safety-net error: %s", fk_exc, exc_info=True)
             try:
                 sync_default_roles()
                 admin_status = bootstrap_administrator_from_environment()

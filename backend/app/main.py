@@ -79,8 +79,8 @@ def _ensure_business_product_fks_to_dp(engine) -> None:
     ]
 
     with engine.connect() as conn:
-        conn.execute(text("SET lock_timeout = '5s'"))
-        conn.execute(text("SET statement_timeout = '30s'"))
+        conn.execute(text("SET lock_timeout = '15s'"))
+        conn.execute(text("SET statement_timeout = '60s'"))
 
         # Kiểm tra nhanh trên pg_constraint xem có bảng nào còn FK trỏ sang `products` không
         legacy_fk_rows = conn.execute(
@@ -190,6 +190,7 @@ def _ensure_business_product_fks_to_dp(engine) -> None:
             )
 
         for tname, cname, ondel, entries, has_prod_fk in pending_targets:
+            # Bước 1: Drop mọi FK cũ trỏ sang `products` (savepoint riêng -> không bao giờ bị rollback bởi bước UPDATE)
             try:
                 with conn.begin_nested():
                     for conname, ref in entries:
@@ -197,8 +198,14 @@ def _ensure_business_product_fks_to_dp(engine) -> None:
                             conn.execute(
                                 text(f'ALTER TABLE "{tname}" DROP CONSTRAINT IF EXISTS "{conname}"')
                             )
+            except Exception as drop_exc:
+                logger.error("Startup FK safety-net DROP legacy FK failed for %s.%s: %s", tname, cname, drop_exc)
+                continue
 
-                    if has_legacy_products and has_prod_fk:
+            # Bước 2: Remap old_id -> distributor_products.id (savepoint riêng để nếu 1 dòng lịch sử vướng constraint cũng không hoàn tác bước DROP FK)
+            if has_legacy_products and has_prod_fk:
+                try:
+                    with conn.begin_nested():
                         if tname == "promotion_rule_reward_products":
                             conn.execute(
                                 text(
@@ -229,7 +236,12 @@ def _ensure_business_product_fks_to_dp(engine) -> None:
                                 """
                             )
                         )
+                except Exception as upd_exc:
+                    logger.warning("Startup FK safety-net UPDATE remap warning for %s.%s: %s", tname, cname, upd_exc)
 
+            # Bước 3: Gắn FK mới trỏ sang `distributor_products(id)` với NOT VALID (và VALIDATE nếu không còn orphan)
+            try:
+                with conn.begin_nested():
                     is_nullable = conn.execute(
                         text(
                             """
@@ -276,8 +288,8 @@ def _ensure_business_product_fks_to_dp(engine) -> None:
                                 text(f'ALTER TABLE "{tname}" VALIDATE CONSTRAINT "{fk_name}"')
                             )
                     logger.info("Startup FK safety-net: %s.%s -> distributor_products.id OK", tname, cname)
-            except Exception as tbl_exc:
-                logger.error("Startup FK safety-net failed for %s.%s: %s", tname, cname, tbl_exc)
+            except Exception as fk_add_exc:
+                logger.error("Startup FK safety-net ADD dp FK failed for %s.%s: %s", tname, cname, fk_add_exc)
 
         if has_legacy_products:
             conn.execute(text("DROP TABLE IF EXISTS _tmp_legacy_product_map"))

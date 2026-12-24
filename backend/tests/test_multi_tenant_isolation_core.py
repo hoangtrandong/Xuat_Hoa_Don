@@ -443,6 +443,39 @@ def test_sync_orders_and_bulk_delete_isolated_per_tenant(tenant_env):
     )
     assert del_res.status_code == 403
 
+    # NPP A cannot access NPP B's partial delivery context or credit-approve NPP B's order
+    assert client.get(
+        "/api/v1/sync/vinamilk-orders/ORD-B-001/partial-delivery-context",
+        headers=hdr_a,
+    ).status_code == 403
+    assert client.post(
+        "/api/v1/sync/vinamilk-orders/ORD-B-001/credit-approve",
+        json={"decision": "APPROVE"},
+        headers=hdr_a,
+    ).status_code == 403
+
+    # Credit approvals list only shows NPP A pending orders
+    snap_a.credit_approval_status = "PENDING_APPROVAL"
+    snap_b.credit_approval_status = "PENDING_APPROVAL"
+    db.commit()
+    cred_res = client.get("/api/v1/sync/vinamilk-orders/credit-approvals", headers=hdr_a)
+    assert cred_res.status_code == 200
+    assert [r["order_number"] for r in cred_res.json()] == ["ORD-A-001"]
+
+    # Sales summary only aggregates NPP A snapshots
+    snap_a.warehouse_updated = True
+    snap_b.warehouse_updated = True
+    snap_a.raw_payload = {"Số lượng": 5, "Giá trị": 50000}
+    snap_b.raw_payload = {"Số lượng": 99, "Giá trị": 990000}
+    db.commit()
+    sum_res = client.get(
+        f"/api/v1/sync/vinamilk-orders/summary?from_date={today}&to_date={today}&group_by=product",
+        headers=hdr_a,
+    )
+    assert sum_res.status_code == 200
+    assert sum_res.json()["totals"]["sold_qty"] == 5.0
+    assert sum_res.json()["totals"]["sold_value"] == 50000.0
+
 
 def test_document_sequence_partitioned_per_distributor(tenant_env):
     from app.core.sequence import next_document_code

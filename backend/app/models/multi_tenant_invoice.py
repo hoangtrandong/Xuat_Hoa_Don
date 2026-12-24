@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from typing import Any, List
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, JSON, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, JSON, Numeric, String, Text, UniqueConstraint, event
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -236,6 +236,30 @@ class IssuedInvoiceOrderLink(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     invoice: Mapped["IssuedInvoice"] = relationship()
+
+
+@event.listens_for(IssuedInvoice, "after_update")
+def _auto_release_order_links_on_invoice_cancel(_mapper, connection, target: IssuedInvoice) -> None:
+    """Tự động nhả liên kết chống trùng đơn hàng khi HĐĐT chuyển sang CANCELLED hoặc REPLACED."""
+    if (target.status or "").strip().upper() in ("CANCELLED", "REPLACED"):
+        connection.execute(
+            IssuedInvoiceOrderLink.__table__.update()
+            .where(
+                IssuedInvoiceOrderLink.invoice_id == target.id,
+                IssuedInvoiceOrderLink.is_active.is_(True),
+            )
+            .values(is_active=False)
+        )
+
+
+@event.listens_for(IssuedInvoice, "before_delete")
+def _auto_delete_order_links_on_invoice_delete(_mapper, connection, target: IssuedInvoice) -> None:
+    """Đảm bảo xóa sạch liên kết đơn hàng khi xóa HĐĐT (an toàn cả trên SQLite không bật FK cascade)."""
+    connection.execute(
+        IssuedInvoiceOrderLink.__table__.delete().where(
+            IssuedInvoiceOrderLink.invoice_id == target.id
+        )
+    )
 
 
 class TaxAuthorityCredential(Base):

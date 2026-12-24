@@ -2992,8 +2992,18 @@ def create_adjustment_or_replacement_invoice(
         items=new_items,
     )
     db.add(new_inv)
+    db.flush()
 
     parent_invoice.status = "ADJUSTED" if clean_mode == "ADJUSTMENT" else "REPLACED"
+    if clean_mode == "REPLACEMENT":
+        from app.services.einvoice_gateway import (
+            register_invoice_order_links,
+            release_invoice_order_links,
+        )
+        release_invoice_order_links(db, parent_invoice.id)
+        db.flush()
+        register_invoice_order_links(db, new_inv.distributor_id, new_inv.id, new_inv.source_order_numbers)
+
     db.commit()
     db.refresh(new_inv)
     return new_inv

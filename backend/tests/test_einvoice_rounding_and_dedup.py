@@ -127,3 +127,91 @@ def test_duplicate_invoice_order_guard_and_cancel_release(einvoice_db):
     db.commit()
 
     ensure_orders_not_already_invoiced(db, dist_a.id, ["ORD-002"])
+
+
+def test_auto_release_order_links_on_status_cancel_delete_and_replacement(einvoice_db):
+    from app.models.multi_tenant_invoice import IssuedInvoiceItem
+    from app.services.tax_inventory_service import create_adjustment_or_replacement_invoice
+
+    db, dist_a, _ = einvoice_db
+
+    # 1. Updating status to CANCELLED automatically releases links via ORM event listener
+    inv1 = IssuedInvoice(
+        distributor_id=dist_a.id,
+        provider="INTRUST",
+        invoice_template_code="1/001",
+        invoice_series="1C26TDD",
+        invoice_number="0000010",
+        status="ISSUED",
+        buyer_name="Khach Auto Cancel",
+        source_order_numbers=["ORD-AUTO-1"],
+    )
+    db.add(inv1)
+    db.flush()
+    register_invoice_order_links(db, dist_a.id, inv1.id, ["ORD-AUTO-1"])
+    db.commit()
+
+    with pytest.raises(DuplicateInvoiceOrderError):
+        ensure_orders_not_already_invoiced(db, dist_a.id, ["ORD-AUTO-1"])
+
+    inv1.status = "CANCELLED"
+    db.commit()  # No manual release_invoice_order_links() call!
+    ensure_orders_not_already_invoiced(db, dist_a.id, ["ORD-AUTO-1"])
+
+    # 2. Deleting an invoice automatically removes its links
+    inv2 = IssuedInvoice(
+        distributor_id=dist_a.id,
+        provider="INTRUST",
+        invoice_template_code="1/001",
+        invoice_series="1C26TDD",
+        invoice_number="0000011",
+        status="DRAFT",
+        buyer_name="Khach Auto Delete",
+        source_order_numbers=["ORD-AUTO-2"],
+        items=[
+            IssuedInvoiceItem(
+                line_number=1,
+                product_code="SKU1",
+                product_name="Sua 1",
+                unit_name="Hop",
+                quantity=2,
+                unit_price=10000,
+                amount_before_tax=20000,
+                vat_rate=8.0,
+                vat_amount=1600,
+                total_amount=21600,
+            )
+        ],
+    )
+    db.add(inv2)
+    db.flush()
+    register_invoice_order_links(db, dist_a.id, inv2.id, ["ORD-AUTO-2"])
+    db.commit()
+
+    # 3. Replacement invoice releases parent's link and binds ORD-AUTO-2 to the new invoice
+    rep_inv = create_adjustment_or_replacement_invoice(
+        db,
+        parent_invoice=inv2,
+        mode="REPLACEMENT",
+        reason="Sai so luong giao thuc te",
+        items_payload=[
+            {
+                "product_code": "SKU1",
+                "product_name": "Sua 1",
+                "unit_name": "Hop",
+                "quantity": 1,
+                "unit_price": 10000,
+                "vat_rate": 8.0,
+            }
+        ],
+        issued_by="admin",
+    )
+    assert inv2.status == "REPLACED"
+    # ORD-AUTO-2 is now locked by rep_inv
+    with pytest.raises(DuplicateInvoiceOrderError):
+        ensure_orders_not_already_invoiced(db, dist_a.id, ["ORD-AUTO-2"])
+
+    # Deleting rep_inv frees ORD-AUTO-2 again
+    db.delete(rep_inv)
+    db.commit()
+    ensure_orders_not_already_invoiced(db, dist_a.id, ["ORD-AUTO-2"])

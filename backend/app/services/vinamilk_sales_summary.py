@@ -9,7 +9,7 @@ from collections import defaultdict
 from datetime import date
 from typing import Any, Iterable
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.vinamilk import VinamilkOrderReplacement, VinamilkOrderSnapshot
@@ -90,6 +90,7 @@ def build_sales_summary(
     customer: str | None = None,
     staff: str | None = None,
     product: str | None = None,
+    distributor_code: str | None = None,
 ) -> dict[str, Any]:
     if group_by not in GROUP_BY_VALUES:
         raise ValueError(f"group_by phải là một trong {', '.join(GROUP_BY_VALUES)}.")
@@ -121,13 +122,16 @@ def build_sales_summary(
     )
     # Lấy thêm dòng của các đơn có liên kết thay thế dù nằm ngoài kỳ để đối chiếu đơn cũ/đơn mới.
     scope = or_(in_range, VinamilkOrderSnapshot.order_number.in_(linked_orders)) if linked_orders else in_range
-    rows = db.scalars(
-        select(VinamilkOrderSnapshot).where(
-            VinamilkOrderSnapshot.order_number.is_not(None),
-            VinamilkOrderSnapshot.product_code.is_not(None),
-            scope,
+    snap_stmt = select(VinamilkOrderSnapshot).where(
+        VinamilkOrderSnapshot.order_number.is_not(None),
+        VinamilkOrderSnapshot.product_code.is_not(None),
+        scope,
+    )
+    if distributor_code and distributor_code.strip():
+        snap_stmt = snap_stmt.where(
+            func.upper(VinamilkOrderSnapshot.distributor_code) == distributor_code.strip().upper()
         )
-    ).all()
+    rows = db.scalars(snap_stmt).all()
 
     def in_period(row: VinamilkOrderSnapshot) -> bool:
         return row.order_created_date is not None and from_date <= row.order_created_date <= to_date

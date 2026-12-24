@@ -3386,10 +3386,14 @@ def summarize_vinamilk_sales(
     staff: str | None = Query(default=None, max_length=120),
     product: str | None = Query(default=None, max_length=120),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     if to_date < from_date:
         raise HTTPException(status_code=422, detail="Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.")
-    return build_sales_summary(db, from_date, to_date, group_by, customer, staff, product)
+    user_dist_code = _resolve_user_distributor_code(db, current_user)
+    return build_sales_summary(
+        db, from_date, to_date, group_by, customer, staff, product, distributor_code=user_dist_code
+    )
 
 
 @router.get("/vinamilk-orders/order-options")
@@ -3505,16 +3509,20 @@ def list_vinamilk_customer_options(
     search: str = Query(default="", max_length=120),
     limit: int = Query(default=500, ge=1, le=2000),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Trả về danh sách khách hàng từ bảng customers (kèm cửa hàng/công ty) và từ các đơn DMS đã đồng bộ."""
     term = search.strip()
     options_by_code: dict[str, dict[str, Any]] = {}
+    user_dist_id = getattr(current_user, "distributor_id", None) if current_user else None
 
     cust_stmt = select(Customer).options(
         joinedload(Customer.store),
         joinedload(Customer.company),
         joinedload(Customer.addresses),
     )
+    if user_dist_id is not None:
+        cust_stmt = cust_stmt.where(Customer.distributor_id == user_dist_id)
     if term:
         like_term = f"%{term}%"
         cust_stmt = cust_stmt.where(or_(Customer.code.ilike(like_term), Customer.name.ilike(like_term)))
@@ -3578,12 +3586,16 @@ def list_vinamilk_staff_options(
     search: str = Query(default="", max_length=120),
     limit: int = Query(default=500, ge=1, le=2000),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Trả về danh sách NVBH từ bảng employees và từ các đơn DMS đã đồng bộ."""
     term = search.strip()
     options_by_code: dict[str, dict[str, Any]] = {}
+    user_dist_id = getattr(current_user, "distributor_id", None) if current_user else None
 
     emp_stmt = select(Employee)
+    if user_dist_id is not None:
+        emp_stmt = emp_stmt.where(Employee.distributor_id == user_dist_id)
     if term:
         like_term = f"%{term}%"
         emp_stmt = emp_stmt.where(
@@ -3728,6 +3740,11 @@ def update_vinamilk_order_replacement(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _ensure_snapshot_order_in_scope(db, new_order_number, current_user)
+    if payload.replaced_order_number:
+        for old_num in payload.replaced_order_number.split(","):
+            if old_num.strip():
+                _ensure_snapshot_order_in_scope(db, old_num.strip(), current_user)
     actor = getattr(current_user, "username", None)
     _update_order_replacement(
         db,
@@ -4213,6 +4230,9 @@ def preview_reconcile_replaced_orders(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _ensure_snapshot_order_in_scope(db, payload.new_order_number, current_user)
+    for tgt in payload.target_order_numbers:
+        _ensure_snapshot_order_in_scope(db, tgt, current_user)
     return _compute_reconcile_replaced_preview(db, payload.new_order_number, payload.target_order_numbers)
 
 
@@ -4274,6 +4294,9 @@ def confirm_reconcile_replaced_orders(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _ensure_snapshot_order_in_scope(db, payload.new_order_number, current_user)
+    for tgt in payload.target_order_numbers:
+        _ensure_snapshot_order_in_scope(db, tgt, current_user)
     actor = getattr(current_user, "username", None) or "system"
     preview = _compute_reconcile_replaced_preview(db, payload.new_order_number, payload.target_order_numbers)
     if not preview["can_confirm"]:
@@ -4386,6 +4409,7 @@ def undo_reconcile_replaced_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _ensure_snapshot_order_in_scope(db, new_order_number, current_user)
     actor = getattr(current_user, "username", None) or "system"
     clean_new = (new_order_number or "").strip()
     rep = db.get(VinamilkOrderReplacement, clean_new)
@@ -4472,6 +4496,7 @@ def get_partial_delivery_context(
     clean_num = (order_number or "").strip()
     if not clean_num:
         raise HTTPException(status_code=400, detail="Số đơn hàng không hợp lệ.")
+    _ensure_snapshot_order_in_scope(db, clean_num, current_user)
 
     snaps = list(
         db.scalars(
@@ -5033,6 +5058,7 @@ def _revert_partial_delivery_settle(
     clean_num = (order_number or "").strip()
     if not clean_num:
         raise HTTPException(status_code=400, detail="Số đơn hàng không hợp lệ.")
+    _ensure_snapshot_order_in_scope(db, clean_num, current_user)
 
     # 1. Tìm bản ghi SPLIT hoặc PARTIAL_RETURN liên kết giữa đơn gốc và đơn thực giao/đơn thay thế
     rep = db.scalar(
@@ -5173,6 +5199,7 @@ def revert_partial_delivery_settle(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _ensure_snapshot_order_in_scope(db, order_number, current_user)
     actor = getattr(current_user, "username", None) or "system"
     return _revert_partial_delivery_settle(db=db, order_number=order_number, actor=actor)
 
@@ -5183,6 +5210,7 @@ def split_vinamilk_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _ensure_snapshot_order_in_scope(db, payload.source_order_number, current_user)
     actor_label = getattr(current_user, "username", None)
     emp_id = getattr(current_user, "employee_id", None)
     if emp_id:
@@ -5831,22 +5859,31 @@ def list_vinamilk_split_order_requests(
     status: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    user_dist_code = _resolve_user_distributor_code(db, current_user)
     stmt = select(VinamilkOrderSplitRequest).order_by(
         VinamilkOrderSplitRequest.requested_at.desc(),
         VinamilkOrderSplitRequest.id.desc(),
     )
+    if user_dist_code:
+        scoped_orders_subq = select(func.upper(VinamilkOrderSnapshot.order_number)).where(
+            func.upper(VinamilkOrderSnapshot.distributor_code) == user_dist_code
+        )
+        stmt = stmt.where(func.upper(VinamilkOrderSplitRequest.source_order_number).in_(scoped_orders_subq))
     if status and status.strip() and status.strip().upper() != "ALL":
         stmt = stmt.where(VinamilkOrderSplitRequest.status == status.strip().upper())
     rows = db.scalars(stmt.limit(limit)).all()
-    pending_count = (
-        db.scalar(
-            select(func.count())
-            .select_from(VinamilkOrderSplitRequest)
-            .where(VinamilkOrderSplitRequest.status == "PENDING")
-        )
-        or 0
+    pending_stmt = (
+        select(func.count())
+        .select_from(VinamilkOrderSplitRequest)
+        .where(VinamilkOrderSplitRequest.status == "PENDING")
     )
+    if user_dist_code:
+        pending_stmt = pending_stmt.where(
+            func.upper(VinamilkOrderSplitRequest.source_order_number).in_(scoped_orders_subq)
+        )
+    pending_count = db.scalar(pending_stmt) or 0
     return {
         "requests": [_serialize_split_order_request(r) for r in rows],
         "pending_count": int(pending_count),
@@ -5859,6 +5896,7 @@ def create_vinamilk_split_order_request(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _ensure_snapshot_order_in_scope(db, payload.source_order_number, current_user)
     return _create_split_order_request(
         db,
         payload,
@@ -5878,6 +5916,9 @@ def approve_vinamilk_split_order_request(
             status_code=403,
             detail="Chỉ tài khoản Admin hoặc Kế toán mới được duyệt yêu cầu tách đơn.",
         )
+    req_obj = db.get(VinamilkOrderSplitRequest, request_id)
+    if req_obj is not None:
+        _ensure_snapshot_order_in_scope(db, req_obj.source_order_number, current_user)
     return _approve_split_order_request(
         db,
         request_id,
@@ -5898,6 +5939,9 @@ def reject_vinamilk_split_order_request(
             status_code=403,
             detail="Chỉ tài khoản Admin hoặc Kế toán mới được từ chối yêu cầu tách đơn.",
         )
+    req_obj = db.get(VinamilkOrderSplitRequest, request_id)
+    if req_obj is not None:
+        _ensure_snapshot_order_in_scope(db, req_obj.source_order_number, current_user)
     return _reject_split_order_request(
         db,
         request_id,
@@ -5912,6 +5956,8 @@ def merge_vinamilk_orders(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    for src_num in payload.source_order_numbers:
+        _ensure_snapshot_order_in_scope(db, src_num, current_user)
     return _merge_vinamilk_orders(
         db,
         payload,
@@ -5926,6 +5972,7 @@ def revert_split_or_merge_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _ensure_snapshot_order_in_scope(db, order_number, current_user)
     return _revert_split_or_merge_order(
         db,
         order_number,
@@ -7103,11 +7150,17 @@ def list_credit_approval_orders(
     current_user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     """Danh sách các đơn hàng vượt hạn mức đang chờ Quản lý/Kế toán duyệt."""
-    rows = db.scalars(
+    user_dist_code = _resolve_user_distributor_code(db, current_user)
+    credit_stmt = (
         select(VinamilkOrderSnapshot)
         .where(VinamilkOrderSnapshot.credit_approval_status == status_filter.strip().upper())
         .order_by(VinamilkOrderSnapshot.synced_at.desc())
-    ).all()
+    )
+    if user_dist_code:
+        credit_stmt = credit_stmt.where(
+            func.upper(VinamilkOrderSnapshot.distributor_code) == user_dist_code
+        )
+    rows = db.scalars(credit_stmt).all()
     grouped: dict[str, dict[str, Any]] = {}
     for row in rows:
         onum = (row.order_number or "").strip()
@@ -7146,6 +7199,7 @@ def review_credit_approval_order(
 ) -> dict[str, Any]:
     """Duyệt hoặc Từ chối đơn hàng vượt hạn mức công nợ. Nếu duyệt sẽ tự động sinh DO."""
     target = order_number.strip()
+    _ensure_snapshot_order_in_scope(db, target, current_user)
     decision = str(payload.get("decision") or "APPROVE").strip().upper()
     if decision not in ("APPROVE", "REJECT"):
         raise HTTPException(status_code=400, detail="decision phải là APPROVE hoặc REJECT.")

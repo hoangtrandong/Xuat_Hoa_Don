@@ -5452,6 +5452,9 @@ def sync_intrust_invoice_statuses(
             if remote.get("status"):
                 inv.provider_status = str(remote["status"])
                 inv.status = map_intrust_status_to_internal(inv.provider_status, default_status=inv.status)
+                if inv.status in ("CANCELLED", "REPLACED"):
+                    from app.services.einvoice_gateway import release_invoice_order_links
+                    release_invoice_order_links(db, inv.id)
             inv.provider_error = str(remote.get("error_content_invoice") or "") or None
             db.add(inv)
             updated_items.append(

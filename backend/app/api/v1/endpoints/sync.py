@@ -5124,35 +5124,62 @@ def _revert_partial_delivery_settle(
         )
 
     rep_type_upper = (rep.replacement_type or "").strip().upper()
-    child_num = rep.new_order_number.strip()
     source_num = (rep.replaced_order_number or "").strip()
 
-    # 2. Chặn nếu đơn thực giao con đã được khớp đơn DMS đánh lại (RECONCILE_REPLACED)
-    reconciled_by = db.scalar(
-        select(VinamilkOrderReplacement.new_order_number)
-        .where(
-            VinamilkOrderReplacement.replacement_type == "RECONCILE_REPLACED",
-            func.upper(VinamilkOrderReplacement.replaced_order_number).like(f"%{child_num.upper()}%"),
+    # Nếu là PARTIAL_RETURN, lấy toàn bộ các đơn mới cùng thay thế cho đơn gốc source_num
+    if rep_type_upper == "PARTIAL_RETURN" and source_num:
+        related_reps = list(
+            db.scalars(
+                select(VinamilkOrderReplacement).where(
+                    VinamilkOrderReplacement.replacement_type == "PARTIAL_RETURN",
+                    func.upper(func.trim(VinamilkOrderReplacement.replaced_order_number)) == source_num.upper(),
+                )
+            ).all()
         )
-        .limit(1)
-    )
-    if reconciled_by:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Đơn thực giao {child_num} đã khớp với đơn DMS {reconciled_by}. Vui lòng hoàn tác khớp đơn DMS trước.",
-        )
+    else:
+        related_reps = [rep]
 
-    # 3. Kiểm tra & hủy phiếu trả kho (DeliveryReturn) gắn với đơn thực giao
+    child_nums = [r.new_order_number.strip() for r in related_reps if r.new_order_number and r.new_order_number.strip()]
+    child_num = child_nums[0] if child_nums else rep.new_order_number.strip()
+    child_nums_upper = [c.upper() for c in child_nums]
+
+    # 2. Chặn nếu đơn thực giao con đã được khớp đơn DMS đánh lại (RECONCILE_REPLACED)
+    for c_num in child_nums:
+        reconciled_by = db.scalar(
+            select(VinamilkOrderReplacement.new_order_number)
+            .where(
+                VinamilkOrderReplacement.replacement_type == "RECONCILE_REPLACED",
+                func.upper(VinamilkOrderReplacement.replaced_order_number).like(f"%{c_num.upper()}%"),
+            )
+            .limit(1)
+        )
+        if reconciled_by:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Đơn thực giao {c_num} đã khớp với đơn DMS {reconciled_by}. Vui lòng hoàn tác khớp đơn DMS trước.",
+            )
+
+    # 3. Kiểm tra & hủy phiếu trả kho (DeliveryReturn) gắn với đơn thực giao / các đơn thay thế
     from app.models.finance import DeliveryReturn
     from app.models.inventory import DeliveryOrderItem
 
-    linked_returns = list(
+    candidate_returns = list(
         db.scalars(
             select(DeliveryReturn).where(
-                func.upper(func.trim(DeliveryReturn.replacement_order_number)) == child_num.upper()
+                DeliveryReturn.replacement_order_number.is_not(None),
             )
         ).all()
     )
+    linked_returns = []
+    for ret in candidate_returns:
+        parts_upper = {
+            p.strip().upper()
+            for p in (ret.replacement_order_number or "").split(",")
+            if p.strip()
+        }
+        if parts_upper & set(child_nums_upper):
+            linked_returns.append(ret)
+
     cancelled_return_codes: list[str] = []
     for ret in linked_returns:
         if ret.status in ("WAREHOUSE_RECEIVED", "APPROVED"):
@@ -5176,7 +5203,7 @@ def _revert_partial_delivery_settle(
             select(DeliveryOrder)
             .join(DeliveryOrderSource, DeliveryOrderSource.delivery_order_id == DeliveryOrder.id)
             .where(
-                func.upper(func.trim(DeliveryOrderSource.order_number)) == child_num.upper(),
+                func.upper(func.trim(DeliveryOrderSource.order_number)).in_(child_nums_upper),
                 DeliveryOrder.code.like("DO-TT-%"),
             )
         ).all()
@@ -5189,17 +5216,35 @@ def _revert_partial_delivery_settle(
         db.delete(s_do)
 
     # 5. Xóa liên kết SPLIT/PARTIAL_RETURN; chỉ xóa snapshot đơn con nếu là đơn cắt tổng hợp (SPLIT + is_synthetic)
-    db.delete(rep)
+    for r in related_reps:
+        db.delete(r)
     deleted_synthetic: list[str] = []
     if rep_type_upper == "SPLIT":
         res_del = db.execute(
             delete(VinamilkOrderSnapshot).where(
-                func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == child_num.upper(),
+                func.upper(func.trim(VinamilkOrderSnapshot.order_number)).in_(child_nums_upper),
                 VinamilkOrderSnapshot.is_synthetic.is_(True),
             )
         )
         if res_del.rowcount:
-            deleted_synthetic.append(child_num)
+            deleted_synthetic.extend(child_nums)
+    elif rep_type_upper == "PARTIAL_RETURN":
+        # Reset processing_status trên snapshot các đơn mới và đơn cũ
+        for s in db.scalars(
+            select(VinamilkOrderSnapshot).where(
+                func.upper(func.trim(VinamilkOrderSnapshot.order_number)).in_(child_nums_upper)
+            )
+        ).all():
+            if s.processing_status in ("Đã giao", "Đã giao (TT)"):
+                s.processing_status = None
+        if source_num:
+            for s in db.scalars(
+                select(VinamilkOrderSnapshot).where(
+                    func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == source_num.upper()
+                )
+            ).all():
+                if s.processing_status in ("Giao 1 phần/ Đã hủy", "Giao 1 phần"):
+                    s.processing_status = None
 
     # 6. Khôi phục DO gốc & DeliveryRequestOrder gốc từ PARTIAL_DELIVERED về IN_TRANSIT
     orig_dos = list(
@@ -5225,15 +5270,16 @@ def _revert_partial_delivery_settle(
         dro.delivery_status = "IN_TRANSIT"
 
     db.commit()
+    child_label = ", ".join(child_nums)
     return {
-        "reverted_orders": [child_num],
+        "reverted_orders": child_nums,
         "deleted_synthetic_orders": deleted_synthetic,
         "restored_orders": [source_num],
         "deleted_do_codes": deleted_do_codes,
         "cancelled_return_codes": cancelled_return_codes,
         "message": (
             f"Đã hoàn tác chốt giao 1 phần đơn {source_num} "
-            + (f"(xóa đơn cắt {child_num}" if deleted_synthetic else f"(gỡ liên kết đơn thay thế {child_num}")
+            + (f"(xóa đơn cắt {child_label}" if deleted_synthetic else f"(gỡ liên kết đơn thay thế {child_label}")
             + (f", hủy phiếu trả kho {', '.join(cancelled_return_codes)}" if cancelled_return_codes else "")
             + "). Anh có thể chốt lại số lượng hoặc gán đơn thay thế mới."
         ),

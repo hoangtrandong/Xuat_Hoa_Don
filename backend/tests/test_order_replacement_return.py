@@ -22,7 +22,7 @@ from app.models.inventory import (
     Warehouse,
     WarehouseLocation,
 )
-from app.models.product import Product, ProductCategory, ProductGroup, ProductGroupItem, ProductUnit
+from app.models.product import DistributorProduct
 from app.models.vinamilk import VinamilkOrderReplacement, VinamilkOrderSnapshot
 from app.services.order_replacement_return import (
     create_replacement_return,
@@ -47,25 +47,13 @@ def db():
         session.flush()
 
         loc = WarehouseLocation(warehouse_id=wh.id, code="A-01", name="Ke A1", is_active=True)
-        cat = ProductCategory(code="MILK", name="Sua")
-        unit = ProductUnit(code="HOP", name="Hop")
-        session.add_all([loc, cat, unit])
+        session.add(loc)
         session.flush()
 
-        p1 = Product(sku="SP01", name="Sua Tuoi 1L", category_id=cat.id, unit_id=unit.id, boxes_per_carton=12)
-        p2 = Product(sku="SP02", name="Sua Chua 100g", category_id=cat.id, unit_id=unit.id, boxes_per_carton=48)
+        p1 = DistributorProduct(distributor_sku="SP01", distributor_product_name="Sua Tuoi 1L", unit="Hop", boxes_per_carton=12)
+        p2 = DistributorProduct(distributor_sku="SP02", distributor_product_name="Sua Chua 100g", unit="Hop", boxes_per_carton=48)
         emp = Employee(code="NV01", name="Nguyen Van A", position="Delivery", phone="0901111111", status="active")
         session.add_all([p1, p2, emp])
-        session.flush()
-
-        g1 = ProductGroup(name="Sua Tuoi 1L", representative_product_id=p1.id)
-        g2 = ProductGroup(name="Sua Chua 100g", representative_product_id=p2.id)
-        session.add_all([g1, g2])
-        session.flush()
-        session.add_all([
-            ProductGroupItem(product_group_id=g1.id, product_id=p1.id),
-            ProductGroupItem(product_group_id=g2.id, product_id=p2.id),
-        ])
         session.flush()
 
         lot1 = InventoryLot(
@@ -310,3 +298,117 @@ def test_cancel_pending_replacement_return_cleans_up_link(db):
     session.refresh(dro)
     assert dro.delivery_status == "PENDING"
     assert get_employee_balance(session, ctx["emp"].id) == 290000.0
+
+
+def test_multiple_new_orders_replacement_keeps_separate_and_returns_diff(db):
+    session, ctx = db
+    emp = ctx["emp"]
+    dro = ctx["dro"]
+    today = date.today()
+
+    # Thêm đơn mới thứ 2 trên DMS: 6 SP01 (60,000đ) + 4 SP02 (20,000đ) = 80,000đ
+    # Đơn cũ: 24 SP01 (240k) + 10 SP02 (50k) = 290k
+    # Đơn mới 1 (SO-NEW-002): 12 SP01 = 120k
+    # Đơn mới 2 (SO-NEW-003): 6 SP01 + 4 SP02 = 80k
+    # => Tổng 2 đơn mới = 200k; Chênh lệch trả kho = 6 SP01 + 6 SP02 = 90k
+    session.add_all([
+        VinamilkOrderSnapshot(
+            remote_key="new-2-1",
+            order_number="SO-NEW-003",
+            customer_code="KH01",
+            customer_name="Tap Hoa A",
+            product_code="SP01",
+            product_name="Sua Tuoi 1L",
+            order_created_date=today,
+            synced_from=today,
+            synced_to=today,
+            warehouse_updated=False,
+            returned=False,
+            raw_payload={"Số lượng": 6, "Giá trị": 60000},
+        ),
+        VinamilkOrderSnapshot(
+            remote_key="new-2-2",
+            order_number="SO-NEW-003",
+            customer_code="KH01",
+            customer_name="Tap Hoa A",
+            product_code="SP02",
+            product_name="Sua Chua 100g",
+            order_created_date=today,
+            synced_from=today,
+            synced_to=today,
+            warehouse_updated=False,
+            returned=False,
+            raw_payload={"Số lượng": 4, "Giá trị": 20000},
+        ),
+    ])
+    session.commit()
+
+    # 1. Preview đối chiếu 2 đơn mới tách riêng
+    preview = preview_replacement_return(
+        session,
+        old_order_number="SO-OLD-001",
+        new_order_numbers=["SO-NEW-002", "SO-NEW-003"],
+    )
+    assert preview["can_create"] is True
+    assert len(preview["new_orders"]) == 2
+    assert len(preview["new_order_groups"]) == 2
+    assert preview["new_order_groups"][0]["order"]["order_number"] == "SO-NEW-002"
+    assert preview["new_order_groups"][0]["order"]["total_amount"] == 120000.0
+    assert len(preview["new_order_groups"][0]["lines"]) == 1
+    assert preview["new_order_groups"][1]["order"]["order_number"] == "SO-NEW-003"
+    assert preview["new_order_groups"][1]["order"]["total_amount"] == 80000.0
+    assert len(preview["new_order_groups"][1]["lines"]) == 2
+    assert preview["old_amount"] == 290000.0
+    assert preview["new_amount"] == 200000.0
+    assert preview["return_amount"] == 90000.0
+    assert preview["total_return_qty"] == 12  # 6 SP01 + 6 SP02
+
+    # 2. Tạo lệnh thay thế với 2 đơn mới
+    ret = create_replacement_return(
+        session,
+        old_delivery_request_order_id=dro.id,
+        new_order_numbers=["SO-NEW-002", "SO-NEW-003"],
+        created_by="nv_sale",
+        note="Ghep 2 don danh lai",
+    )
+    assert ret.status == "PENDING_WAREHOUSE"
+    assert ret.replacement_order_number == "SO-NEW-002, SO-NEW-003"
+    assert float(ret.amount) == 90000.0
+
+    # Mỗi đơn mới đều có bản ghi VinamilkOrderReplacement riêng biệt trỏ về đơn cũ
+    rep1 = session.get(VinamilkOrderReplacement, "SO-NEW-002")
+    rep2 = session.get(VinamilkOrderReplacement, "SO-NEW-003")
+    assert rep1 is not None and rep1.replaced_order_number == "SO-OLD-001" and rep1.replacement_type == "PARTIAL_RETURN"
+    assert rep2 is not None and rep2.replaced_order_number == "SO-OLD-001" and rep2.replacement_type == "PARTIAL_RETURN"
+
+    # Snapshot từng đơn mới đều được đánh dấu "Đã giao (TT)"
+    for ord_num in ("SO-NEW-002", "SO-NEW-003"):
+        snaps = session.scalars(
+            select(VinamilkOrderSnapshot).where(VinamilkOrderSnapshot.order_number == ord_num)
+        ).all()
+        assert snaps and all(s.processing_status == "Đã giao (TT)" for s in snaps)
+
+    # 3. Hủy phiếu trả kho PENDING -> gỡ liên kết cả 2 đơn mới và reset processing_status
+    cancelled = cancel_delivery_return(session, ret.id, cancelled_by="nv_sale", reason="Huy de chon lai")
+    assert cancelled.status == "CANCELLED"
+    assert session.get(VinamilkOrderReplacement, "SO-NEW-002") is None
+    assert session.get(VinamilkOrderReplacement, "SO-NEW-003") is None
+    for ord_num in ("SO-NEW-002", "SO-NEW-003"):
+        snaps = session.scalars(
+            select(VinamilkOrderSnapshot).where(VinamilkOrderSnapshot.order_number == ord_num)
+        ).all()
+        assert all(s.processing_status is None for s in snaps)
+
+    # 4. Tạo lại và cho thủ kho xác nhận nhận hàng -> công nợ NVGH còn 200,000đ (= 120k + 80k)
+    ret2 = create_replacement_return(
+        session,
+        old_delivery_request_order_id=dro.id,
+        new_order_numbers=["SO-NEW-002", "SO-NEW-003"],
+        created_by="nv_sale",
+    )
+    receive_delivery_return(session, return_id=ret2.id, received_by="thu_kho_1", restore_stock=True)
+    assert get_employee_balance(session, emp.id) == 200000.0
+    session.refresh(ctx["lot1"])
+    session.refresh(ctx["lot2"])
+    assert ctx["lot1"].quantity_on_hand == 106
+    assert ctx["lot2"].quantity_on_hand == 106

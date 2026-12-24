@@ -11,7 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
-import { formatNumber, formatVNDFull } from "@/lib/format";
+import { formatCartonBoxShort, formatNumber, formatVNDFull } from "@/lib/format";
 
 export interface EligibleOldOrder {
   delivery_request_order_id: number;
@@ -46,6 +46,23 @@ export interface EligibleNewOrder {
   status: string | null;
 }
 
+interface NewOrderLineDetail {
+  order_number?: string | null;
+  product_id: number | null;
+  sku: string;
+  product_name: string;
+  quantity: number;
+  promo_quantity: number;
+  total_qty: number;
+  unit_price: number;
+  amount: number;
+}
+
+interface NewOrderDetailGroup {
+  order: EligibleNewOrder;
+  lines: NewOrderLineDetail[];
+}
+
 interface ComparisonLine {
   product_id: number;
   sku: string;
@@ -65,6 +82,9 @@ interface ComparisonLine {
 interface ReplacementPreview {
   old_order: EligibleOldOrder;
   new_order: EligibleNewOrder;
+  new_orders?: EligibleNewOrder[];
+  new_order_lines?: NewOrderLineDetail[];
+  new_order_groups?: NewOrderDetailGroup[];
   comparison_lines: ComparisonLine[];
   old_amount: number;
   new_amount: number;
@@ -102,7 +122,7 @@ export default function ReplaceOrderReturnModal({
   const [newSearch, setNewSearch] = useState("");
   const [newOrders, setNewOrders] = useState<EligibleNewOrder[]>([]);
   const [loadingNew, setLoadingNew] = useState(false);
-  const [selectedNew, setSelectedNew] = useState<EligibleNewOrder | null>(null);
+  const [selectedNews, setSelectedNews] = useState<EligibleNewOrder[]>([]);
 
   const [preview, setPreview] = useState<ReplacementPreview | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
@@ -116,7 +136,7 @@ export default function ReplaceOrderReturnModal({
     if (open) {
       setError("");
       setSelectedOld(null);
-      setSelectedNew(null);
+      setSelectedNews([]);
       setPreview(null);
       setNote("");
       setOldSearch("");
@@ -161,7 +181,13 @@ export default function ReplaceOrderReturnModal({
         if (autoPickOrderNum) {
           const targetUp = autoPickOrderNum.trim().toUpperCase();
           const exact = data.find((o) => o.order_number.trim().toUpperCase() === targetUp);
-          if (exact) setSelectedNew(exact);
+          if (exact) {
+            setSelectedNews((prev) =>
+              prev.some((p) => p.order_number.toUpperCase() === exact.order_number.toUpperCase())
+                ? prev
+                : [...prev, exact]
+            );
+          }
         }
       } catch (e) {
         setError(e instanceof Error ? e.message : "Lỗi tải danh sách đơn mới.");
@@ -199,8 +225,23 @@ export default function ReplaceOrderReturnModal({
     return () => clearTimeout(t);
   }, [newSearch, selectedOld?.customer_code, open, fetchNewOrders]);
 
+  const toggleSelectNew = useCallback((order: EligibleNewOrder) => {
+    setSelectedNews((prev) => {
+      const exists = prev.some(
+        (p) => p.order_number.toUpperCase() === order.order_number.toUpperCase()
+      );
+      if (exists) {
+        return prev.filter(
+          (p) => p.order_number.toUpperCase() !== order.order_number.toUpperCase()
+        );
+      }
+      return [...prev, order];
+    });
+  }, []);
+
   useEffect(() => {
-    if (!open || !selectedOld || !selectedNew) {
+    if (!open || !selectedOld || selectedNews.length === 0) {
+      setPreview(null);
       return;
     }
     let cancelled = false;
@@ -213,12 +254,12 @@ export default function ReplaceOrderReturnModal({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             old_delivery_request_order_id: selectedOld!.delivery_request_order_id,
-            new_order_number: selectedNew!.order_number,
+            new_order_numbers: selectedNews.map((n) => n.order_number),
           }),
         });
         const data = await res.json();
         if (!res.ok) {
-          throw new Error(data.detail ?? "Không thể đối chiếu đơn cũ và đơn mới.");
+          throw new Error(data.detail ?? "Không thể đối chiếu đơn cũ và các đơn mới.");
         }
         if (!cancelled) setPreview(data);
       } catch (e) {
@@ -234,10 +275,10 @@ export default function ReplaceOrderReturnModal({
     return () => {
       cancelled = true;
     };
-  }, [open, selectedOld, selectedNew]);
+  }, [open, selectedOld, selectedNews]);
 
   async function handleSubmit() {
-    if (!selectedOld || !selectedNew || !preview?.can_create) return;
+    if (!selectedOld || selectedNews.length === 0 || !preview?.can_create) return;
     setSubmitting(true);
     setError("");
     try {
@@ -246,7 +287,7 @@ export default function ReplaceOrderReturnModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           old_delivery_request_order_id: selectedOld.delivery_request_order_id,
-          new_order_number: selectedNew.order_number,
+          new_order_numbers: selectedNews.map((n) => n.order_number),
           note: note.trim() || undefined,
         }),
       });
@@ -346,7 +387,7 @@ export default function ReplaceOrderReturnModal({
                               key={o.delivery_request_order_id}
                               onClick={() => {
                                 setSelectedOld(o);
-                                setSelectedNew(null);
+                                setSelectedNews([]);
                               }}
                               className={`cursor-pointer border-b border-slate-100 text-[11px] transition-colors ${
                                 active
@@ -382,14 +423,19 @@ export default function ReplaceOrderReturnModal({
               </div>
             </div>
 
-            {/* Panel 2: Đơn hàng mới */}
+            {/* Panel 2: Đơn hàng mới (hỗ trợ chọn 1 hoặc nhiều đơn) */}
             <div className="flex flex-col rounded border border-slate-200">
-              <div className="border-b border-sky-100 bg-sky-50/60 px-3 py-2 text-[11px] font-bold uppercase text-sky-800">
-                2. Chọn đơn hàng mới thay thế (Đồng bộ DMS - Chưa xuất kho)
+              <div className="flex items-center justify-between border-b border-sky-100 bg-sky-50/60 px-3 py-2 text-[11px] font-bold uppercase text-sky-800">
+                <span>2. Chọn đơn mới thay thế (Có thể chọn 1 hoặc nhiều đơn DMS)</span>
+                {selectedNews.length > 0 && (
+                  <span className="rounded bg-sky-600 px-1.5 py-0.5 text-[10px] font-semibold normal-case text-white">
+                    Đã chọn {selectedNews.length} đơn
+                  </span>
+                )}
               </div>
               <div className="p-2.5">
                 <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                  Tìm theo số đơn mới, mã/tên KH
+                  Tìm theo số đơn mới, mã/tên KH — click để chọn thêm/bỏ chọn
                   {selectedOld?.customer_code && (
                     <span className="ml-1 font-normal text-sky-700">
                       (Đang ưu tiên KH {selectedOld.customer_code})
@@ -409,6 +455,32 @@ export default function ReplaceOrderReturnModal({
                     className={`${inputCls} pl-7`}
                   />
                 </div>
+                {selectedNews.length > 0 && (
+                  <div className="mb-2 flex flex-wrap items-center gap-1 rounded border border-sky-200 bg-sky-50/70 px-2 py-1">
+                    {selectedNews.map((sn) => (
+                      <span
+                        key={sn.order_number}
+                        className="inline-flex items-center gap-1 rounded border border-sky-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-sky-800"
+                      >
+                        <span>{sn.order_number}</span>
+                        <span className="font-normal text-slate-500">
+                          ({formatVNDFull(sn.total_amount)})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSelectNew(sn);
+                          }}
+                          className="rounded p-0.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          title="Bỏ chọn đơn này"
+                        >
+                          <X size={10} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <div className="max-h-48 overflow-y-auto rounded border border-slate-200">
                   {loadingNew ? (
                     <div className="flex items-center justify-center py-6 text-xs text-slate-500">
@@ -423,6 +495,7 @@ export default function ReplaceOrderReturnModal({
                     <table className="w-full border-collapse text-left">
                       <thead className="sticky top-0 bg-slate-100 text-[10px] font-semibold text-slate-600">
                         <tr>
+                          <th className="w-6 px-2 py-1 text-center">✓</th>
                           <th className="px-2 py-1">Số đơn mới / Ngày</th>
                           <th className="px-2 py-1">Khách hàng</th>
                           <th className="px-2 py-1 text-center">SL</th>
@@ -431,7 +504,9 @@ export default function ReplaceOrderReturnModal({
                       </thead>
                       <tbody>
                         {newOrders.map((n) => {
-                          const active = selectedNew?.order_number === n.order_number;
+                          const active = selectedNews.some(
+                            (p) => p.order_number.toUpperCase() === n.order_number.toUpperCase()
+                          );
                           const sameCust =
                             selectedOld?.customer_code &&
                             n.customer_code &&
@@ -440,13 +515,21 @@ export default function ReplaceOrderReturnModal({
                           return (
                             <tr
                               key={n.order_number}
-                              onClick={() => setSelectedNew(n)}
+                              onClick={() => toggleSelectNew(n)}
                               className={`cursor-pointer border-b border-slate-100 text-[11px] transition-colors ${
                                 active
                                   ? "bg-sky-100 font-semibold text-sky-900"
                                   : "even:bg-amber-50/40 hover:bg-sky-50/50"
                               }`}
                             >
+                              <td className="px-2 py-1.5 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={active}
+                                  onChange={() => {}}
+                                  className="h-3.5 w-3.5 accent-sky-600"
+                                />
+                              </td>
                               <td className="px-2 py-1.5">
                                 <div className="font-semibold text-slate-800">{n.order_number}</div>
                                 <div className="text-[10px] text-slate-500">
@@ -454,7 +537,7 @@ export default function ReplaceOrderReturnModal({
                                 </div>
                               </td>
                               <td className="px-2 py-1.5">
-                                <div className="truncate max-w-[170px] text-slate-700">
+                                <div className="truncate max-w-[160px] text-slate-700">
                                   {n.customer_code ? `[${n.customer_code}] ` : ""}
                                   {n.customer_name || "—"}
                                 </div>
@@ -487,25 +570,34 @@ export default function ReplaceOrderReturnModal({
           </div>
 
           <div className="px-3 py-2.5">
-            {!selectedOld || !selectedNew ? (
+            {!selectedOld || selectedNews.length === 0 ? (
               <div className="rounded border border-dashed border-slate-300 bg-slate-50 py-6 text-center text-xs text-slate-500">
-                Vui lòng chọn cả <strong>Đơn hàng cũ</strong> và <strong>Đơn hàng mới thay thế</strong> ở trên để hệ thống tự động tính phần hàng chênh lệch cần trả về kho.
+                Vui lòng chọn <strong>Đơn hàng cũ</strong> và ít nhất 1 <strong>Đơn hàng mới thay thế</strong> ở trên để hệ thống tự động tính phần hàng chênh lệch cần trả về kho.
               </div>
             ) : loadingPreview ? (
               <div className="flex items-center justify-center py-8 text-xs text-slate-500">
                 <Loader2 size={16} className="mr-2 animate-spin text-sky-600" />
-                Đang đối chiếu SKU giữa đơn cũ và đơn mới...
+                Đang đối chiếu SKU giữa đơn cũ và {selectedNews.length} đơn mới...
               </div>
             ) : preview ? (
               <div className="space-y-2.5">
                 {/* Banner liên kết & Tổng hợp tiền */}
                 <div className="grid gap-2 sm:grid-cols-4">
                   <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-                    <div className="text-[10px] font-semibold text-slate-500">Liên kết thay thế</div>
-                    <div className="mt-0.5 flex items-center gap-1 text-xs font-bold text-slate-800">
+                    <div className="text-[10px] font-semibold text-slate-500">
+                      Liên kết thay thế ({(preview.new_orders ?? [preview.new_order]).length} đơn mới)
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1 text-xs font-bold text-slate-800">
                       <span>{preview.old_order.order_number}</span>
-                      <ArrowRight size={12} className="text-sky-600" />
-                      <span className="text-sky-700">{preview.new_order.order_number}</span>
+                      <ArrowRight size={12} className="shrink-0 text-sky-600" />
+                      {(preview.new_orders ?? [preview.new_order]).map((no) => (
+                        <span
+                          key={no.order_number}
+                          className="rounded bg-sky-100 px-1.5 py-0.5 text-[11px] font-bold text-sky-800"
+                        >
+                          {no.order_number}
+                        </span>
+                      ))}
                     </div>
                     <div className="text-[10px] text-slate-500">
                       NVGH: {preview.old_order.employee_code}
@@ -521,7 +613,9 @@ export default function ReplaceOrderReturnModal({
                     </div>
                   </div>
                   <div className="rounded border border-emerald-200 bg-emerald-50/50 px-2.5 py-1.5">
-                    <div className="text-[10px] font-semibold text-emerald-700">Giá trị đơn mới (Thực giao)</div>
+                    <div className="text-[10px] font-semibold text-emerald-700">
+                      Tổng đơn mới ({(preview.new_orders ?? [preview.new_order]).length} đơn thực giao)
+                    </div>
                     <div className="mt-0.5 text-sm font-bold text-emerald-700">
                       {formatVNDFull(preview.new_amount)}
                     </div>
@@ -541,6 +635,76 @@ export default function ReplaceOrderReturnModal({
                     </div>
                   </div>
                 </div>
+
+                {/* Thông tin từng đơn mới tách riêng */}
+                {(preview.new_order_groups ?? []).length > 0 && (
+                  <div className="space-y-2">
+                    {(preview.new_order_groups ?? []).map((grp, gIdx) => (
+                      <div
+                        key={grp.order.order_number}
+                        className="overflow-hidden rounded border border-emerald-200 bg-white"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-100 bg-emerald-50/70 px-2.5 py-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="rounded bg-emerald-700 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                              Đơn mới #{gIdx + 1}
+                            </span>
+                            <span className="font-bold text-emerald-900">
+                              {grp.order.order_number}
+                            </span>
+                            <span className="text-[10px] text-slate-500">
+                              • {grp.order.order_date ?? "—"} •{" "}
+                              {grp.order.customer_code ? `[${grp.order.customer_code}] ` : ""}
+                              {grp.order.customer_name || "—"}
+                            </span>
+                          </div>
+                          <span className="text-[11px] font-bold text-emerald-700">
+                            SL: {formatNumber(grp.order.total_qty)} · {formatVNDFull(grp.order.total_amount)}
+                          </span>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full border-collapse text-left">
+                            <thead className="bg-slate-100 text-[10px] font-semibold text-slate-600">
+                              <tr>
+                                <th className="px-2 py-1">Mã SP</th>
+                                <th className="px-2 py-1">Tên sản phẩm</th>
+                                <th className="px-2 py-1 text-center">SL Bán</th>
+                                <th className="px-2 py-1 text-center">SL KM</th>
+                                <th className="px-2 py-1 text-center">Tổng SL</th>
+                                <th className="px-2 py-1 text-right">Thành tiền</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {grp.lines.map((ln, lIdx) => (
+                                <tr
+                                  key={`${grp.order.order_number}-${ln.sku}-${lIdx}`}
+                                  className="border-b border-slate-100 text-[11px] even:bg-amber-50/40"
+                                >
+                                  <td className="px-2 py-1 font-mono font-semibold text-slate-700">
+                                    {ln.sku}
+                                  </td>
+                                  <td className="px-2 py-1 text-slate-800">{ln.product_name}</td>
+                                  <td className="px-2 py-1 text-center font-semibold text-slate-700">
+                                    {formatNumber(ln.quantity)}
+                                  </td>
+                                  <td className="px-2 py-1 text-center text-emerald-700">
+                                    {ln.promo_quantity > 0 ? formatNumber(ln.promo_quantity) : "—"}
+                                  </td>
+                                  <td className="px-2 py-1 text-center font-bold text-emerald-700">
+                                    {formatNumber(ln.total_qty)}
+                                  </td>
+                                  <td className="px-2 py-1 text-right font-medium text-slate-700">
+                                    {formatVNDFull(ln.amount)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {/* Errors & Warnings */}
                 {preview.errors.length > 0 && (
@@ -601,7 +765,7 @@ export default function ReplaceOrderReturnModal({
                           </td>
                           <td className="px-2 py-1.5 text-center text-slate-600">
                             {ln.return_qty > 0
-                              ? `${ln.return_cartons}T ${ln.return_loose_boxes}L`
+                              ? formatCartonBoxShort(ln.return_qty, ln.boxes_per_carton)
                               : "—"}
                           </td>
                           <td className="px-2 py-1.5 text-right font-medium text-slate-700">

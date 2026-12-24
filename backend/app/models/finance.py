@@ -136,7 +136,7 @@ class DeliveryReturn(Base):
     employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id"), index=True)
     order_id: Mapped[int | None] = mapped_column(ForeignKey("delivery_request_orders.id", ondelete="SET NULL"), nullable=True, index=True)
     return_type: Mapped[str] = mapped_column(String(30), default="STANDARD", index=True)  # STANDARD | ORDER_REPLACEMENT
-    replacement_order_number: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    replacement_order_number: Mapped[str | None] = mapped_column(String(500), nullable=True, index=True)
     amount: Mapped[float] = mapped_column(Numeric(14, 2))
     status: Mapped[str] = mapped_column(String(25), default="PENDING_WAREHOUSE", index=True)  # PENDING_WAREHOUSE | WAREHOUSE_RECEIVED | APPROVED | REJECTED | CANCELLED
     settlement_party_type: Mapped[str] = mapped_column(String(20), default="EMPLOYEE")  # EMPLOYEE | STORE

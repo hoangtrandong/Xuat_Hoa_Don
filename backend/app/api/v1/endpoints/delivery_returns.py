@@ -121,7 +121,8 @@ def preview_replacement_return(
             db,
             old_delivery_request_order_id=payload.old_delivery_request_order_id,
             old_order_number=payload.old_order_number,
-            new_order_number=payload.new_order_number,
+            new_order_number=payload.new_order_number or "",
+            new_order_numbers=payload.new_order_numbers,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -152,7 +153,8 @@ def create_replacement_return(
             db,
             old_delivery_request_order_id=payload.old_delivery_request_order_id,
             old_order_number=payload.old_order_number,
-            new_order_number=payload.new_order_number,
+            new_order_number=payload.new_order_number or "",
+            new_order_numbers=payload.new_order_numbers,
             created_by=current_user.username,
             note=payload.note,
         )

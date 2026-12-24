@@ -268,10 +268,12 @@ class EligibleNewOrderOut(BaseModel):
 class ReplacementReturnPreviewRequest(BaseModel):
     old_delivery_request_order_id: Optional[int] = Field(default=None, gt=0)
     old_order_number: Optional[str] = Field(default=None, max_length=120)
-    new_order_number: str = Field(min_length=1, max_length=120)
+    new_order_number: Optional[str] = Field(default=None, max_length=500)
+    new_order_numbers: Optional[List[str]] = Field(default=None)
 
 
 class NewOrderLineDetail(BaseModel):
+    order_number: Optional[str] = None
     product_id: Optional[int] = None
     sku: str
     product_name: str
@@ -280,6 +282,11 @@ class NewOrderLineDetail(BaseModel):
     total_qty: int = 0
     unit_price: float = 0.0
     amount: float = 0.0
+
+
+class NewOrderDetailGroup(BaseModel):
+    order: EligibleNewOrderOut
+    lines: List[NewOrderLineDetail] = Field(default_factory=list)
 
 
 class ReplacementReturnComparisonLine(BaseModel):
@@ -301,7 +308,9 @@ class ReplacementReturnComparisonLine(BaseModel):
 class ReplacementReturnPreviewOut(BaseModel):
     old_order: EligibleOldOrderOut
     new_order: EligibleNewOrderOut
+    new_orders: List[EligibleNewOrderOut] = Field(default_factory=list)
     new_order_lines: List[NewOrderLineDetail] = Field(default_factory=list)
+    new_order_groups: List[NewOrderDetailGroup] = Field(default_factory=list)
     comparison_lines: List[ReplacementReturnComparisonLine] = Field(default_factory=list)
     old_amount: float = 0.0
     new_amount: float = 0.0
@@ -317,7 +326,8 @@ class ReplacementReturnPreviewOut(BaseModel):
 class ReplacementReturnCreateRequest(BaseModel):
     old_delivery_request_order_id: Optional[int] = Field(default=None, gt=0)
     old_order_number: Optional[str] = Field(default=None, max_length=120)
-    new_order_number: str = Field(min_length=1, max_length=120)
+    new_order_number: Optional[str] = Field(default=None, max_length=500)
+    new_order_numbers: Optional[List[str]] = Field(default=None)
     note: Optional[str] = Field(default=None, max_length=255)
 
 

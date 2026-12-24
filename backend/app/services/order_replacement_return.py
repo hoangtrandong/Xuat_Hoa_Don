@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.quantity import split_carton_qty
 from app.crud.debt_ledger import create_delivery_return
 from app.crud.npp import NppDirectory, canonical_product_id
 from app.models.employee import Employee
@@ -375,20 +376,44 @@ def get_old_order_replacement_context(
     }
 
 
+def _normalize_new_order_numbers(
+    new_order_number: str | None = None,
+    new_order_numbers: list[str] | None = None,
+) -> list[str]:
+    """Chuẩn hóa danh sách mã đơn hàng mới (hỗ trợ cả 1 đơn và nhiều đơn, loại bỏ trùng lặp)."""
+    raw_items: list[str] = []
+    if new_order_numbers:
+        for item in new_order_numbers:
+            if item and str(item).strip():
+                raw_items.extend(part.strip() for part in str(item).split(",") if part.strip())
+    if new_order_number and str(new_order_number).strip():
+        raw_items.extend(part.strip() for part in str(new_order_number).split(",") if part.strip())
+
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in raw_items:
+        key = item.upper()
+        if key not in seen:
+            seen.add(key)
+            result.append(item)
+    return result
+
+
 def preview_replacement_return(
     db: Session,
     old_delivery_request_order_id: int | None = None,
     new_order_number: str = "",
     old_order_number: str | None = None,
+    new_order_numbers: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Đối chiếu đơn cũ (đã xuất kho) và đơn mới (DMS), tính phần hàng chênh lệch cần trả kho."""
+    """Đối chiếu đơn cũ (đã xuất kho) và 1 hoặc nhiều đơn mới (DMS), tính phần hàng chênh lệch cần trả kho."""
     old_dro = _resolve_old_dro(db, old_delivery_request_order_id, old_order_number)
     if not old_dro:
         raise ValueError("Không tìm thấy đơn hàng cũ đã xuất kho trong hệ thống.")
 
-    new_ord_num = new_order_number.strip()
-    if not new_ord_num:
-        raise ValueError("Vui lòng chọn số đơn hàng mới.")
+    requested_new_nums = _normalize_new_order_numbers(new_order_number, new_order_numbers)
+    if not requested_new_nums:
+        raise ValueError("Vui lòng chọn ít nhất 1 số đơn hàng mới.")
 
     errors: list[str] = []
     warnings: list[str] = []
@@ -420,8 +445,6 @@ def preview_replacement_return(
             for st, proc_st in snap_statuses
         ):
             errors.append("Đơn hàng cũ đã bị hủy, không được phép gán thay thế.")
-    if old_dro.order_number.strip().upper() == new_ord_num.upper():
-        errors.append("Đơn hàng mới không thể trùng với đơn hàng cũ.")
     if not old_dro.employee_id:
         errors.append("Đơn hàng cũ chưa gắn nhân viên giao hàng (NVGH) để ghi nhận công nợ.")
 
@@ -435,35 +458,44 @@ def preview_replacement_return(
     if existing_pending:
         errors.append(f"Đơn hàng cũ đang có lệnh trả hàng thay thế chờ thủ kho xác nhận ({existing_pending}).")
 
-    # Kiểm tra đơn mới trên DMS snapshot
-    new_snapshots = db.scalars(
-        select(VinamilkOrderSnapshot).where(
-            func.upper(VinamilkOrderSnapshot.order_number) == new_ord_num.upper()
-        )
-    ).all()
-    if not new_snapshots:
-        raise ValueError(f"Không tìm thấy đơn hàng mới {new_ord_num} trong dữ liệu đồng bộ DMS.")
+    # Kiểm tra từng đơn mới trên DMS snapshot
+    per_new_order_snaps: list[tuple[str, list[VinamilkOrderSnapshot]]] = []
+    for req_num in requested_new_nums:
+        if old_dro.order_number.strip().upper() == req_num.upper():
+            errors.append(f"Đơn hàng mới {req_num} không thể trùng với đơn hàng cũ.")
 
-    canonical_new_order_number = new_snapshots[0].order_number or new_ord_num
-
-    # Kiểm tra đơn mới đã bị xuất kho chưa
-    exported_new = db.scalar(
-        select(DeliveryRequest.code)
-        .join(DeliveryRequestOrder, DeliveryRequestOrder.delivery_request_id == DeliveryRequest.id)
-        .where(
-            func.upper(DeliveryRequestOrder.order_number) == canonical_new_order_number.upper(),
-            DeliveryRequest.status != "CANCELLED",
+        snaps = list(
+            db.scalars(
+                select(VinamilkOrderSnapshot).where(
+                    func.upper(VinamilkOrderSnapshot.order_number) == req_num.upper()
+                )
+            ).all()
         )
-    )
-    if exported_new:
-        errors.append(f"Đơn hàng mới {canonical_new_order_number} đã nằm trong phiếu xuất kho {exported_new} (tránh xuất trùng kho).")
+        if not snaps:
+            raise ValueError(f"Không tìm thấy đơn hàng mới {req_num} trong dữ liệu đồng bộ DMS.")
 
-    # Kiểm tra đơn mới đã được gán thay thế chưa
-    existing_rep = db.get(VinamilkOrderReplacement, canonical_new_order_number)
-    if existing_rep and existing_rep.replaced_order_number.strip().upper() != old_dro.order_number.strip().upper():
-        errors.append(
-            f"Đơn mới {canonical_new_order_number} đã được gán thay thế cho đơn {existing_rep.replaced_order_number}."
+        canonical_num = snaps[0].order_number or req_num
+
+        # Kiểm tra đơn mới đã bị xuất kho chưa
+        exported_new = db.scalar(
+            select(DeliveryRequest.code)
+            .join(DeliveryRequestOrder, DeliveryRequestOrder.delivery_request_id == DeliveryRequest.id)
+            .where(
+                func.upper(DeliveryRequestOrder.order_number) == canonical_num.upper(),
+                DeliveryRequest.status != "CANCELLED",
+            )
         )
+        if exported_new:
+            errors.append(f"Đơn hàng mới {canonical_num} đã nằm trong phiếu xuất kho {exported_new} (tránh xuất trùng kho).")
+
+        # Kiểm tra đơn mới đã được gán thay thế chưa
+        existing_rep = db.get(VinamilkOrderReplacement, canonical_num)
+        if existing_rep and existing_rep.replaced_order_number.strip().upper() != old_dro.order_number.strip().upper():
+            errors.append(
+                f"Đơn mới {canonical_num} đã được gán thay thế cho đơn {existing_rep.replaced_order_number}."
+            )
+
+        per_new_order_snaps.append((canonical_num, snaps))
 
     product_lookup = _build_product_lookup(db)
     directory = NppDirectory(db)
@@ -516,57 +548,87 @@ def preview_replacement_return(
             old_total_qty += qty
             old_lines_amount += amt
 
-    # 2. Tổng hợp SKU & tiền của ĐƠN MỚI từ VinamilkOrderSnapshot
+    # 2. Tổng hợp SKU & tiền của TỪNG ĐƠN MỚI (vẫn giữ thông tin tách riêng từng đơn mới)
     new_by_prod: dict[int, dict[str, Any]] = {}
     new_order_lines: list[dict[str, Any]] = []
+    new_orders_out: list[dict[str, Any]] = []
+    new_order_groups: list[dict[str, Any]] = []
     new_total_qty = 0
     new_total_amount = Decimal("0")
-    new_first = new_snapshots[0]
-    new_payload_first = new_first.raw_payload if isinstance(new_first.raw_payload, dict) else {}
 
-    for snap in new_snapshots:
-        payload = snap.raw_payload if isinstance(snap.raw_payload, dict) else {}
-        sale_qty = int(round(float(_to_decimal(
-            next((payload[k] for k in ("Số lượng", "quantity", "qty") if payload.get(k) not in (None, "")), 0)
-        ))))
-        promo_qty = int(round(float(_to_decimal(
-            next((payload[k] for k in ("Số lượng KM", "promotionQuantity", "freeQuantity") if payload.get(k) not in (None, "")), 0)
-        ))))
-        qty, amt = _snapshot_line_qty_and_amount(snap)
-        if qty <= 0 and amt <= 0:
-            continue
-        canon_id, prod = _resolve_snapshot_sku(db, snap.product_code, product_lookup)
-        display_sku = (snap.product_code or "").strip()
-        display_name = (snap.product_name or "").strip()
-        if prod is not None and canon_id is not None:
-            display_sku, display_name = directory.label(canon_id, prod.sku, prod.name)
-        unit_price = round(float(amt) / qty, 2) if qty > 0 else 0.0
-        new_order_lines.append({
-            "product_id": canon_id,
-            "sku": display_sku or "—",
-            "product_name": display_name or "—",
-            "quantity": max(0, sale_qty),
-            "promo_quantity": max(0, promo_qty),
-            "total_qty": qty,
-            "unit_price": unit_price,
-            "amount": round(float(amt), 2),
+    for canonical_new_order_number, new_snapshots in per_new_order_snaps:
+        ord_qty = 0
+        ord_amount = Decimal("0")
+        ord_lines: list[dict[str, Any]] = []
+        new_first = new_snapshots[0]
+        new_payload_first = new_first.raw_payload if isinstance(new_first.raw_payload, dict) else {}
+
+        for snap in new_snapshots:
+            payload = snap.raw_payload if isinstance(snap.raw_payload, dict) else {}
+            sale_qty = int(round(float(_to_decimal(
+                next((payload[k] for k in ("Số lượng", "quantity", "qty") if payload.get(k) not in (None, "")), 0)
+            ))))
+            promo_qty = int(round(float(_to_decimal(
+                next((payload[k] for k in ("Số lượng KM", "promotionQuantity", "freeQuantity") if payload.get(k) not in (None, "")), 0)
+            ))))
+            qty, amt = _snapshot_line_qty_and_amount(snap)
+            if qty <= 0 and amt <= 0:
+                continue
+            canon_id, prod = _resolve_snapshot_sku(db, snap.product_code, product_lookup)
+            display_sku = (snap.product_code or "").strip()
+            display_name = (snap.product_name or "").strip()
+            if prod is not None and canon_id is not None:
+                display_sku, display_name = directory.label(canon_id, prod.sku, prod.name)
+            unit_price = round(float(amt) / qty, 2) if qty > 0 else 0.0
+            line_detail = {
+                "order_number": canonical_new_order_number,
+                "product_id": canon_id,
+                "sku": display_sku or "—",
+                "product_name": display_name or "—",
+                "quantity": max(0, sale_qty),
+                "promo_quantity": max(0, promo_qty),
+                "total_qty": qty,
+                "unit_price": unit_price,
+                "amount": round(float(amt), 2),
+            }
+            ord_lines.append(line_detail)
+            new_order_lines.append(line_detail)
+            if canon_id is None or prod is None:
+                errors.append(f"Đơn mới {canonical_new_order_number}: không tìm thấy mã SP {snap.product_code} trong danh mục.")
+                continue
+            bucket = new_by_prod.setdefault(canon_id, {"product": prod, "qty": 0, "amount": Decimal("0")})
+            bucket["qty"] += qty
+            bucket["amount"] += amt
+            ord_qty += qty
+            ord_amount += amt
+            new_total_qty += qty
+            new_total_amount += amt
+
+        if old_dro.customer_code and new_first.customer_code:
+            if old_dro.customer_code.strip().upper() != new_first.customer_code.strip().upper():
+                warnings.append(
+                    f"Mã khách hàng khác nhau: đơn cũ ({old_dro.customer_code}) vs đơn mới {canonical_new_order_number} ({new_first.customer_code}). Vui lòng kiểm tra kỹ."
+                )
+
+        ord_out = {
+            "order_number": canonical_new_order_number,
+            "order_date": new_first.order_created_date,
+            "customer_code": new_first.customer_code,
+            "customer_name": new_first.customer_name,
+            "staff_code": str(new_payload_first.get("Mã NVBH") or new_payload_first.get("staffCode") or "").strip() or None,
+            "staff_name": str(new_payload_first.get("Tên NVBH") or new_payload_first.get("staffName") or "").strip() or None,
+            "total_qty": ord_qty,
+            "total_amount": round(float(ord_amount), 2),
+            "line_count": len(new_snapshots),
+            "status": new_first.status,
+        }
+        new_orders_out.append(ord_out)
+        new_order_groups.append({
+            "order": ord_out,
+            "lines": ord_lines,
         })
-        if canon_id is None or prod is None:
-            errors.append(f"Đơn mới {canonical_new_order_number}: không tìm thấy mã SP {snap.product_code} trong danh mục.")
-            continue
-        bucket = new_by_prod.setdefault(canon_id, {"product": prod, "qty": 0, "amount": Decimal("0")})
-        bucket["qty"] += qty
-        bucket["amount"] += amt
-        new_total_qty += qty
-        new_total_amount += amt
 
-    if old_dro.customer_code and new_first.customer_code:
-        if old_dro.customer_code.strip().upper() != new_first.customer_code.strip().upper():
-            warnings.append(
-                f"Mã khách hàng khác nhau: đơn cũ ({old_dro.customer_code}) vs đơn mới ({new_first.customer_code}). Vui lòng kiểm tra kỹ."
-            )
-
-    # 3. Đối chiếu từng SKU
+    # 3. Đối chiếu từng SKU (đơn cũ vs tổng các đơn mới)
     all_product_ids = list(dict.fromkeys(list(old_by_prod.keys()) + list(new_by_prod.keys())))
     comparison_lines: list[dict[str, Any]] = []
     total_return_qty = 0
@@ -586,10 +648,11 @@ def preview_replacement_return(
         if old_q == 0 and new_q > 0:
             errors.append(f"Sản phẩm {sku} ({prod_name}) có trong đơn mới (SL {new_q}) nhưng KHÔNG có trong đơn cũ.")
         elif new_q > old_q:
-            errors.append(f"Sản phẩm {sku} ({prod_name}): SL đơn mới ({new_q}) lớn hơn SL đơn cũ ({old_q}).")
+            errors.append(f"Sản phẩm {sku} ({prod_name}): tổng SL các đơn mới ({new_q}) lớn hơn SL đơn cũ ({old_q}).")
 
         ret_q = max(0, old_q - new_q)
         total_return_qty += ret_q
+        ret_cartons, ret_loose = split_carton_qty(ret_q, bpc)
         raw_ret_amt = max(0.0, round(old_a - new_a, 2))
         if ret_q > 0 and raw_ret_amt <= 0 and old_q > 0 and old_a > 0:
             raw_ret_amt = round((old_a / old_q) * ret_q, 2)
@@ -603,8 +666,8 @@ def preview_replacement_return(
             "old_qty": old_q,
             "new_qty": new_q,
             "return_qty": ret_q,
-            "return_cartons": ret_q // bpc,
-            "return_loose_boxes": ret_q % bpc,
+            "return_cartons": ret_cartons,
+            "return_loose_boxes": ret_loose,
             "old_amount": round(old_a, 2),
             "new_amount": round(new_a, 2),
             "unit_price": unit_price,
@@ -612,9 +675,9 @@ def preview_replacement_return(
         })
 
     if total_return_qty <= 0 and not errors:
-        errors.append("Không có hàng chênh lệch cần trả về kho (SL đơn mới bằng SL đơn cũ).")
+        errors.append("Không có hàng chênh lệch cần trả về kho (tổng SL đơn mới bằng SL đơn cũ).")
 
-    # Tính tổng tiền trả khớp chính xác với (net_amount đơn cũ - total_amount đơn mới)
+    # Tính tổng tiền trả khớp chính xác với (net_amount đơn cũ - tổng total_amount các đơn mới)
     old_net_amount = (
         float(old_dro.net_amount)
         if old_dro.net_amount is not None
@@ -640,7 +703,7 @@ def preview_replacement_return(
         target_return_amount = sum_line_ret
 
     if target_return_amount <= 0 and total_return_qty > 0:
-        warnings.append("Chênh lệch tiền giữa đơn cũ và đơn mới bằng 0đ (chỉ trả hàng khuyến mãi / hàng không tính tiền).")
+        warnings.append("Chênh lệch tiền giữa đơn cũ và các đơn mới bằng 0đ (chỉ trả hàng khuyến mãi / hàng không tính tiền).")
 
     old_order_out = _serialize_old_order(old_dro)
     if old_order_out["total_qty"] == 0:
@@ -648,23 +711,12 @@ def preview_replacement_return(
     if old_order_out["item_count"] == 0:
         old_order_out["item_count"] = len(old_by_prod)
 
-    new_order_out = {
-        "order_number": canonical_new_order_number,
-        "order_date": new_first.order_created_date,
-        "customer_code": new_first.customer_code,
-        "customer_name": new_first.customer_name,
-        "staff_code": str(new_payload_first.get("Mã NVBH") or new_payload_first.get("staffCode") or "").strip() or None,
-        "staff_name": str(new_payload_first.get("Tên NVBH") or new_payload_first.get("staffName") or "").strip() or None,
-        "total_qty": new_total_qty,
-        "total_amount": new_amt_float,
-        "line_count": len(new_snapshots),
-        "status": new_first.status,
-    }
-
     return {
         "old_order": old_order_out,
-        "new_order": new_order_out,
+        "new_order": new_orders_out[0],
+        "new_orders": new_orders_out,
         "new_order_lines": new_order_lines,
+        "new_order_groups": new_order_groups,
         "comparison_lines": comparison_lines,
         "old_amount": round(old_net_amount, 2),
         "new_amount": new_amt_float,
@@ -685,8 +737,9 @@ def create_replacement_return(
     created_by: str = "",
     note: str | None = None,
     old_order_number: str | None = None,
+    new_order_numbers: list[str] | None = None,
 ) -> DeliveryReturn:
-    """Thực thi thay thế đơn cũ bằng đơn mới và tạo lệnh yêu cầu trả phần hàng còn lại về kho (PENDING_WAREHOUSE)."""
+    """Thực thi thay thế đơn cũ bằng 1 hoặc nhiều đơn mới và tạo lệnh yêu cầu trả phần hàng còn lại về kho (PENDING_WAREHOUSE)."""
     resolved_old = _resolve_old_dro(db, old_delivery_request_order_id, old_order_number)
     if not resolved_old:
         raise ValueError("Không tìm thấy đơn hàng cũ đã xuất kho.")
@@ -703,35 +756,38 @@ def create_replacement_return(
         db,
         old_delivery_request_order_id=locked_old.id,
         new_order_number=new_order_number,
+        new_order_numbers=new_order_numbers,
     )
     if not preview["can_create"]:
         raise ValueError(" ".join(preview["errors"]) or "Không thể tạo lệnh trả hàng thay thế.")
 
     old_order_num = locked_old.order_number.strip()
-    canonical_new_num = preview["new_order"]["order_number"]
+    canonical_new_nums = [o["order_number"] for o in preview["new_orders"]]
+    replacement_label = ", ".join(canonical_new_nums)
 
-    # 1. Lưu liên kết thay thế đơn hàng trên DMS (VinamilkOrderReplacement) với loại PARTIAL_RETURN
-    #    -> Đơn mới hiển thị trạng thái "Đã giao", đơn cũ hiển thị trạng thái "Giao 1 phần"
-    existing_rep = db.get(VinamilkOrderReplacement, canonical_new_num)
-    if existing_rep is None:
-        db.add(VinamilkOrderReplacement(
-            new_order_number=canonical_new_num,
-            replaced_order_number=old_order_num,
-            replacement_type="PARTIAL_RETURN",
-            performed_by=created_by,
-        ))
-    else:
-        existing_rep.replaced_order_number = old_order_num
-        existing_rep.replacement_type = "PARTIAL_RETURN"
-        existing_rep.performed_by = created_by
-        existing_rep.updated_at = datetime.utcnow()
+    # 1. Lưu liên kết thay thế đơn hàng trên DMS (VinamilkOrderReplacement) cho TỪNG đơn mới riêng biệt (loại PARTIAL_RETURN)
+    #    -> Mỗi đơn mới vẫn hiển thị độc lập trạng thái "Đã giao (TT)", đơn cũ hiển thị trạng thái "Giao 1 phần/ Đã hủy"
+    for canonical_new_num in canonical_new_nums:
+        existing_rep = db.get(VinamilkOrderReplacement, canonical_new_num)
+        if existing_rep is None:
+            db.add(VinamilkOrderReplacement(
+                new_order_number=canonical_new_num,
+                replaced_order_number=old_order_num,
+                replacement_type="PARTIAL_RETURN",
+                performed_by=created_by,
+            ))
+        else:
+            existing_rep.replaced_order_number = old_order_num
+            existing_rep.replacement_type = "PARTIAL_RETURN"
+            existing_rep.performed_by = created_by
+            existing_rep.updated_at = datetime.utcnow()
 
     # Chuyển đơn cũ sang trạng thái Giao 1 phần ngay khi xác nhận thay thế
     locked_old.delivery_status = "PARTIAL_DELIVERED"
 
     # Cập nhật trạng thái xử lý trên VinamilkOrderSnapshot:
     # - Đơn giao 1 phần cũ -> "Giao 1 phần/ Đã hủy"
-    # - Đơn mới thay thế  -> "Đã giao (TT)" & gán delivery_date = ngày giao thực tế của đơn cũ (min date)
+    # - Từng đơn mới thay thế -> "Đã giao (TT)" & gán delivery_date = ngày giao thực tế của đơn cũ (min date)
     old_snaps = list(
         db.scalars(
             select(VinamilkOrderSnapshot).where(
@@ -751,9 +807,10 @@ def create_replacement_return(
 
     actual_delivery_date = min(candidate_dates) if candidate_dates else None
 
+    new_nums_upper = [num.upper() for num in canonical_new_nums]
     for new_snap in db.scalars(
         select(VinamilkOrderSnapshot).where(
-            func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == canonical_new_num.upper()
+            func.upper(func.trim(VinamilkOrderSnapshot.order_number)).in_(new_nums_upper)
         )
     ).all():
         new_snap.processing_status = "Đã giao (TT)"
@@ -778,19 +835,20 @@ def create_replacement_return(
             if orig_do.status in ("DRAFT", "ASSIGNED", "IN_TRANSIT"):
                 orig_do.status = "PARTIAL_DELIVERED"
         else:
-            tag = f"Đơn {old_order_num} thay thế bởi {canonical_new_num}"
+            tag = f"Đơn {old_order_num} thay thế bởi {replacement_label}"
             orig_do.note = f"{orig_do.note} | {tag}" if orig_do.note else tag
 
-    # Tự động hủy DO nháp (DRAFT) của đơn mới thay thế (nếu đã tự sinh khi đồng bộ) để tránh xuất trùng kho
+    # Tự động hủy DO nháp (DRAFT) của từng đơn mới thay thế (nếu đã tự sinh khi đồng bộ) để tránh xuất trùng kho
     try:
         from app.services.delivery_order_service import cancel_draft_dos_for_order
-        cancel_draft_dos_for_order(
-            db,
-            canonical_new_num,
-            reason=f"Đơn thay thế giao 1 phần cho {old_order_num} (hàng đã xuất ở đơn cũ)",
-            performed_by=created_by,
-            commit=False,
-        )
+        for canonical_new_num in canonical_new_nums:
+            cancel_draft_dos_for_order(
+                db,
+                canonical_new_num,
+                reason=f"Đơn thay thế giao 1 phần cho {old_order_num} (hàng đã xuất ở đơn cũ)",
+                performed_by=created_by,
+                commit=False,
+            )
     except Exception:
         pass
 
@@ -806,12 +864,12 @@ def create_replacement_return(
             "loose_boxes": ln["return_loose_boxes"],
             "unit_price": ln["unit_price"],
             "amount": ln["return_amount"],
-            "reason": f"Giao một phần - Đơn mới {canonical_new_num} thay thế đơn cũ {old_order_num}",
+            "reason": f"Giao một phần - Đơn mới {replacement_label} thay thế đơn cũ {old_order_num}"[:255],
             "item_condition": "GOOD",
         })
 
-    auto_note = f"Thay thế đơn {old_order_num} bằng đơn mới {canonical_new_num} (giao một phần)"
-    final_note = f"{auto_note} | {note.strip()}" if (note and note.strip()) else auto_note
+    auto_note = f"Thay thế đơn {old_order_num} bằng đơn mới {replacement_label} (giao một phần)"
+    final_note = (f"{auto_note} | {note.strip()}" if (note and note.strip()) else auto_note)[:255]
 
     # 3. Tạo phiếu yêu cầu trả hàng ở trạng thái PENDING_WAREHOUSE (chưa nhập kho, chưa trừ công nợ)
     ret = create_delivery_return(
@@ -828,7 +886,7 @@ def create_replacement_return(
         settlement_party_type="EMPLOYEE",
         settlement_party_id=locked_old.employee_id,
         return_type="ORDER_REPLACEMENT",
-        replacement_order_number=canonical_new_num,
+        replacement_order_number=replacement_label,
         commit=True,
     )
 

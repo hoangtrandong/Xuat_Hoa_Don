@@ -1322,13 +1322,19 @@ def cancel_delivery_return(
 
     if ret.return_type == "ORDER_REPLACEMENT" and ret.replacement_order_number:
         from app.models.vinamilk import VinamilkOrderReplacement, VinamilkOrderSnapshot
-        rep = db.get(VinamilkOrderReplacement, ret.replacement_order_number)
-        if rep and getattr(rep, "replacement_type", "MANUAL") not in ("SPLIT", "MERGE"):
-            if not ret.order or rep.replaced_order_number == ret.order.order_number:
-                db.delete(rep)
+        rep_new_nums = [
+            part.strip()
+            for part in (ret.replacement_order_number or "").split(",")
+            if part.strip()
+        ]
+        for rep_num in rep_new_nums:
+            rep = db.get(VinamilkOrderReplacement, rep_num)
+            if rep and getattr(rep, "replacement_type", "MANUAL") not in ("SPLIT", "MERGE"):
+                if not ret.order or rep.replaced_order_number == ret.order.order_number:
+                    db.delete(rep)
         if ret.order and ret.order.delivery_status == "PARTIAL_DELIVERED" and float(ret.order.returned_amount or 0) <= 0:
             ret.order.delivery_status = "PENDING"
-        # Reset processing_status trên snapshot của đơn cũ và đơn mới khi hủy phiếu trả hàng thay thế
+        # Reset processing_status trên snapshot của đơn cũ và các đơn mới khi hủy phiếu trả hàng thay thế
         if ret.order and ret.order.order_number:
             for s in db.scalars(
                 select(VinamilkOrderSnapshot).where(
@@ -1337,13 +1343,15 @@ def cancel_delivery_return(
             ).all():
                 if s.processing_status in ("Giao 1 phần/ Đã hủy", "Giao 1 phần"):
                     s.processing_status = None
-        for s in db.scalars(
-            select(VinamilkOrderSnapshot).where(
-                func.upper(func.trim(VinamilkOrderSnapshot.order_number)) == ret.replacement_order_number.strip().upper()
-            )
-        ).all():
-            if s.processing_status in ("Đã giao", "Đã giao (TT)"):
-                s.processing_status = None
+        if rep_new_nums:
+            rep_new_upper = [n.upper() for n in rep_new_nums]
+            for s in db.scalars(
+                select(VinamilkOrderSnapshot).where(
+                    func.upper(func.trim(VinamilkOrderSnapshot.order_number)).in_(rep_new_upper)
+                )
+            ).all():
+                if s.processing_status in ("Đã giao", "Đã giao (TT)"):
+                    s.processing_status = None
 
     db.commit()
     db.refresh(ret)

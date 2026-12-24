@@ -2,7 +2,8 @@ from datetime import datetime, date, time, timedelta
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 import re
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Response, UploadFile, status
+from app.core.idempotency import check_idempotency, store_idempotency
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from sqlalchemy import func, select
@@ -279,7 +280,18 @@ def confirm_inventory_import(
     payload: InventoryImportConfirm,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
+    idem_key = idempotency_key if isinstance(idempotency_key, str) else None
+    is_replay, cached_resp, idem_hash = check_idempotency(
+        db,
+        idem_key,
+        "POST:/inventory/import/confirm",
+        payload.model_dump(mode="json"),
+        user_id=getattr(current_user, "id", None),
+    )
+    if is_replay and cached_resp is not None:
+        return cached_resp
     actor = getattr(current_user, "username", None) or payload.created_by
     effective_dist_id = _effective_dist_id(current_user)
     wh = _get_scoped_warehouse(db, payload.warehouse_id, current_user, effective_dist_id)
@@ -357,6 +369,16 @@ def confirm_inventory_import(
         db.commit()
         for transaction in created:
             db.refresh(transaction)
+        if idem_key:
+            store_idempotency(
+                db,
+                idem_key,
+                "POST:/inventory/import/confirm",
+                idem_hash,
+                [InventoryTransaction.model_validate(t).model_dump(mode="json") for t in created],
+                status_code=201,
+                user_id=getattr(current_user, "id", None),
+            )
         return created
     except (ValueError, TypeError) as exc:
         db.rollback()

@@ -68,9 +68,14 @@ def get_delivery_returns(
 def get_eligible_old_orders(
     search: Optional[str] = None,
     limit: int = 50,
+    distributor_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    return replacement_service.list_eligible_old_orders(db, search=search, limit=limit)
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    return replacement_service.list_eligible_old_orders(
+        db, search=search, limit=limit, distributor_id=effective_dist_id
+    )
 
 
 @router.get("/eligible-new-orders", response_model=List[EligibleNewOrderOut])
@@ -78,13 +83,17 @@ def get_eligible_new_orders(
     search: Optional[str] = None,
     customer_code: Optional[str] = None,
     limit: int = 50,
+    distributor_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
     return replacement_service.list_eligible_new_orders(
         db,
         search=search,
         customer_code=customer_code,
         limit=limit,
+        distributor_id=effective_dist_id,
     )
 
 
@@ -92,8 +101,14 @@ def get_eligible_new_orders(
 def get_old_order_replacement_context(
     order_number: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    return replacement_service.get_old_order_replacement_context(db, old_order_number=order_number)
+    ctx = replacement_service.get_old_order_replacement_context(db, old_order_number=order_number)
+    if ctx.get("old_order") and ctx["old_order"].get("delivery_request_id"):
+        dr = db.get(DeliveryRequest, ctx["old_order"]["delivery_request_id"])
+        if dr is not None:
+            ensure_entity_in_distributor_scope(current_user, dr.distributor_id)
+    return ctx
 
 
 @router.post("/preview-replacement", response_model=ReplacementReturnPreviewOut)

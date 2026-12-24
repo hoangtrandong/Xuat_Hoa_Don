@@ -830,8 +830,13 @@ def _preview_new_workbook(
 
 
 @borrow_router.get("/")
-def list_borrowed_goods(db: Session = Depends(get_db)):
-    return borrow_crud.list_ledger(db)
+def list_borrowed_goods(
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    return borrow_crud.list_ledger(db, distributor_id=effective_dist_id)
 
 
 @borrow_router.post("/import-preview")
@@ -1112,6 +1117,7 @@ def list_dispatch_pool_orders(
     search: str | None = None,
     include_dispatched: bool = False,
     limit: int = 300,
+    distributor_id: int | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -1120,6 +1126,7 @@ def list_dispatch_pool_orders(
     from app.models.sales import SalesOrder, SalesOrderItem
     from app.models.inventory import DeliveryRequest as DeliveryRequestModel, DeliveryRequestOrder as DeliveryRequestOrderModel
 
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
     stmt = (
         select(SalesOrder)
         .options(
@@ -1131,6 +1138,8 @@ def list_dispatch_pool_orders(
         .order_by(SalesOrder.created_at.desc())
         .limit(min(max(limit, 1), 1000))
     )
+    if effective_dist_id is not None:
+        stmt = stmt.where(SalesOrder.distributor_id == effective_dist_id)
     if from_date is not None:
         stmt = stmt.where(func.date(SalesOrder.created_at) >= from_date)
     if to_date is not None:

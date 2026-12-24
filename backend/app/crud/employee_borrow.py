@@ -224,12 +224,12 @@ def _entry_out(entry: EmployeeBorrowEntry) -> dict:
     }
 
 
-def list_ledger(db: Session) -> dict:
+def list_ledger(db: Session, distributor_id: int | None = None) -> dict:
     posted_batch = (
         (EmployeeBorrowEntry.batch_id.is_(None))
         | (EmployeeBorrowBatch.status == "POSTED")
     )
-    rows = db.execute(
+    stmt = (
         select(
             EmployeeBorrowEntry.employee_id,
             EmployeeBorrowEntry.external_employee_code,
@@ -246,7 +246,12 @@ def list_ledger(db: Session) -> dict:
             EmployeeBorrowEntry.external_employee_name,
             EmployeeBorrowEntry.product_id,
         )
-    ).all()
+    )
+    if distributor_id is not None:
+        stmt = stmt.join(
+            DistributorProduct, DistributorProduct.id == EmployeeBorrowEntry.product_id
+        ).where(DistributorProduct.distributor_id == distributor_id)
+    rows = db.execute(stmt).all()
     employee_ids = {row[0] for row in rows if row[0] is not None}
     product_ids = {row[3] for row in rows}
     employees = {

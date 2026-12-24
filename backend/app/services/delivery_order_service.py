@@ -373,12 +373,22 @@ def list_delivery_orders(
     return _enrich_dos_with_invoice_products(db, rows[:limit])
 
 
+def _resolve_distributor_code_for_id(db: Session, distributor_id: int | None) -> str | None:
+    if distributor_id is None:
+        return None
+    from app.models.multi_tenant_invoice import Distributor
+    code = db.scalar(select(Distributor.code).where(Distributor.id == distributor_id))
+    return (code or "").strip().upper() or None
+
+
 def list_pending_orders_for_do(
     db: Session,
     search: str | None = None,
     limit: int = 80,
+    distributor_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """Tìm các đơn hàng DMS chưa được tạo Lệnh Giao Hàng (DO) hiệu lực."""
+    dist_code = _resolve_distributor_code_for_id(db, distributor_id)
     active_do_orders = {
         (num or "").strip().upper()
         for num in db.scalars(
@@ -414,6 +424,8 @@ def list_pending_orders_for_do(
         )
         .order_by(VinamilkOrderSnapshot.order_created_date.desc(), VinamilkOrderSnapshot.id.desc())
     )
+    if dist_code:
+        stmt = stmt.where(func.upper(func.trim(VinamilkOrderSnapshot.distributor_code)) == dist_code)
     if search and search.strip():
         q = f"%{search.strip()}%"
         stmt = stmt.where(
@@ -477,14 +489,19 @@ def list_pending_orders_for_do(
 def list_unregistered_dms_products(
     db: Session,
     days: int = 14,
+    distributor_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """Quét các đơn hàng DMS gần đây (chưa có DO hiệu lực) để phát hiện mã sản phẩm DMS mới
     chưa được đăng ký trong bảng `distributor_products`, giúp cảnh báo người dùng đăng ký kịp thời."""
     cutoff = (datetime.utcnow() + VN_OFFSET).date() - timedelta(days=max(1, min(90, int(days))))
+    dist_code = _resolve_distributor_code_for_id(db, distributor_id)
 
+    dp_sku_stmt = select(DistributorProduct.distributor_sku)
+    if distributor_id is not None:
+        dp_sku_stmt = dp_sku_stmt.where(DistributorProduct.distributor_id == distributor_id)
     registered_skus = {
         (sku or "").strip().upper()
-        for sku in db.scalars(select(DistributorProduct.distributor_sku)).all()
+        for sku in db.scalars(dp_sku_stmt).all()
         if sku and sku.strip()
     }
 
@@ -498,13 +515,16 @@ def list_unregistered_dms_products(
         if num
     }
 
-    snaps = db.scalars(
-        select(VinamilkOrderSnapshot).where(
-            VinamilkOrderSnapshot.order_created_date >= cutoff,
-            VinamilkOrderSnapshot.product_code.is_not(None),
-            func.trim(VinamilkOrderSnapshot.product_code) != "",
+    snap_stmt = select(VinamilkOrderSnapshot).where(
+        VinamilkOrderSnapshot.order_created_date >= cutoff,
+        VinamilkOrderSnapshot.product_code.is_not(None),
+        func.trim(VinamilkOrderSnapshot.product_code) != "",
+    )
+    if dist_code:
+        snap_stmt = snap_stmt.where(
+            func.upper(func.trim(VinamilkOrderSnapshot.distributor_code)) == dist_code
         )
-    ).all()
+    snaps = db.scalars(snap_stmt).all()
 
     grouped: dict[str, dict[str, Any]] = {}
     for snap in snaps:
@@ -821,18 +841,21 @@ def list_merge_suggestions(
     date_from: date | None = None,
     date_to: date | None = None,
     date_field: str = "planned_date",
+    distributor_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """Tự động phát hiện các Cửa hàng đang có >= 2 Lệnh Giao Hàng lẻ có thể gộp thành 1 DO Tổng.
     - Nếu người dùng lọc theo khoảng ngày (date_from / date_to): chỉ xét các DO trong khoảng ngày đó
       và cho phép gộp các DO cùng Cửa hàng trong khoảng ngày đang lọc.
     - Nếu không lọc ngày (Tất cả): tự động tách nhóm gợi ý theo từng ngày để tránh gộp nhầm đơn cũ.
     """
-    dos = db.scalars(
+    merge_stmt = (
         _eager_do_query()
         .where(DeliveryOrder.status.in_(("DRAFT", "ASSIGNED", "IN_TRANSIT")))
         .where(DeliveryOrder.is_master.is_(False))
-        .order_by(DeliveryOrder.id.asc())
-    ).all()
+    )
+    if distributor_id is not None:
+        merge_stmt = merge_stmt.where(DeliveryOrder.distributor_id == distributor_id)
+    dos = db.scalars(merge_stmt.order_by(DeliveryOrder.id.asc())).all()
     _enrich_dos_with_invoice_products(db, dos)
 
     has_date_filter = date_from is not None or date_to is not None
@@ -2672,12 +2695,15 @@ def revert_offset_positive_do(
 def get_stock_variance_summary(
     db: Session,
     employee_id: int | None = None,
+    distributor_id: int | None = None,
 ) -> dict[str, Any]:
     """Tổng hợp Sổ Âm/Dương kho theo Nhân viên bán hàng & Sản phẩm (SKU)."""
     stmt = _eager_do_query().where(
         DeliveryOrder.variance_type.in_(("NEGATIVE_HOLD", "POSITIVE_ADVANCE", "POSITIVE_OFFSET")),
         DeliveryOrder.status != "CANCELLED",
     )
+    if distributor_id is not None:
+        stmt = stmt.where(DeliveryOrder.distributor_id == distributor_id)
     if employee_id is not None:
         from sqlalchemy import or_
         stmt = stmt.where(
@@ -2825,13 +2851,14 @@ def get_stock_variance_summary(
 def list_do_items_by_order_number(
     db: Session,
     order_number: str,
+    distributor_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """Lấy danh sách các dòng hàng thuộc 1 đơn gốc (SO) đang nằm trong các DO (kể cả DO Tổng) để NVBH báo Âm kho."""
     ord_num = (order_number or "").strip()
     if not ord_num:
         return []
 
-    rows = db.scalars(
+    stmt = (
         select(DeliveryOrderItem)
         .join(DeliveryOrder, DeliveryOrderItem.delivery_order_id == DeliveryOrder.id)
         .options(selectinload(DeliveryOrderItem.delivery_order))
@@ -2840,8 +2867,10 @@ def list_do_items_by_order_number(
             DeliveryOrder.status != "CANCELLED",
             DeliveryOrder.variance_type == "NORMAL",
         )
-        .order_by(DeliveryOrderItem.id.asc())
-    ).all()
+    )
+    if distributor_id is not None:
+        stmt = stmt.where(DeliveryOrder.distributor_id == distributor_id)
+    rows = db.scalars(stmt.order_by(DeliveryOrderItem.id.asc())).all()
 
     return [
         {

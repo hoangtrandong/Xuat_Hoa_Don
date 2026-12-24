@@ -107,17 +107,27 @@ def get_delivery_orders(
 def get_pending_orders_for_do(
     search: Optional[str] = None,
     limit: int = 80,
+    distributor_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    return service.list_pending_orders_for_do(db, search=search, limit=limit)
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    return service.list_pending_orders_for_do(
+        db, search=search, limit=limit, distributor_id=effective_dist_id
+    )
 
 
 @router.get("/unregistered-products", response_model=List[UnregisteredDmsProductOut])
 def get_unregistered_dms_products(
     days: int = Query(14, ge=1, le=90),
+    distributor_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    return service.list_unregistered_dms_products(db, days=days)
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    return service.list_unregistered_dms_products(
+        db, days=days, distributor_id=effective_dist_id
+    )
 
 
 @router.get("/merge-suggestions", response_model=List[MergeSuggestionGroupOut])
@@ -125,13 +135,17 @@ def get_merge_suggestions(
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
     date_field: str = "planned_date",
+    distributor_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
     return service.list_merge_suggestions(
         db,
         date_from=date_from,
         date_to=date_to,
         date_field=date_field,
+        distributor_id=effective_dist_id,
     )
 
 
@@ -235,9 +249,14 @@ def split_delivery_order(
 @router.get("/by-order/{order_number}", response_model=List[OrderDOItemForNegativeOut])
 def get_do_items_by_order(
     order_number: str,
+    distributor_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    return service.list_do_items_by_order_number(db, order_number=order_number)
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    return service.list_do_items_by_order_number(
+        db, order_number=order_number, distributor_id=effective_dist_id
+    )
 
 
 @router.post("/report-negative-by-order", response_model=DeliveryOrderOut)
@@ -273,10 +292,14 @@ def _is_do_approver(user: User | None) -> bool:
 @router.get("/stock-variance-summary", response_model=StockVarianceSummaryOut)
 def get_stock_variance_summary(
     employee_id: Optional[int] = None,
+    distributor_id: Optional[int] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return service.get_stock_variance_summary(db, employee_id=employee_id)
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    return service.get_stock_variance_summary(
+        db, employee_id=employee_id, distributor_id=effective_dist_id
+    )
 
 
 @router.post("/positive-advance", response_model=DeliveryOrderOut)

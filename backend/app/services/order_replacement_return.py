@@ -113,6 +113,7 @@ def list_eligible_old_orders(
     db: Session,
     search: str | None = None,
     limit: int = 50,
+    distributor_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """Tìm các đơn hàng cũ đã xuất kho (DeliveryRequest COMPLETED) nhưng chưa giao thành công."""
     pending_replacement_order_ids = set(
@@ -139,6 +140,8 @@ def list_eligible_old_orders(
         )
         .order_by(DeliveryRequestOrder.id.desc())
     )
+    if distributor_id is not None:
+        stmt = stmt.where(DeliveryRequest.distributor_id == distributor_id)
     if pending_replacement_order_ids:
         stmt = stmt.where(DeliveryRequestOrder.id.not_in(pending_replacement_order_ids))
 
@@ -164,6 +167,7 @@ def list_eligible_new_orders(
     search: str | None = None,
     customer_code: str | None = None,
     limit: int = 50,
+    distributor_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """Tìm các đơn hàng mới đồng bộ từ DMS chưa xuất kho và chưa gán thay thế."""
     exported_order_numbers = {
@@ -197,6 +201,13 @@ def list_eligible_new_orders(
         )
         .order_by(VinamilkOrderSnapshot.order_created_date.desc(), VinamilkOrderSnapshot.id.desc())
     )
+    if distributor_id is not None:
+        from app.models.multi_tenant_invoice import Distributor
+        dist_code = db.scalar(select(Distributor.code).where(Distributor.id == distributor_id))
+        if dist_code and dist_code.strip():
+            stmt = stmt.where(
+                func.upper(func.trim(VinamilkOrderSnapshot.distributor_code)) == dist_code.strip().upper()
+            )
     if search and search.strip():
         q = f"%{search.strip()}%"
         stmt = stmt.where(

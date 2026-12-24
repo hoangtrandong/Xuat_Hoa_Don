@@ -5,8 +5,9 @@ from io import BytesIO
 from typing import Any
 import httpx
 import zipfile
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile
 from fastapi.responses import StreamingResponse
+from app.core.idempotency import check_idempotency, store_idempotency
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
@@ -2518,8 +2519,19 @@ def issue_einvoices(
     payload: InvoiceIssueRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
     """Thực hiện tạo nháp hoặc ký số phát hành Hóa đơn điện tử qua cổng Provider của NPP."""
+    idem_key = idempotency_key if isinstance(idempotency_key, str) else None
+    is_replay, cached_resp, idem_hash = check_idempotency(
+        db,
+        idem_key,
+        "POST:/einvoice/issue",
+        payload.model_dump(mode="json"),
+        user_id=getattr(current_user, "id", None),
+    )
+    if is_replay and cached_resp is not None:
+        return cached_resp
     effective_dist_id = resolve_distributor_scope(
         current_user,
         payload.distributor_id,
@@ -2698,10 +2710,20 @@ def issue_einvoices(
         )
 
     db.commit()
-    return {
+    result_payload = {
         "issued_count": len(created_invoices),
         "invoices": created_invoices,
     }
+    store_idempotency(
+        db,
+        idem_key,
+        "POST:/einvoice/issue",
+        idem_hash,
+        result_payload,
+        status_code=200,
+        user_id=getattr(current_user, "id", None),
+    )
+    return result_payload
 
 
 @router.get("/adjustment-required")
@@ -5578,8 +5600,19 @@ def issue_consolidated_groups_via_intrust(
     payload: DmsConsolidationIntrustIssueRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     """Gửi nháp (/v1/exportInvoiceDraft) hoặc phát hành trực tiếp (/v1/exportInvoice) sang IntrustDSS từ Tab 1 Tổng hợp DMS."""
+    idem_key = idempotency_key if isinstance(idempotency_key, str) else None
+    is_replay, cached_resp, idem_hash = check_idempotency(
+        db,
+        idem_key,
+        "POST:/einvoice/dms-consolidation/intrust-issue",
+        payload.model_dump(mode="json"),
+        user_id=getattr(current_user, "id", None),
+    )
+    if is_replay and cached_resp is not None:
+        return cached_resp
     from app.services.einvoice_gateway import (
         IntrustEInvoiceProvider,
         PreviewInvoiceDocument,
@@ -5819,10 +5852,20 @@ def issue_consolidated_groups_via_intrust(
                 }
             )
 
-    return {
+    response_payload = {
         "status": "success" if failed_count == 0 else "partial",
         "publish_immediately": payload.publish_immediately,
         "issued_count": issued_count,
         "failed_count": failed_count,
         "results": results,
     }
+    store_idempotency(
+        db,
+        idem_key,
+        "POST:/einvoice/dms-consolidation/intrust-issue",
+        idem_hash,
+        response_payload,
+        status_code=200,
+        user_id=getattr(current_user, "id", None),
+    )
+    return response_payload

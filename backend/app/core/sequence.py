@@ -1,9 +1,10 @@
-from datetime import date, datetime
+from datetime import date
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.timezone import utc_now_naive, vn_today
 from app.models.system_ops import DocumentSequence
 
 
@@ -21,7 +22,7 @@ def next_document_code(
     Works identically on PostgreSQL and SQLite.
     """
     clean_prefix = (prefix or "DOC").strip().upper()
-    d = ref_date or datetime.utcnow().date()
+    d = ref_date or vn_today()
     date_key = d.strftime("%y%m%d")
     scope_id = int(distributor_id) if distributor_id is not None else 0
     code_prefix = f"{clean_prefix}-D{scope_id}" if scope_id > 0 else clean_prefix
@@ -38,7 +39,7 @@ def next_document_code(
         row = db.scalar(stmt)
         if row is not None:
             row.last_value += 1
-            row.updated_at = datetime.utcnow()
+            row.updated_at = utc_now_naive()
             db.flush()
             return f"{code_prefix}-{date_key}-{row.last_value:0{width}d}"
 

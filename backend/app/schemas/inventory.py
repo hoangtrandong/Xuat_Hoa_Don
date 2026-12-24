@@ -72,6 +72,7 @@ class StockAdjust(BaseModel):
     lot_number: Optional[str] = None
     location_id: Optional[int] = None
     expiry_date: Optional[datetime] = None
+    document_date: Optional[datetime] = None
     unit_cost: Optional[float] = None
 
 

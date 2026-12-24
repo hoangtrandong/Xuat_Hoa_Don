@@ -8,27 +8,16 @@ from fastapi import HTTPException, status
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.timezone import to_vn_date, utc_now_naive
 from app.models.accounting_period import AccountingPeriod
 from app.models.user import AuditLog, User
 
 
 def _extract_year_month(doc_date: date | datetime | str | None) -> tuple[int, int] | None:
-    if doc_date is None:
+    vn_d = to_vn_date(doc_date)
+    if vn_d is None:
         return None
-    if isinstance(doc_date, datetime):
-        return doc_date.year, doc_date.month
-    if isinstance(doc_date, date):
-        return doc_date.year, doc_date.month
-    raw = str(doc_date).strip()
-    if not raw:
-        return None
-    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%Y-%m-%dT%H:%M:%S"):
-        try:
-            dt = datetime.strptime(raw[:10], fmt)
-            return dt.year, dt.month
-        except ValueError:
-            continue
-    return None
+    return vn_d.year, vn_d.month
 
 
 def ensure_period_not_locked(
@@ -165,7 +154,7 @@ def lock_period(
         AccountingPeriod.company_id == company_id if company_id is not None else AccountingPeriod.company_id.is_(None),
     )
     period = db.scalar(stmt)
-    now = datetime.utcnow()
+    now = utc_now_naive()
     actor_name = getattr(actor, "username", None) or "admin"
     if period is None:
         period = AccountingPeriod(
@@ -234,7 +223,7 @@ def unlock_period(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Kỳ tháng {month:02d}/{year} hiện không ở trạng thái khóa.",
         )
-    now = datetime.utcnow()
+    now = utc_now_naive()
     actor_name = getattr(actor, "username", None) or "admin"
     period.is_locked = False
     period.unlocked_at = now

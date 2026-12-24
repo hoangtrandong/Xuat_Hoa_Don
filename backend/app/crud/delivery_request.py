@@ -700,10 +700,11 @@ def transition(
     if action not in expected or request.status not in expected[action]:
         raise ValueError(f"Không thể {action} khi yêu cầu đang ở trạng thái {request.status}.")
     now = datetime.utcnow()
+    from app.core.timezone import vn_today
     from app.services.accounting_period_service import ensure_period_not_locked
     ensure_period_not_locked(
         db,
-        now.date(),
+        vn_today(),
         distributor_id=request.distributor_id,
         action_label=f"{action} phiếu xuất kho {request.code}",
     )
@@ -1868,10 +1869,11 @@ def override_item_allocations(
     if not target_item:
         raise ValueError("Không tìm thấy dòng sản phẩm trong phiếu xuất kho.")
 
+    from app.core.timezone import vn_today
     from app.services.accounting_period_service import ensure_period_not_locked
     ensure_period_not_locked(
         db,
-        datetime.utcnow().date(),
+        vn_today(),
         distributor_id=request.distributor_id,
         action_label=f"điều chỉnh lô FEFO phiếu {request.code}",
     )
@@ -1907,7 +1909,7 @@ def close_trip_settlement(
     from app.services.accounting_period_service import ensure_period_not_locked
     ensure_period_not_locked(
         db,
-        (request.completed_at or now).date(),
+        request.completed_at or now,
         distributor_id=request.distributor_id,
         action_label=f"chốt quyết toán chuyến {request.code}",
     )

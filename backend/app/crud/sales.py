@@ -68,6 +68,14 @@ def create(
     subtotal = sum(i.quantity * i.price * (1 - i.discount / 100) for i in obj_in.items)
     total = subtotal
     resolved_dist_id = distributor_id if distributor_id is not None else customer.distributor_id
+    from app.core.timezone import vn_today
+    from app.services.accounting_period_service import ensure_period_not_locked
+    ensure_period_not_locked(
+        db,
+        vn_today(),
+        distributor_id=resolved_dist_id,
+        action_label="tạo đơn hàng bán",
+    )
     order = SalesOrder(
         distributor_id=resolved_dist_id,
         code=_generate_code(db, distributor_id=resolved_dist_id),

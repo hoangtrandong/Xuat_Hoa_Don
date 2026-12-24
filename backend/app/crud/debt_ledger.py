@@ -238,7 +238,17 @@ def create_cash_receipt(
         if amount > max_remittance + 0.01:
             raise ValueError("Số tiền nộp vượt quá công nợ còn phải quyết toán của nhân viên.")
 
-    now = datetime.utcnow()
+    from app.core.timezone import utc_now_naive, vn_today
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    ensure_period_not_locked(
+        db,
+        settlement_date or vn_today(),
+        distributor_id=resolved_dist_id,
+        action_label="tạo phiếu thu tiền mặt",
+    )
+
+    now = utc_now_naive()
     receipt = CashReceipt(
         distributor_id=resolved_dist_id,
         code=_code("CR"),
@@ -422,10 +432,11 @@ def create_debt_transfer(
             raise ValueError("Không thể chuyển công nợ giữa các đối tượng khác Nhà phân phối.")
     else:
         resolved_dist_id = source.distributor_id or recipient.distributor_id
+    from app.core.timezone import vn_today
     from app.services.accounting_period_service import ensure_period_not_locked
     ensure_period_not_locked(
         db,
-        datetime.utcnow().date(),
+        vn_today(),
         distributor_id=resolved_dist_id,
         action_label="tạo chuyển công nợ",
     )
@@ -557,10 +568,11 @@ def approve_debt_transfer(
     if not source or not recipient:
         raise ValueError("Không tìm thấy đối tượng chuyển hoặc nhận công nợ.")
 
+    from app.core.timezone import vn_today
     from app.services.accounting_period_service import ensure_period_not_locked
     ensure_period_not_locked(
         db,
-        datetime.utcnow().date(),
+        vn_today(),
         distributor_id=transfer.distributor_id,
         action_label="duyệt chuyển công nợ",
     )
@@ -890,6 +902,15 @@ def create_delivery_return(
     emp = db.get(Employee, employee_id)
     if not emp:
         raise ValueError("Không tìm thấy nhân viên.")
+
+    from app.core.timezone import vn_today
+    from app.services.accounting_period_service import ensure_period_not_locked
+    ensure_period_not_locked(
+        db,
+        dr.completed_at or vn_today(),
+        distributor_id=dr.distributor_id or emp.distributor_id,
+        action_label=f"tạo phiếu trả hàng từ chuyến {dr.code}",
+    )
 
     party_type = (settlement_party_type or "EMPLOYEE").upper()
     if party_type not in ("EMPLOYEE", "STORE"):

@@ -72,6 +72,16 @@ def create_bank_receipt(
         if duplicate:
             raise DuplicateBankReceiptError("Giao dịch sao kê này đã được nhập trước đó.")
 
+    from app.core.timezone import vn_today
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    ensure_period_not_locked(
+        db,
+        payload.transaction_date or vn_today(),
+        distributor_id=resolved_dist_id,
+        action_label="tạo phiếu thu chuyển khoản",
+    )
+
     receipt = BankReceipt(
         distributor_id=resolved_dist_id,
         code=_code("BR"),
@@ -310,6 +320,16 @@ def allocate_bank_receipt(
     )
     if not receipt:
         raise ValueError(f"Không tìm thấy phiếu chuyển khoản ID {receipt_id}.")
+
+    from app.core.timezone import vn_today
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    ensure_period_not_locked(
+        db,
+        receipt.transaction_date or vn_today(),
+        distributor_id=receipt.distributor_id,
+        action_label=f"phân bổ gạch nợ chuyển khoản {receipt.code}",
+    )
 
     total_alloc_req = sum(round(float(a.amount), 2) for a in allocations if float(a.amount) > 0)
     if total_alloc_req <= 0:
@@ -588,6 +608,16 @@ def cancel_allocation(
     )
     if not pa:
         raise ValueError("Không tìm thấy bút toán phân bổ.")
+
+    from app.core.timezone import vn_today
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    ensure_period_not_locked(
+        db,
+        pa.allocation_date or receipt.transaction_date or vn_today(),
+        distributor_id=receipt.distributor_id,
+        action_label=f"hủy phân bổ gạch nợ {pa.code}",
+    )
 
     order_id = pa.order_id
 

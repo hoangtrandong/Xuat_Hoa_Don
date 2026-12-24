@@ -122,11 +122,12 @@ def confirm_location_transfer(db: Session, transfer_id: int) -> InventoryTransfe
         raise ValueError("Không tìm thấy phiếu điều chuyển.")
     if transfer.status != "DRAFT":
         raise ValueError("Chỉ phiếu nháp mới được xác nhận.")
-    now = datetime.utcnow()
+    from app.core.timezone import utc_now_naive, vn_today
+    now = utc_now_naive()
     wh = db.get(Warehouse, transfer.warehouse_id)
     ensure_period_not_locked(
         db,
-        now.date(),
+        vn_today(),
         distributor_id=wh.distributor_id if wh else None,
         action_label="xác nhận điều chuyển vị trí kho",
     )
@@ -192,10 +193,11 @@ def adjust_stock(db: Session, obj_in: StockAdjust, created_by: str = "system") -
     wh = db.get(Warehouse, obj_in.warehouse_id)
     if not wh:
         raise ValueError("Không tìm thấy kho.")
-    doc_dt = getattr(obj_in, "document_date", None) or datetime.utcnow()
+    from app.core.timezone import vn_today
+    doc_dt = getattr(obj_in, "document_date", None) or vn_today()
     ensure_period_not_locked(
         db,
-        doc_dt.date() if isinstance(doc_dt, datetime) else doc_dt,
+        doc_dt,
         distributor_id=wh.distributor_id,
         action_label="điều chỉnh/nhập xuất kho",
     )

@@ -438,10 +438,15 @@ function addProcessingStatus(order: RemoteOrder): RemoteOrder {
     "Đơn Tách (Nợ NVBH)",
     "Đơn Tách (Nợ NVGH)",
     "Đơn Gộp",
+    "Đơn bù/Đã giao",
     "Đã Hủy",
     "Chờ KT duyệt tách",
   ]);
-  const visibleProcessingStatus = processingStatus === "Đơn Tự Tạo" ? "" : processingStatus;
+  const visibleProcessingStatus =
+    processingStatus === "Đơn Tự Tạo" ||
+    (orderType && processingStatus.toLowerCase() === orderType.toLowerCase())
+      ? ""
+      : processingStatus;
   const finalStatus = standaloneStatuses.has(processingStatus)
     ? processingStatus
     : orderType

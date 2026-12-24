@@ -67,3 +67,18 @@
 * **Thuật ngữ hiển thị thống nhất:**
   * **Cấp Đơn tổng / KPI tổng / Header bảng:** dùng **`Thùng / Lẻ`** (*Thùng nguyên* · *SL lẻ* · *Tổng SL*). Không gọi chung là "Hộp" ở cấp đơn tổng.
   * **Cấp từng dòng sản phẩm (SKU):** hiển thị **`Thùng` + `ĐVT thật`** của sản phẩm (VD: `2T 5 Vỉ`, `1T = 48 Vỉ`, `5 Lon`), mặc định fallback nhãn `"đơn vị"` nếu sản phẩm chưa có ĐVT.
+
+---
+
+## 4. Quy ước Bảng Đơn Hàng DMS Dùng Chung (Legacy `vinamilk_*` Naming)
+* **Bảng Đơn Hàng DMS trung tâm (Single Source of Truth):** Dù mang tên lịch sử bắt đầu bằng `vinamilk_*`, 6 bảng sau là **bảng dùng chung cho toàn bộ Nhà phân phối & tất cả Nhà cung cấp** (Vinamilk, Gấu Đỏ, Nazzy, KiotViet, đơn tự tạo, đơn tách/gộp, đơn bù thiếu hàng trả...):
+  * `vinamilk_order_snapshots` — Bảng đơn hàng DMS hợp nhất toàn hệ thống (không chỉ riêng Vinamilk).
+  * `vinamilk_order_replacements` — Liên kết thay thế / tách / gộp / giao một phần đơn hàng DMS.
+  * `vinamilk_order_split_requests` — Yêu cầu phê duyệt tách/gộp đơn hàng DMS.
+  * `vinamilk_order_allocations` — Phân bổ đơn hàng DMS.
+  * `vinamilk_sync_runs` — Lịch sử các phiên đồng bộ đơn hàng.
+  * `vinamilk_credentials` — Thông tin đăng nhập cổng đồng bộ (legacy Vinamilk).
+* **Nguyên tắc bắt buộc:**
+  * **Không tạo thêm bảng đơn hàng song song** cho nhà cung cấp mới hoặc kênh bán mới; mọi nguồn đơn hàng phải nạp vào `vinamilk_order_snapshots` (phân biệt bằng `distributor_code` và `sync_source`) để toàn bộ luồng DO, Kho, Công nợ và Xuất HĐĐT hoạt động thống nhất.
+  * Mọi bộ lọc nguồn nội bộ (`non_external_sync_sources` / `non_external_sources`) phải luôn bao gồm các nguồn nội sinh: `""`, `"VINAMILK"`, `"TỰ TẠO"`, `"TÁCH/GỘP"`, `"RETURN_COMPENSATION"`.
+  * Không tự ý `RENAME TABLE` trực tiếp các bảng `vinamilk_*` khi chưa có kế hoạch bảo trì & migration đồng bộ toàn hệ thống.

@@ -3077,8 +3077,12 @@ def list_local_vinamilk_orders(
             else:
                 sync_source = "VINAMILK"
 
+        clean_comp_customer_code: str | None = None
         clean_comp_customer_name: str | None = None
         if sync_source.upper() == "RETURN_COMPENSATION":
+            emp_code_in_payload = _field(row.raw_payload, ("Mã NVGH",))
+            if emp_code_in_payload:
+                clean_comp_customer_code = emp_code_in_payload.strip().upper()
             emp_name_in_payload = _field(row.raw_payload, ("Tên NVGH",))
             if emp_name_in_payload:
                 clean_comp_customer_name = emp_name_in_payload.strip()
@@ -3110,6 +3114,15 @@ def list_local_vinamilk_orders(
 
         base = {
             **row.raw_payload,
+            **(
+                {
+                    "Mã KH": clean_comp_customer_code,
+                    "Mã Khách hàng": clean_comp_customer_code,
+                    "customerCode": clean_comp_customer_code,
+                }
+                if clean_comp_customer_code
+                else {}
+            ),
             **(
                 {
                     "Tên KH": clean_comp_customer_name,

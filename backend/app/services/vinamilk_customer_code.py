@@ -89,6 +89,33 @@ def migrate_vinamilk_customer_codes_to_3_chars(
     vinamilk_long_codes: set[str] = set()
 
     # 1. Chuẩn hóa vinamilk_order_snapshots (cả cột customer_code lẫn raw_payload['Mã KH'])
+    # Khôi phục mã NVGH đầy đủ cho các đơn bù trả hàng (RETURN_COMPENSATION) nếu từng bị cắt 3 ký tự
+    comp_snaps = db.scalars(
+        select(VinamilkOrderSnapshot).where(
+            func.upper(func.coalesce(VinamilkOrderSnapshot.sync_source, "")) == "RETURN_COMPENSATION"
+        )
+    ).all()
+    for snap in comp_snaps:
+        raw = snap.raw_payload if isinstance(snap.raw_payload, dict) else {}
+        full_emp_code = str(raw.get("Mã NVGH") or "").strip().upper()
+        full_emp_name = str(raw.get("Tên NVGH") or "").strip()
+        changed = False
+        updated_payload = dict(raw)
+        if full_emp_code and (snap.customer_code or "").strip().upper() != full_emp_code:
+            snap.customer_code = full_emp_code
+            updated_payload["Mã KH"] = full_emp_code
+            updated_payload["Mã Khách hàng"] = full_emp_code
+            changed = True
+        if full_emp_name and (snap.customer_name or "").strip() != full_emp_name:
+            snap.customer_name = full_emp_name
+            updated_payload["Tên KH"] = full_emp_name
+            updated_payload["Tên Khách hàng"] = full_emp_name
+            changed = True
+        if changed:
+            updated_payload["Nguồn đồng bộ"] = "RETURN_COMPENSATION"
+            snap.raw_payload = updated_payload
+            snapshots_updated += 1
+
     long_snaps = db.scalars(
         select(VinamilkOrderSnapshot).where(
             VinamilkOrderSnapshot.customer_code.is_not(None),
@@ -96,8 +123,17 @@ def migrate_vinamilk_customer_codes_to_3_chars(
         )
     ).all()
     for snap in long_snaps:
+        if (getattr(snap, "sync_source", None) or "").strip().upper() == "RETURN_COMPENSATION":
+            continue
+        if (snap.order_number or "").strip().upper().startswith("BU-"):
+            continue
         raw = snap.raw_payload if isinstance(snap.raw_payload, dict) else {}
-        sup = str(raw.get("Nguồn đồng bộ") or raw.get("Nhà cung cấp") or "VINAMILK")
+        sup = str(
+            (getattr(snap, "sync_source", None) or "").strip()
+            or raw.get("Nguồn đồng bộ")
+            or raw.get("Nhà cung cấp")
+            or "VINAMILK"
+        )
         if not is_vinamilk_supplier(sup):
             continue
         old_code = (snap.customer_code or "").strip()

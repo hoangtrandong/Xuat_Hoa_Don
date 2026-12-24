@@ -612,14 +612,51 @@ def _check_orders_available_for_split_merge(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     from app.services.accounting_period_service import ensure_period_not_locked
-    snap_dates = db.scalars(
-        select(VinamilkOrderSnapshot.order_created_date)
-        .where(VinamilkOrderSnapshot.order_number.in_(order_numbers))
+    _ensure_snapshot_orders_period_open(db, order_numbers, action_label="tách/gộp đơn hàng")
+
+
+def _resolve_distributor_id_by_code(db: Session, distributor_code: str | None) -> int | None:
+    clean = (distributor_code or "").strip().upper()
+    if not clean:
+        return None
+    from app.models.multi_tenant_invoice import Distributor
+    return db.scalar(
+        select(Distributor.id).where(func.upper(func.trim(Distributor.code)) == clean)
+    )
+
+
+def _ensure_snapshot_orders_period_open(
+    db: Session,
+    order_numbers: list[str] | set[str],
+    *,
+    action_label: str,
+) -> None:
+    clean_orders = [o.strip() for o in order_numbers if o and o.strip()]
+    if not clean_orders:
+        return
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    rows = db.execute(
+        select(
+            VinamilkOrderSnapshot.order_created_date,
+            VinamilkOrderSnapshot.distributor_code,
+        )
+        .where(VinamilkOrderSnapshot.order_number.in_(clean_orders))
         .distinct()
     ).all()
-    for d in snap_dates:
-        if d is not None:
-            ensure_period_not_locked(db, d, action_label="tách/gộp đơn hàng")
+    dist_cache: dict[str, int | None] = {}
+    for doc_date, dist_code in rows:
+        if doc_date is None:
+            continue
+        code_key = (dist_code or "").strip().upper()
+        if code_key not in dist_cache:
+            dist_cache[code_key] = _resolve_distributor_id_by_code(db, code_key)
+        ensure_period_not_locked(
+            db,
+            doc_date,
+            distributor_id=dist_cache[code_key],
+            action_label=action_label,
+        )
 
 
 def _prepare_split_vinamilk_order(
@@ -4297,6 +4334,11 @@ def confirm_reconcile_replaced_orders(
     _ensure_snapshot_order_in_scope(db, payload.new_order_number, current_user)
     for tgt in payload.target_order_numbers:
         _ensure_snapshot_order_in_scope(db, tgt, current_user)
+    _ensure_snapshot_orders_period_open(
+        db,
+        [payload.new_order_number, *payload.target_order_numbers],
+        action_label="xác nhận khớp đơn DMS thay thế",
+    )
     actor = getattr(current_user, "username", None) or "system"
     preview = _compute_reconcile_replaced_preview(db, payload.new_order_number, payload.target_order_numbers)
     if not preview["can_confirm"]:
@@ -4410,6 +4452,11 @@ def undo_reconcile_replaced_order(
     current_user: User = Depends(get_current_user),
 ):
     _ensure_snapshot_order_in_scope(db, new_order_number, current_user)
+    _ensure_snapshot_orders_period_open(
+        db,
+        [new_order_number],
+        action_label="hoàn tác khớp đơn DMS thay thế",
+    )
     actor = getattr(current_user, "username", None) or "system"
     clean_new = (new_order_number or "").strip()
     rep = db.get(VinamilkOrderReplacement, clean_new)
@@ -5707,6 +5754,12 @@ def full_order_variance_endpoint(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _ensure_snapshot_order_in_scope(db, payload.source_order_number, current_user)
+    _ensure_snapshot_orders_period_open(
+        db,
+        [payload.source_order_number],
+        action_label="ghi nhận âm/dương nguyên đơn DMS",
+    )
     actor_label = getattr(current_user, "username", None)
     emp_id = getattr(current_user, "employee_id", None)
     if emp_id:
@@ -6769,7 +6822,12 @@ def _bulk_delete_orders(db: Session, payload: BulkDeleteOrdersRequest) -> dict[s
     from app.services.accounting_period_service import ensure_period_not_locked
     for snap in candidates:
         if snap.id in delete_ids and snap.order_created_date is not None:
-            ensure_period_not_locked(db, snap.order_created_date, action_label="xóa đơn hàng")
+            ensure_period_not_locked(
+                db,
+                snap.order_created_date,
+                distributor_id=_resolve_distributor_id_by_code(db, snap.distributor_code),
+                action_label="xóa đơn hàng",
+            )
 
     result = db.execute(
         delete(VinamilkOrderSnapshot).where(VinamilkOrderSnapshot.id.in_(delete_ids))
@@ -6850,9 +6908,11 @@ def upload_order_allocations(
     file: UploadFile = File(...),
     uploaded_by: str | None = Form(default=None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
         raise HTTPException(status_code=400, detail="Vui lòng tải file Excel .xlsx hoặc .xlsm.")
+    user_dist_code = _resolve_user_distributor_code(db, current_user)
     try:
         workbook = load_workbook(BytesIO(file.file.read()), read_only=True, data_only=True)
         rows = list(workbook.active.iter_rows(values_only=True))
@@ -6862,8 +6922,16 @@ def upload_order_allocations(
         required = {"order_number", "product_code", "quantity", "company_code"}
         if not required.issubset(headers):
             raise ValueError("File cần có order_number, product_code, quantity và company_code.")
-        companies = {company.code.casefold(): company for company in db.scalars(select(Company)).all()}
-        snapshots = db.scalars(select(VinamilkOrderSnapshot)).all()
+        comp_stmt = select(Company)
+        if getattr(current_user, "distributor_id", None) is not None:
+            comp_stmt = comp_stmt.where(Company.distributor_id == current_user.distributor_id)
+        companies = {company.code.casefold(): company for company in db.scalars(comp_stmt).all()}
+        snap_stmt = select(VinamilkOrderSnapshot)
+        if user_dist_code:
+            snap_stmt = snap_stmt.where(
+                func.upper(func.trim(VinamilkOrderSnapshot.distributor_code)) == user_dist_code
+            )
+        snapshots = db.scalars(snap_stmt).all()
         by_key: dict[tuple[str, str, str | None], VinamilkOrderSnapshot] = {}
         by_order_product: dict[tuple[str, str], list[VinamilkOrderSnapshot]] = {}
         for snapshot in snapshots:
@@ -6940,6 +7008,7 @@ def upload_order_allocations(
 def bulk_delete_order_allocations(
     payload: AllocationBulkDeleteRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Xóa các dòng cân đối upload thủ công.
 
@@ -6948,21 +7017,32 @@ def bulk_delete_order_allocations(
     - Chọn tất cả: đặt ``delete_all=True`` kèm ``from_date``/``to_date`` để xóa
       toàn bộ dòng cân đối thuộc khoảng ngày đang xem.
     """
+    user_dist_code = _resolve_user_distributor_code(db, current_user)
     try:
         if payload.delete_all:
             if not payload.from_date or not payload.to_date:
                 raise HTTPException(status_code=400, detail="Cần có from_date và to_date khi xóa toàn bộ.")
-            snapshot_ids = select(VinamilkOrderSnapshot.id).where(
+            snap_stmt = select(VinamilkOrderSnapshot.id).where(
                 VinamilkOrderSnapshot.order_created_date >= payload.from_date,
                 VinamilkOrderSnapshot.order_created_date <= payload.to_date,
             )
+            if user_dist_code:
+                snap_stmt = snap_stmt.where(
+                    func.upper(func.trim(VinamilkOrderSnapshot.distributor_code)) == user_dist_code
+                )
             deleted = db.query(VinamilkOrderAllocation).filter(
-                VinamilkOrderAllocation.snapshot_id.in_(snapshot_ids)
+                VinamilkOrderAllocation.snapshot_id.in_(snap_stmt)
             ).delete(synchronize_session=False)
         else:
             allocation_ids = sorted({int(item) for item in payload.allocation_ids if item})
             if not allocation_ids:
                 raise HTTPException(status_code=400, detail="Chưa chọn dòng cân đối nào để xóa.")
+            if user_dist_code:
+                allocs = db.scalars(
+                    select(VinamilkOrderAllocation).where(VinamilkOrderAllocation.id.in_(allocation_ids))
+                ).all()
+                for alloc in allocs:
+                    _ensure_snapshot_order_in_scope(db, alloc.order_number, current_user)
             deleted = db.query(VinamilkOrderAllocation).filter(
                 VinamilkOrderAllocation.id.in_(allocation_ids)
             ).delete(synchronize_session=False)
@@ -6981,11 +7061,13 @@ def update_order_allocation(
     allocation_id: int,
     payload: AllocationUpdateRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Chỉnh sửa một dòng cân đối upload thủ công (số lượng, công ty, SKU NPP, ghi chú)."""
     allocation = db.get(VinamilkOrderAllocation, allocation_id)
     if not allocation:
         raise HTTPException(status_code=404, detail="Không tìm thấy dòng cân đối cần chỉnh sửa.")
+    _ensure_snapshot_order_in_scope(db, allocation.order_number, current_user)
     try:
         if payload.company_code is not None:
             company_code = payload.company_code.strip()

@@ -351,11 +351,11 @@ class JobQueueManager:
                             job = self._row_to_job(row)
                             dirty = True
                         merged[job.id] = job
-                    # Dọn job hoàn tất cũ hơn 24 giờ để bảng gọn nhẹ
+                    # Dọn job hoàn tất cũ hơn 24 giờ để bảng gọn nhẹ (giữ lại DEAD_LETTER để Admin kiểm tra)
                     cleanup_before = _to_naive_utc(now - timedelta(hours=24))
                     db.execute(
                         delete(BackgroundJob).where(
-                            BackgroundJob.status.notin_(("PENDING", "RUNNING")),
+                            BackgroundJob.status.notin_(("PENDING", "RUNNING", "DEAD_LETTER")),
                             BackgroundJob.updated_at < cleanup_before,
                         )
                     )
@@ -388,6 +388,61 @@ class JobQueueManager:
                 if diff <= 30:
                     active.append(job)
         return sorted(active, key=lambda x: x.created_at, reverse=True)
+
+    def mark_dead_letter(self, job_id: str, error_detail: str) -> JobInfo | None:
+        """Đưa tác vụ lỗi vĩnh viễn vào Dead-Letter Queue (DEAD_LETTER) để Admin kiểm tra & chạy lại."""
+        job = self.get_job(job_id)
+        if job is None:
+            return None
+        now = datetime.now(timezone.utc)
+        job.status = "DEAD_LETTER"
+        job.error_detail = error_detail
+        job.message = f"Dead-Letter: {error_detail}"
+        job.updated_at = now
+        self._jobs[job.id] = job
+        self._persist_db(job)
+        self._persist_disk(job)
+        return job
+
+    def list_dead_letter_jobs(self, limit: int = 50) -> List[JobInfo]:
+        """Liệt kê các tác vụ đang nằm trong Dead-Letter Queue."""
+        merged: Dict[str, JobInfo] = {
+            jid: j for jid, j in self._jobs.items() if j.status == "DEAD_LETTER"
+        }
+        factory = self._get_session_factory()
+        if factory is not None:
+            try:
+                from app.models.multi_tenant_invoice import BackgroundJob
+
+                with factory() as db:
+                    rows = db.scalars(
+                        select(BackgroundJob)
+                        .where(BackgroundJob.status == "DEAD_LETTER")
+                        .order_by(BackgroundJob.updated_at.desc())
+                        .limit(min(max(1, int(limit)), 200))
+                    ).all()
+                    for row in rows:
+                        job = self._row_to_job(row)
+                        merged[job.id] = job
+            except Exception:
+                pass
+        return sorted(merged.values(), key=lambda x: x.updated_at, reverse=True)[:limit]
+
+    def requeue_dead_letter_job(self, job_id: str) -> JobInfo | None:
+        """Chuyển 1 job từ DEAD_LETTER về PENDING để chuẩn bị chạy lại."""
+        job = self.get_job(job_id)
+        if job is None or job.status != "DEAD_LETTER":
+            return None
+        now = datetime.now(timezone.utc)
+        job.status = "PENDING"
+        job.progress = 0
+        job.error_detail = None
+        job.message = "Đã đưa lại vào hàng đợi từ Dead-Letter Queue."
+        job.updated_at = now
+        self._jobs[job.id] = job
+        self._persist_db(job)
+        self._persist_disk(job)
+        return job
 
 
 # Singleton Job Manager instance

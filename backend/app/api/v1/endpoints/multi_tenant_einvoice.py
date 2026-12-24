@@ -4629,10 +4629,28 @@ def _store_export_batch_file(
     media_type: str,
     distributor_id: int | None,
 ) -> None:
-    _EXPORT_BATCH_FILE_CACHE[batch_id] = (content, filename, media_type, distributor_id)
-    _EXPORT_BATCH_FILE_CACHE.move_to_end(batch_id)
+    clean_id = batch_id.strip().upper()
+    _EXPORT_BATCH_FILE_CACHE[clean_id] = (content, filename, media_type, distributor_id)
+    _EXPORT_BATCH_FILE_CACHE.move_to_end(clean_id)
     while len(_EXPORT_BATCH_FILE_CACHE) > _EXPORT_BATCH_CACHE_MAX:
         _EXPORT_BATCH_FILE_CACHE.popitem(last=False)
+    # Lưu bền vững vào ObjectStorage để sống sót qua restart hoặc đa worker
+    try:
+        from app.core.storage import object_storage
+
+        object_storage.put_bytes(
+            f"exports/einvoice/{clean_id}.bin", content, content_type=media_type
+        )
+        object_storage.put_json(
+            f"exports/einvoice/{clean_id}.meta.json",
+            {
+                "filename": filename,
+                "media_type": media_type,
+                "distributor_id": distributor_id,
+            },
+        )
+    except Exception:
+        pass
 
 
 class RestoreCancelledInvoicesRequest(BaseModel):
@@ -4889,12 +4907,25 @@ def download_dms_export_batch_file(
     batch_id: str,
     current_user: User = Depends(get_current_user),
 ):
-    """Tải file Excel vừa tạo từ lô xuất export-batch."""
-    entry = _EXPORT_BATCH_FILE_CACHE.get(batch_id.strip().upper())
+    """Tải file Excel vừa tạo từ lô xuất export-batch (hỗ trợ cả RAM cache và ObjectStorage bền vững)."""
+    clean_id = batch_id.strip().upper()
+    entry = _EXPORT_BATCH_FILE_CACHE.get(clean_id)
+    if entry is None:
+        from app.core.storage import object_storage
+
+        raw_bytes = object_storage.get_bytes(f"exports/einvoice/{clean_id}.bin")
+        meta = object_storage.get_json(f"exports/einvoice/{clean_id}.meta.json")
+        if raw_bytes is not None and meta is not None:
+            entry = (
+                raw_bytes,
+                str(meta.get("filename") or f"{clean_id}.xlsx"),
+                str(meta.get("media_type") or "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                meta.get("distributor_id"),
+            )
     if entry is None:
         raise HTTPException(
             status_code=404,
-            detail="File xuất Excel đã hết hạn trong bộ nhớ tạm. Vui lòng thực hiện xuất lại nếu cần.",
+            detail="File xuất Excel đã hết hạn hoặc không tồn tại. Vui lòng thực hiện xuất lại nếu cần.",
         )
     content, filename, media_type, dist_id = entry
     if dist_id is not None:

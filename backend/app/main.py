@@ -2,6 +2,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import time
 import traceback
 import asyncio
 import uuid
@@ -504,20 +505,24 @@ def _is_allowed_origin(origin: str | None) -> bool:
     return False
 
 
-# Custom middleware to catch unhandled errors safely without leaking internals and attach CORS only for whitelisted origins
+# Custom middleware to catch unhandled errors safely, attach X-Request-ID correlation & CORS headers
 @app.middleware("http")
 async def add_cors_headers(request: Request, call_next):
     origin = request.headers.get("origin")
+    request_id = (request.headers.get("x-request-id") or "").strip()[:64] or uuid.uuid4().hex[:12]
+    request.state.request_id = request_id
+    started_at = time.perf_counter()
     try:
         response = await call_next(request)
     except Exception as exc:
-        request_id = uuid.uuid4().hex[:12]
+        duration_ms = round((time.perf_counter() - started_at) * 1000, 1)
         logger.error(
-            "Unhandled exception [request_id=%s] %s %s: %s\n%s",
+            '{"event":"unhandled_exception","request_id":"%s","method":"%s","path":"%s","duration_ms":%s,"error":"%s"}\n%s',
             request_id,
             request.method,
             request.url.path,
-            exc,
+            duration_ms,
+            str(exc).replace('"', "'"),
             traceback.format_exc(),
         )
         detail = str(exc) if settings.DEBUG else "Lỗi hệ thống nội bộ. Vui lòng thử lại hoặc liên hệ quản trị viên."
@@ -526,12 +531,25 @@ async def add_cors_headers(request: Request, call_next):
             content={"detail": detail, "request_id": request_id},
         )
 
+    duration_ms = round((time.perf_counter() - started_at) * 1000, 1)
+    response.headers["X-Request-ID"] = request_id
+    if response.status_code >= 500 or duration_ms >= 2000:
+        logger.warning(
+            '{"event":"http_slow_or_error","request_id":"%s","method":"%s","path":"%s","status":%s,"duration_ms":%s}',
+            request_id,
+            request.method,
+            request.url.path,
+            response.status_code,
+            duration_ms,
+        )
+
     if _is_allowed_origin(origin):
         response.headers["Access-Control-Allow-Origin"] = origin
         response.headers["Vary"] = "Origin"
         response.headers["Access-Control-Allow-Credentials"] = "true"
         response.headers["Access-Control-Allow-Methods"] = "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT"
         response.headers["Access-Control-Allow-Headers"] = "*"
+        response.headers["Access-Control-Expose-Headers"] = "X-Request-ID, Content-Disposition"
 
     return response
 
@@ -567,6 +585,39 @@ async def audit_log_middleware(request: Request, call_next):
 @app.get("/health", tags=["system"])
 def health():
     return {"status": "ok", "service": settings.PROJECT_NAME}
+
+
+@app.get("/health/live", tags=["system"])
+def health_live():
+    return {"status": "alive", "service": settings.PROJECT_NAME}
+
+
+@app.get("/health/ready", tags=["system"])
+def health_ready():
+    from sqlalchemy import text
+    from app.core.database import engine
+    from app.core.storage import object_storage
+
+    db_ok = False
+    db_error: str | None = None
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        db_ok = True
+    except Exception as exc:
+        db_error = str(exc)
+
+    storage_status = object_storage.health_check()
+    ready = db_ok and bool(storage_status.get("ok"))
+    payload = {
+        "status": "ready" if ready else "degraded",
+        "service": settings.PROJECT_NAME,
+        "checks": {
+            "database": {"ok": db_ok, **({"error": db_error} if db_error else {})},
+            "storage": storage_status,
+        },
+    }
+    return JSONResponse(status_code=200 if ready else 503, content=payload)
 
 app.include_router(auth_router, prefix=settings.API_V1_PREFIX)
 app.include_router(

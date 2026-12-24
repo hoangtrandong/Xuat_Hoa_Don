@@ -9,7 +9,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from typing import List
 
+from app.core.auth import get_current_user, resolve_distributor_scope
 from app.core.database import get_db
+from app.models.user import User
 from app.schemas.product import (
     Product,
     ProductCreate,
@@ -1231,10 +1233,20 @@ def bulk_delete_products(product_ids: List[int], db: Session = Depends(get_db)):
 
 
 @router.get("/price-lists/", response_model=List[PriceList], tags=["price-lists"])
-def list_price_lists(db: Session = Depends(get_db)):
-    return pl_crud.list_(db)
+def list_price_lists(
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    return pl_crud.list_(db, distributor_id=effective_dist_id)
 
 
 @router.post("/price-lists/", response_model=PriceList, status_code=201)
-def create_price_list(payload: PriceListCreate, db: Session = Depends(get_db)):
-    return pl_crud.create(db, payload)
+def create_price_list(
+    payload: PriceListCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = resolve_distributor_scope(current_user, None)
+    return pl_crud.create(db, payload, distributor_id=effective_dist_id)

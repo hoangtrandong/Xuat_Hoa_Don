@@ -73,6 +73,7 @@ def _ensure_business_product_fks_to_dp(engine) -> None:
         ("delivery_order_items", "product_id", None),
         ("delivery_return_items", "product_id", None),
         ("sales_order_items", "product_id", None),
+        ("price_list_items", "product_id", None),
         ("promotion_items", "product_id", None),
         ("promotion_rules", "reward_product_id", None),
         ("promotion_rule_reward_products", "product_id", "CASCADE"),
@@ -344,8 +345,8 @@ async def lifespan(_: FastAPI):
                     conn.execute(text("ALTER TABLE companies ADD COLUMN IF NOT EXISTS distributor_id INTEGER REFERENCES distributors(id) ON DELETE SET NULL"))
                     conn.execute(text("ALTER TABLE customers ADD COLUMN IF NOT EXISTS distributor_id INTEGER REFERENCES distributors(id) ON DELETE SET NULL"))
                     conn.execute(text("ALTER TABLE stores ADD COLUMN IF NOT EXISTS distributor_id INTEGER REFERENCES distributors(id) ON DELETE SET NULL"))
-                    conn.execute(text("ALTER TABLE stores ADD COLUMN IF NOT EXISTS credit_limit DOUBLE PRECISION"))
-                    conn.execute(text("ALTER TABLE distributor_products ADD COLUMN IF NOT EXISTS unit_price DOUBLE PRECISION DEFAULT 0 NOT NULL"))
+                    conn.execute(text("ALTER TABLE stores ADD COLUMN IF NOT EXISTS credit_limit NUMERIC(14, 2)"))
+                    conn.execute(text("ALTER TABLE distributor_products ADD COLUMN IF NOT EXISTS unit_price NUMERIC(14, 2) DEFAULT 0 NOT NULL"))
                     conn.execute(text("ALTER TABLE distributor_products ADD COLUMN IF NOT EXISTS boxes_per_carton INTEGER DEFAULT 1 NOT NULL"))
                     conn.execute(text("ALTER TABLE distributor_products ADD COLUMN IF NOT EXISTS sales_manager_codes TEXT"))
                     # O2C Phase 1 columns safety-net (in case alembic migration was skipped/stamped)

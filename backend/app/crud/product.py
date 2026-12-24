@@ -1877,8 +1877,14 @@ class ProductCRUD:
 product = ProductCRUD()
 
 
-def create_price_list(db: Session, obj_in: PriceListCreate) -> PriceList:
+def create_price_list(
+    db: Session,
+    obj_in: PriceListCreate,
+    distributor_id: Optional[int] = None,
+) -> PriceList:
     data = obj_in.model_dump(exclude={"items"})
+    if distributor_id is not None:
+        data["distributor_id"] = distributor_id
     pl = PriceList(**data)
     db.add(pl)
     db.flush()
@@ -1889,8 +1895,11 @@ def create_price_list(db: Session, obj_in: PriceListCreate) -> PriceList:
     return pl
 
 
-def list_price_lists(db: Session) -> List[PriceList]:
-    return list(db.execute(select(PriceList)).scalars().all())
+def list_price_lists(db: Session, distributor_id: Optional[int] = None) -> List[PriceList]:
+    stmt = select(PriceList)
+    if distributor_id is not None:
+        stmt = stmt.where(PriceList.distributor_id == distributor_id)
+    return list(db.execute(stmt).scalars().all())
 
 
 class PriceListCRUD:

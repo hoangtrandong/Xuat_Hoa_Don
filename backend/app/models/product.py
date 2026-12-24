@@ -56,7 +56,6 @@ class Product(Base):
 
     category: Mapped["ProductCategory"] = relationship(back_populates="products")
     unit: Mapped["ProductUnit"] = relationship(back_populates="products")
-    price_list_items: Mapped[List["PriceListItem"]] = relationship(back_populates="product")
     group_items: Mapped[List["ProductGroupItem"]] = relationship(back_populates="product")
     company_links: Mapped[List["ProductCompany"]] = relationship(back_populates="product")
     invoice_product: Mapped[Optional["InvoiceProduct"]] = relationship(
@@ -189,6 +188,9 @@ class PriceList(Base):
     __tablename__ = "price_lists"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("distributors.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     name: Mapped[str] = mapped_column(String(120))
     customer_type: Mapped[str] = mapped_column(String(20))  # ALL | RETAIL | TIER_A | HORECA
     effective_date: Mapped[datetime] = mapped_column(DateTime)
@@ -202,11 +204,11 @@ class PriceListItem(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     price_list_id: Mapped[int] = mapped_column(ForeignKey("price_lists.id", ondelete="CASCADE"))
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    product_id: Mapped[int] = mapped_column(ForeignKey("distributor_products.id"))
     price: Mapped[float] = mapped_column(Numeric(14, 2))
 
     price_list: Mapped["PriceList"] = relationship(back_populates="items")
-    product: Mapped["Product"] = relationship(back_populates="price_list_items")
+    product: Mapped["DistributorProduct"] = relationship(back_populates="price_list_items")
 
 
 class InvoiceProduct(Base):
@@ -278,6 +280,7 @@ class DistributorProduct(Base):
     invoice_product: Mapped[Optional["InvoiceProduct"]] = relationship(
         back_populates="dms_products", foreign_keys=[invoice_product_id]
     )
+    price_list_items: Mapped[List["PriceListItem"]] = relationship(back_populates="product")
 
     @property
     def cost_price(self) -> float:

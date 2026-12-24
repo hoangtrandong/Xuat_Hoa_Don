@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     )
     ALLOW_MOCK_EINVOICE: bool = False
     ALLOW_MIGRATION_STAMP_FALLBACK: bool = False
+    ENABLE_STARTUP_DDL_SAFETY_NET: bool = True
 
     @property
     def cors_origins(self) -> list[str]:

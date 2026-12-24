@@ -324,9 +324,12 @@ async def lifespan(_: FastAPI):
             if os.getenv("SKIP_LIFESPAN_MIGRATIONS", "").strip().lower() not in {"1", "true", "yes"}:
                 run_database_migrations()
             try:
-                Base.metadata.create_all(bind=engine)
-                init_db()
+                if settings.ENABLE_STARTUP_DDL_SAFETY_NET:
+                    Base.metadata.create_all(bind=engine)
+                    init_db()
                 with engine.connect() as conn:
+                    if not settings.ENABLE_STARTUP_DDL_SAFETY_NET:
+                        raise StopIteration("Startup DDL safety-net disabled via config")
                     if engine.dialect.name == "postgresql":
                         conn.execute(text("SET lock_timeout = '3s'"))
                         conn.execute(text("SET statement_timeout = '15s'"))
@@ -374,7 +377,8 @@ async def lifespan(_: FastAPI):
                     conn.execute(text("ALTER TABLE delivery_returns ADD COLUMN IF NOT EXISTS settlement_party_type VARCHAR(20) DEFAULT 'EMPLOYEE' NOT NULL"))
                     conn.execute(text("ALTER TABLE delivery_returns ADD COLUMN IF NOT EXISTS settlement_party_id INTEGER"))
                     conn.execute(text("ALTER TABLE delivery_returns ADD COLUMN IF NOT EXISTS return_type VARCHAR(30) DEFAULT 'STANDARD' NOT NULL"))
-                    conn.execute(text("ALTER TABLE delivery_returns ADD COLUMN IF NOT EXISTS replacement_order_number VARCHAR(120)"))
+                    conn.execute(text("ALTER TABLE delivery_returns ADD COLUMN IF NOT EXISTS replacement_order_number VARCHAR(500)"))
+                    conn.execute(text("ALTER TABLE delivery_returns ALTER COLUMN replacement_order_number TYPE VARCHAR(500)"))
                     conn.execute(text("ALTER TABLE delivery_order_items ADD COLUMN IF NOT EXISTS sale_qty INTEGER DEFAULT 0 NOT NULL"))
                     conn.execute(text("ALTER TABLE delivery_order_items ADD COLUMN IF NOT EXISTS promo_qty INTEGER DEFAULT 0 NOT NULL"))
                     conn.execute(text("ALTER TABLE delivery_order_items ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(14, 2) DEFAULT 0 NOT NULL"))
@@ -436,12 +440,15 @@ async def lifespan(_: FastAPI):
                         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_stores_distributor_code_idx ON stores (distributor_id, code) WHERE distributor_id IS NOT NULL"))
 
                     conn.commit()
+            except StopIteration:
+                logger.info("Startup DDL safety-net skipped (ENABLE_STARTUP_DDL_SAFETY_NET=false).")
             except Exception as exc:
                 logger.warning("Could not auto-create tables: %s", exc)
-            try:
-                _ensure_business_product_fks_to_dp(engine)
-            except Exception as fk_exc:
-                logger.error("Startup FK safety-net error: %s", fk_exc, exc_info=True)
+            if settings.ENABLE_STARTUP_DDL_SAFETY_NET:
+                try:
+                    _ensure_business_product_fks_to_dp(engine)
+                except Exception as fk_exc:
+                    logger.error("Startup FK safety-net error: %s", fk_exc, exc_info=True)
             try:
                 from app.services.cqt_mapping_sync import ensure_cqt_mappings_backfilled_pg
 

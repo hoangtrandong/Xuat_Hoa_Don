@@ -1,7 +1,7 @@
-from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException
+from datetime import date, datetime
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from typing import List
+from typing import Any, List
 
 from app.core.database import get_db
 from app.core.auth import ensure_entity_in_distributor_scope, get_current_user, resolve_distributor_scope
@@ -11,6 +11,49 @@ from app.schemas.sales import CustomerProductSummary, SalesOrder, SalesOrderChan
 from app.crud import sales_order as crud
 
 router = APIRouter(prefix="/sales-orders", tags=["sales"])
+
+
+@router.get("/unified")
+def list_unified_orders_endpoint(
+    from_date: date | None = Query(default=None),
+    to_date: date | None = Query(default=None),
+    source_type: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=1000),
+    distributor_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    """Danh sách chứng từ đơn hàng thống nhất (hợp nhất DMS sync + đơn nội bộ) theo phạm vi NPP."""
+    from app.services.unified_order_service import list_unified_orders
+
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    return list_unified_orders(
+        db,
+        distributor_id=effective_dist_id,
+        from_date=from_date,
+        to_date=to_date,
+        source_type=source_type,
+        search=search,
+        limit=limit,
+    )
+
+
+@router.get("/unified/{order_number}")
+def get_unified_order_endpoint(
+    order_number: str,
+    distributor_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Tra cứu 1 chứng từ đơn hàng thống nhất theo số đơn trong phạm vi NPP."""
+    from app.services.unified_order_service import get_unified_order_by_number
+
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    order = get_unified_order_by_number(db, order_number, distributor_id=effective_dist_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy chứng từ đơn hàng.")
+    return order
 
 
 @router.get("/", response_model=List[SalesOrder])

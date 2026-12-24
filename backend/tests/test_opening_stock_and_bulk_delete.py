@@ -43,23 +43,23 @@ def test_opening_stock_template_upload_and_bulk_delete(db_session):
     db_session.add_all([wh, ip1, ip2, category, unit])
     db_session.commit()
     db_session.add_all([
-        Product(
-            sku=ip1.code,
-            name=ip1.name,
-            category_id=category.id,
-            unit_id=unit.id,
+        DistributorProduct(
+            distributor_sku=ip1.code,
+            distributor_product_name=ip1.name,
             boxes_per_carton=12,
-            base_price=18000,
+            unit="Hộp",
             invoice_product_id=ip1.id,
+            invoice_product_code=ip1.code,
+            status="active",
         ),
-        Product(
-            sku=ip2.code,
-            name=ip2.name,
-            category_id=category.id,
-            unit_id=unit.id,
+        DistributorProduct(
+            distributor_sku=ip2.code,
+            distributor_product_name=ip2.name,
             boxes_per_carton=24,
-            base_price=12000,
+            unit="Hộp",
             invoice_product_id=ip2.id,
+            invoice_product_code=ip2.code,
+            status="active",
         ),
     ])
     db_session.commit()
@@ -155,14 +155,14 @@ def test_opening_stock_rejects_invalid_mode_and_fractional_quantity(db_session):
     unit = ProductUnit(code="UNIT-VALID", name="Hộp")
     db_session.add_all([wh, ip, category, unit])
     db_session.commit()
-    product = Product(
-        sku=ip.code,
-        name=ip.name,
-        category_id=category.id,
-        unit_id=unit.id,
+    product = DistributorProduct(
+        distributor_sku=ip.code,
+        distributor_product_name=ip.name,
         boxes_per_carton=12,
-        base_price=100,
+        unit="Hộp",
         invoice_product_id=ip.id,
+        invoice_product_code=ip.code,
+        status="active",
     )
     db_session.add(product)
     db_session.commit()
@@ -200,10 +200,13 @@ def test_opening_stock_rejects_invalid_mode_and_fractional_quantity(db_session):
 
 
 def test_opening_stock_scopes_duplicate_invoice_code_by_active_distributor(db_session):
-    wh = Warehouse(code="KHO4", name="Kho đa NPP", location="HCM")
     dist1 = Distributor(code="NPP1", name="Nhà phân phối 1")
     dist2 = Distributor(code="NPP2", name="Nhà phân phối 2")
-    db_session.add_all([wh, dist1, dist2])
+    db_session.add_all([dist1, dist2])
+    db_session.commit()
+    wh = Warehouse(distributor_id=dist1.id, code="KHO4", name="Kho NPP1", location="HCM")
+    wh2 = Warehouse(distributor_id=dist2.id, code="KHO4", name="Kho NPP2", location="HCM")
+    db_session.add_all([wh, wh2])
     db_session.commit()
 
     ip1 = InvoiceProduct(distributor_id=dist1.id, code="900000173", name="SP 173 NPP1", unit_name="Hộp", status="active")
@@ -255,10 +258,13 @@ def test_opening_stock_scopes_duplicate_invoice_code_by_active_distributor(db_se
         distributor_id=dist2.id,
     )
 
-    # 1. Super Admin không chọn NPP -> vẫn báo trùng giữa nhiều NPP
+    # 1. Super Admin không chọn NPP trên kho chưa gán NPP -> vẫn báo trùng giữa nhiều NPP
+    wh_shared = Warehouse(distributor_id=None, code="KHO-ALL", name="Kho chung", location="HCM")
+    db_session.add(wh_shared)
+    db_session.commit()
     with pytest.raises(HTTPException, match="bị trùng giữa nhiều nhà phân phối"):
         upload_opening_stock(
-            warehouse_id=wh.id,
+            warehouse_id=wh_shared.id,
             mode="ADD",
             distributor_id=None,
             file=UploadFile(filename="opening.xlsx", file=make_excel(10)),
@@ -280,9 +286,9 @@ def test_opening_stock_scopes_duplicate_invoice_code_by_active_distributor(db_se
     lots_dp1 = db_session.scalars(select(InventoryLot).where(InventoryLot.product_id == dp1.id)).all()
     assert sum(l.quantity_on_hand for l in lots_dp1) == 100
 
-    # 3. User thuộc NPP2 (không cần truyền distributor_id) -> tự áp phạm vi NPP2
+    # 3. User thuộc NPP2 (không cần truyền distributor_id) -> tự áp phạm vi NPP2 trên kho của NPP2
     res2 = upload_opening_stock(
-        warehouse_id=wh.id,
+        warehouse_id=wh2.id,
         mode="ADD",
         distributor_id=None,
         file=UploadFile(filename="opening.xlsx", file=make_excel(50)),

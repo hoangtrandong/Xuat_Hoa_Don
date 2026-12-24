@@ -50,6 +50,16 @@ def _ensure_admin_role_with_all_permissions(db: Session) -> Role:
                 db.add(permission)
             permissions.append(permission)
 
+    from app.core.auth import SOD_PERMISSION_FAMILIES
+
+    for family_codes in SOD_PERMISSION_FAMILIES.values():
+        for code in family_codes:
+            permission = db.scalar(select(Permission).where(Permission.code == code))
+            if permission is None:
+                permission = Permission(code=code, description=f"SoD permission {code}")
+                db.add(permission)
+            permissions.append(permission)
+
     role.permissions = permissions
     return role
 

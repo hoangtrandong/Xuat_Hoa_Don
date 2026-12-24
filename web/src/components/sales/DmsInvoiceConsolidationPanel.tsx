@@ -23,7 +23,12 @@ import {
   X,
 } from "lucide-react";
 import Badge from "@/components/ui/Badge";
-import { API_URL, apiFetch } from "@/lib/api";
+import {
+  API_URL,
+  apiFetch,
+  clearPayloadIdempotencyKey,
+  getOrCreatePayloadIdempotencyKey,
+} from "@/lib/api";
 import { formatNumber } from "@/lib/format";
 
 const inputCls =
@@ -607,33 +612,39 @@ export default function DmsInvoiceConsolidationPanel({
     setError("");
     setMessage("");
     try {
+      const intrustPayload = {
+        from_date: fromDate,
+        to_date: toDate,
+        date_field: dateField,
+        distributor_id: distributorId,
+        company_id: companyId !== "ALL" ? Number(companyId) : null,
+        supplier_code: supplierCode !== "ALL" ? supplierCode : null,
+        default_vat_rate: vatRate,
+        exclude_invoiced: excludeInvoiced,
+        only_delivered:
+          deliveryFilterMode === "DELIVERED"
+            ? true
+            : deliveryFilterMode === "ALL"
+            ? false
+            : null,
+        group_keys: selectedGroups.map((g) => g.group_key),
+        publish_immediately: publishImmediately,
+        custom_note: customNote.trim(),
+      };
+      const idempotencyKey = getOrCreatePayloadIdempotencyKey("intrust-issue", intrustPayload);
       const res = await apiFetch(`${API_URL}/einvoice/dms-consolidation/intrust-issue`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          from_date: fromDate,
-          to_date: toDate,
-          date_field: dateField,
-          distributor_id: distributorId,
-          company_id: companyId !== "ALL" ? Number(companyId) : null,
-          supplier_code: supplierCode !== "ALL" ? supplierCode : null,
-          default_vat_rate: vatRate,
-          exclude_invoiced: excludeInvoiced,
-          only_delivered:
-            deliveryFilterMode === "DELIVERED"
-              ? true
-              : deliveryFilterMode === "ALL"
-              ? false
-              : null,
-          group_keys: selectedGroups.map((g) => g.group_key),
-          publish_immediately: publishImmediately,
-          custom_note: customNote.trim(),
-        }),
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
+        body: JSON.stringify(intrustPayload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.detail || "Không thể gửi hóa đơn sang IntrustDSS.");
       }
+      clearPayloadIdempotencyKey("intrust-issue");
       const actionLabel = publishImmediately ? "phát hành trực tiếp" : "gửi nháp";
       const failNote =
         data.failed_count > 0

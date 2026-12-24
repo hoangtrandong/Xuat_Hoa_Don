@@ -9,7 +9,12 @@ import Badge from "@/components/ui/Badge";
 import Drawer from "@/components/ui/Drawer";
 import { ledgerLabels, type LedgerEntry, type StockLevel } from "@/lib/mock-inventory";
 import { formatNumber, formatDateTime } from "@/lib/format";
-import { API_URL, apiFetch } from "@/lib/api";
+import {
+  API_URL,
+  apiFetch,
+  clearPayloadIdempotencyKey,
+  getOrCreatePayloadIdempotencyKey,
+} from "@/lib/api";
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
 
@@ -300,19 +305,26 @@ export default function ImportPage() {
     setReceiptConfirming(true);
     try {
       // ── Bước 1: Xác nhận nhập kho ──
+      const confirmPayload = {
+        warehouse_id: receiptWarehouseId,
+        items: receiptItems,
+        invoice_number: receiptItems[0]?.invoice_number || null,
+        document_date: receiptItems[0]?.document_date || null,
+        ref_code: receiptItems[0]?.invoice_number || refCode.trim() || null,
+        note: note.trim() || null,
+      };
+      const idempotencyKey = getOrCreatePayloadIdempotencyKey("inventory-import-confirm", confirmPayload);
       const res = await apiFetch(`${API_URL}/inventory/import/confirm`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          warehouse_id: receiptWarehouseId,
-          items: receiptItems,
-          invoice_number: receiptItems[0]?.invoice_number || null,
-          document_date: receiptItems[0]?.document_date || null,
-          ref_code: receiptItems[0]?.invoice_number || refCode.trim() || null,
-          note: note.trim() || null,
-        }),
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
+        body: JSON.stringify(confirmPayload),
       });
       const result = await res.json() as { detail?: string };
       if (!res.ok) throw new Error(result.detail ?? "Không thể xác nhận nhập kho.");
+      clearPayloadIdempotencyKey("inventory-import-confirm");
 
       // ── Bước 2: Thực hiện bù trừ theo lựa chọn của thủ kho ──
       const offsetResults: { success: boolean; label: string }[] = [];

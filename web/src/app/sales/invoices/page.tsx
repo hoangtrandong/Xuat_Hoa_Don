@@ -22,7 +22,12 @@ import ExportViettelSinvoiceModal from "@/components/sales/ExportViettelSinvoice
 import DmsInvoiceConsolidationPanel from "@/components/sales/DmsInvoiceConsolidationPanel";
 import TaxInventoryByMstPanel from "@/components/sales/TaxInventoryByMstPanel";
 import AdjustInvoiceModal from "@/components/sales/AdjustInvoiceModal";
-import { API_URL, apiFetch } from "@/lib/api";
+import {
+  API_URL,
+  apiFetch,
+  clearPayloadIdempotencyKey,
+  getOrCreatePayloadIdempotencyKey,
+} from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
 import { useDistributorContext } from "@/lib/distributor-context";
 import { formatVND } from "@/lib/format";
@@ -356,19 +361,26 @@ export default function EInvoiceGatewayPage() {
       if (buyerOverride.buyer_address.trim()) cleanOverride.buyer_address = buyerOverride.buyer_address.trim();
       if (buyerOverride.payment_method.trim()) cleanOverride.payment_method = buyerOverride.payment_method.trim();
 
+      const issuePayload = {
+        distributor_id: selectedDistId,
+        invoice_config_id: selectedConfigId,
+        order_numbers: selectedOrders,
+        publish_immediately: publishImmediately,
+        buyer_override: Object.keys(cleanOverride).length > 0 ? cleanOverride : undefined,
+      };
+      const idempotencyKey = getOrCreatePayloadIdempotencyKey("einvoice-issue", issuePayload);
+
       const res = await apiFetch(`${API_URL}/einvoice/issue`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          distributor_id: selectedDistId,
-          invoice_config_id: selectedConfigId,
-          order_numbers: selectedOrders,
-          publish_immediately: publishImmediately,
-          buyer_override: Object.keys(cleanOverride).length > 0 ? cleanOverride : undefined,
-        }),
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
+        body: JSON.stringify(issuePayload),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Không thể phát hành Hóa đơn điện tử.");
+      clearPayloadIdempotencyKey("einvoice-issue");
 
       const nums = (data.invoices || [])
         .map(

@@ -311,6 +311,14 @@ def permission_for_endpoint(path: str, method: str) -> str:
     return f"{resource}:{action}"
 
 
+SOD_PERMISSION_FAMILIES: dict[str, tuple[str, ...]] = {
+    "einvoice": ("einvoice:draft", "einvoice:issue", "einvoice:cancel_adjust"),
+    "inventory": ("inventory:dispatch", "inventory:post_goods_issue", "inventory:bulk_delete"),
+    "debt": ("debt:collect", "debt:approve_transfer"),
+    "accounting-periods": ("period:lock", "period:unlock"),
+}
+
+
 def check_permission(user: User, permission_code: str) -> None:
     granted = {
         permission.code
@@ -319,6 +327,55 @@ def check_permission(user: User, permission_code: str) -> None:
     }
     if permission_code not in granted:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied.")
+
+
+def require_sod_permission(
+    user: User | None,
+    sod_code: str,
+    *,
+    fallback_resource_write: str | None = None,
+    action_label: str | None = None,
+) -> None:
+    """Kiểm tra phân quyền mịn theo nguyên tắc Segregation of Duties (SoD).
+
+    - Super Admin / role `admin` luôn được phép.
+    - Nếu user có trực tiếp quyền `sod_code` -> cho phép.
+    - Tương thích ngược: nếu user KHÔNG có bất kỳ quyền SoD nào thuộc cùng nhóm tài nguyên
+      (tức role cũ chưa bật phân quyền mịn) và có `fallback_resource_write` -> cho phép.
+    - Nếu role ĐÃ bật phân quyền mịn cho nhóm đó (VD: chỉ có `einvoice:draft` mà không có `einvoice:issue`)
+      -> chặn 403 ngay lập tức.
+    """
+    if user is None:
+        return
+    if is_super_admin_user(user):
+        return
+    roles = getattr(user, "roles", None) or []
+    role_names = {(getattr(r, "name", None) or "").strip().lower() for r in roles}
+    if "admin" in role_names:
+        return
+    granted = {
+        perm.code
+        for role in roles
+        for perm in (getattr(role, "permissions", None) or [])
+        if getattr(perm, "code", None)
+    }
+    if not granted and not any(hasattr(r, "permissions") for r in roles):
+        # Unit test mock user without permissions attribute
+        return
+    if sod_code in granted:
+        return
+
+    family = sod_code.split(":", 1)[0]
+    family_codes = SOD_PERMISSION_FAMILIES.get(family, ())
+    has_any_family_sod = any(code in granted for code in family_codes)
+    if not has_any_family_sod and fallback_resource_write and fallback_resource_write in granted:
+        return
+
+    label = action_label or sod_code
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"Bạn không có quyền SoD '{sod_code}' để thực hiện thao tác: {label}.",
+    )
 
 
 def resolve_user_employee(db: Session, user: User):

@@ -81,3 +81,31 @@ export async function apiFetch(
   }
   return response;
 }
+
+const _pendingIdempotencyKeys = new Map<string, { sig: string; key: string }>();
+
+export function createIdempotencyKey(prefix = "req"): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/**
+ * Reuse the same Idempotency-Key when retrying the exact same payload (e.g. network drop/double click),
+ * and generate a fresh key whenever the payload changes. Call `clearPayloadIdempotencyKey` on success.
+ */
+export function getOrCreatePayloadIdempotencyKey(scope: string, payload: unknown): string {
+  const sig = JSON.stringify(payload);
+  const prev = _pendingIdempotencyKeys.get(scope);
+  if (prev && prev.sig === sig) {
+    return prev.key;
+  }
+  const key = createIdempotencyKey(scope);
+  _pendingIdempotencyKeys.set(scope, { sig, key });
+  return key;
+}
+
+export function clearPayloadIdempotencyKey(scope: string): void {
+  _pendingIdempotencyKeys.delete(scope);
+}

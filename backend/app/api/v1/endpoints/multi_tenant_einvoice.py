@@ -19,6 +19,8 @@ from app.core.auth import (
     get_current_user,
     hash_password,
     is_super_admin_user,
+    require_sod_permission,
+    resolve_distributor_scope,
 )
 from app.core.database import SessionLocal, get_db
 from app.models.multi_tenant_invoice import (
@@ -2532,6 +2534,13 @@ def issue_einvoices(
     )
     if is_replay and cached_resp is not None:
         return cached_resp
+    if payload.publish_immediately:
+        require_sod_permission(
+            current_user,
+            "einvoice:issue",
+            fallback_resource_write="einvoice:write",
+            action_label="ký số & phát hành hóa đơn điện tử",
+        )
     effective_dist_id = resolve_distributor_scope(
         current_user,
         payload.distributor_id,
@@ -3276,6 +3285,12 @@ def adjust_or_replace_issued_invoice(
     if not parent:
         raise HTTPException(status_code=404, detail="Không tìm thấy hóa đơn gốc.")
     ensure_entity_in_distributor_scope(current_user, parent.distributor_id)
+    require_sod_permission(
+        current_user,
+        "einvoice:cancel_adjust",
+        fallback_resource_write="einvoice:write",
+        action_label="điều chỉnh/thay thế hóa đơn điện tử",
+    )
     from app.services.accounting_period_service import ensure_period_not_locked
 
     ensure_period_not_locked(
@@ -5613,6 +5628,13 @@ def issue_consolidated_groups_via_intrust(
     )
     if is_replay and cached_resp is not None:
         return cached_resp
+    if payload.publish_immediately:
+        require_sod_permission(
+            current_user,
+            "einvoice:issue",
+            fallback_resource_write="einvoice:write",
+            action_label="phát hành trực tiếp hóa đơn điện tử IntrustDSS",
+        )
     from app.services.einvoice_gateway import (
         IntrustEInvoiceProvider,
         PreviewInvoiceDocument,
@@ -5869,3 +5891,51 @@ def issue_consolidated_groups_via_intrust(
         user_id=getattr(current_user, "id", None),
     )
     return response_payload
+
+
+@router.get("/reconciliation/stale")
+def list_stale_einvoices_for_reconciliation(
+    distributor_id: int | None = Query(default=None),
+    older_than_minutes: int = Query(default=10, ge=0, le=10080),
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Liệt kê các hóa đơn điện tử đang treo / chưa cấp số quá ngưỡng thời gian."""
+    from app.services.einvoice_reconciliation_service import (
+        find_stale_pending_invoices,
+        serialize_stale_invoice,
+    )
+
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    stale = find_stale_pending_invoices(
+        db,
+        distributor_id=effective_dist_id,
+        older_than_minutes=older_than_minutes,
+        limit=limit,
+    )
+    return {
+        "count": len(stale),
+        "older_than_minutes": older_than_minutes,
+        "items": [serialize_stale_invoice(inv) for inv in stale],
+    }
+
+
+@router.post("/reconciliation/run")
+def run_einvoice_reconciliation(
+    distributor_id: int | None = Query(default=None),
+    older_than_minutes: int = Query(default=10, ge=0, le=10080),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Chạy đối soát tự động trạng thái các hóa đơn điện tử đang treo với cổng IntrustDSS."""
+    from app.services.einvoice_reconciliation_service import reconcile_intrust_pending_invoices
+
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    return reconcile_intrust_pending_invoices(
+        db,
+        distributor_id=effective_dist_id,
+        older_than_minutes=older_than_minutes,
+        limit=limit,
+    )

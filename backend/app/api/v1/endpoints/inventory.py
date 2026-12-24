@@ -16,6 +16,7 @@ from app.core.auth import (
     ensure_entity_in_distributor_scope,
     get_current_user,
     is_super_admin_user,
+    require_sod_permission,
     resolve_distributor_scope,
 )
 from app.services.accounting_period_service import ensure_period_not_locked
@@ -824,6 +825,12 @@ def bulk_delete_stock(
     current_user: User = Depends(get_current_user),
 ):
     """Xóa tồn kho hàng loạt cho các sản phẩm (hoặc Mã SP XHĐ) được chọn."""
+    require_sod_permission(
+        current_user,
+        "inventory:bulk_delete",
+        fallback_resource_write="inventory:write",
+        action_label="xóa tồn kho hàng loạt",
+    )
     effective_dist_id = _effective_dist_id(current_user, distributor_id)
     if payload.warehouse_id is not None:
         wh = _get_scoped_warehouse(db, payload.warehouse_id, current_user, effective_dist_id)

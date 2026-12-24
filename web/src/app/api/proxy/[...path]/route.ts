@@ -31,6 +31,7 @@ async function proxyRequest(request: NextRequest) {
     "accept-language",
     "x-distributor-id",
     "x-distributor-code",
+    "idempotency-key",
   ];
   for (const name of allowedRequestHeaders) {
     const value = request.headers.get(name);

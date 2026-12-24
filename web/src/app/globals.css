@@ -196,16 +196,32 @@
 .dark [class~="bg-red-50/70"],
 .dark [class~="bg-red-50/80"],
 .dark [class~="bg-rose-50/40"],
-.dark [class~="bg-rose-50/60"] {
-  background-color: rgba(248, 113, 113, 0.08);
+.dark [class~="bg-rose-50/50"],
+.dark [class~="bg-rose-50/60"],
+.dark [class~="bg-rose-50/70"],
+.dark [class~="bg-rose-50/80"] {
+  background-color: rgba(248, 113, 113, 0.12);
 }
 
 .dark [class~="bg-emerald-50/20"],
 .dark [class~="bg-emerald-50/30"],
+.dark [class~="bg-emerald-50/40"],
+.dark [class~="bg-emerald-50/50"],
 .dark [class~="bg-emerald-50/60"],
+.dark [class~="bg-emerald-50/70"],
 .dark [class~="bg-emerald-50/80"],
 .dark [class~="bg-green-50/60"] {
-  background-color: rgba(52, 211, 153, 0.08);
+  background-color: rgba(52, 211, 153, 0.12);
+}
+
+.dark [class~="disabled:bg-slate-300"]:disabled {
+  background-color: #334155;
+  color: #94a3b8;
+}
+
+.dark [class~="disabled:bg-slate-100"]:disabled {
+  background-color: #1e293b;
+  color: #94a3b8;
 }
 
 .dark [class~="bg-sky-100/50"],

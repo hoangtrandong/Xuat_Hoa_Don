@@ -289,8 +289,8 @@ export default function FullOrderVarianceModal({
                 }}
                 className={`flex items-start gap-2 rounded border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                   mode === "RETURN_POSITIVE"
-                    ? "border-rose-500 bg-rose-50/70 ring-1 ring-rose-500"
-                    : "border-slate-300 bg-white hover:bg-slate-50"
+                    ? "border-rose-500 bg-rose-50/70 ring-1 ring-rose-500 dark:border-rose-500/80 dark:bg-rose-950/40"
+                    : "border-slate-300 bg-white hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900/60 dark:hover:bg-slate-800/70"
                 }`}
               >
                 <ArrowDownCircle
@@ -317,8 +317,8 @@ export default function FullOrderVarianceModal({
                 }}
                 className={`flex items-start gap-2 rounded border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                   mode === "RETURN_NEGATIVE"
-                    ? "border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-600"
-                    : "border-slate-300 bg-white hover:bg-slate-50"
+                    ? "border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-600 dark:border-emerald-500/80 dark:bg-emerald-950/40"
+                    : "border-slate-300 bg-white hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900/60 dark:hover:bg-slate-800/70"
                 }`}
               >
                 <ArrowUpCircle
@@ -404,7 +404,7 @@ export default function FullOrderVarianceModal({
                   onChange={(e) => setSelectedStaffCode(e.target.value)}
                   className={inputCls}
                 >
-                  <option value="">-- Theo NV mặc định / đăng nhập --</option>
+                  <option value="">-- Theo NV mặc định --</option>
                   {employees.map((emp) => (
                     <option key={emp.id} value={emp.code}>
                       {emp.code} - {emp.full_name || emp.name}
@@ -577,7 +577,7 @@ export default function FullOrderVarianceModal({
             <button
               type="submit"
               disabled={submitting || !selectedOrder || previewRows.length === 0}
-              className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+              className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300 dark:disabled:bg-slate-700 dark:disabled:text-slate-400"
             >
               {submitting ? (
                 <Loader2 size={13} className="animate-spin" />

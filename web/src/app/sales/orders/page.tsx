@@ -504,8 +504,13 @@ function formatRemoteColumnValue(title: string, value: unknown, row?: RemoteOrde
     const rowStatus = row
       ? displayRemoteValue(row["_processing_status"] ?? row["Tình trạng xử lý đơn hàng"] ?? row["Trạng thái"]).trim()
       : "";
+    const rowOrderNum = row
+      ? displayRemoteValue(row["Số đơn hàng"] ?? row["Mã đơn hàng"] ?? row["_snapshot_order_number"]).trim().toUpperCase()
+      : "";
     const isEmployeeCompOrder =
-      normSource === "RETURNCOMPENSATION" || rowStatus === "Đơn bù/Đã giao";
+      normSource === "RETURNCOMPENSATION" ||
+      rowStatus === "Đơn bù/Đã giao" ||
+      rowOrderNum.startsWith("BU-");
     return isEmployeeCompOrder || /^(NVBH|NVGH)-/i.test(code) || code.toUpperCase() === "NVBH"
       ? code
       : formatCustomerCode(code, rowSource);

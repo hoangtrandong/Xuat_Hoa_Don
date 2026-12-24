@@ -3060,17 +3060,28 @@ def list_local_vinamilk_orders(
             performed_by = f"{pending_req.requested_by} (Chờ KT)"
         else:
             performed_by = replacement_actor_for.get(order_num) or row_actor or "Hệ thống"
-        sync_source = _field(row.raw_payload, ("Nguồn đồng bộ", "_sync_source"))
+        sync_source = (
+            (getattr(row, "sync_source", None) or "").strip()
+            or _field(row.raw_payload, ("Nguồn đồng bộ", "_sync_source"))
+        )
         if not sync_source:
             processing_source = (getattr(row, "processing_status", None) or "").strip()
             if processing_source.upper().startswith("NCC:"):
                 sync_source = processing_source.split(":", 1)[1].strip()
+            elif (order_num or "").upper().startswith("BU-"):
+                sync_source = "RETURN_COMPENSATION"
             elif (order_num or "").upper().startswith("TC-"):
                 sync_source = "Tự tạo"
             elif getattr(row, "is_synthetic", False):
                 sync_source = "Tách/Gộp"
             else:
                 sync_source = "VINAMILK"
+
+        clean_comp_customer_name: str | None = None
+        if sync_source.upper() == "RETURN_COMPENSATION":
+            emp_name_in_payload = _field(row.raw_payload, ("Tên NVGH",))
+            if emp_name_in_payload:
+                clean_comp_customer_name = emp_name_in_payload.strip()
 
         resolved_created_date = (
             _field(row.raw_payload, ("createdAt", "createDate", "createdDate", "orderCreatedAt", "orderDate", "Ngày tạo", "Ngày", "Ngày đơn hàng"))
@@ -3099,6 +3110,15 @@ def list_local_vinamilk_orders(
 
         base = {
             **row.raw_payload,
+            **(
+                {
+                    "Tên KH": clean_comp_customer_name,
+                    "Tên Khách hàng": clean_comp_customer_name,
+                    "customerName": clean_comp_customer_name,
+                }
+                if clean_comp_customer_name
+                else {}
+            ),
             **(
                 {
                     "Tên sản phẩm": resolved_prod_name,

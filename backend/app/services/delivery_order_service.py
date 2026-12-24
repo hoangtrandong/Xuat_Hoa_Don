@@ -26,6 +26,7 @@ from app.models.inventory import (
     DeliveryOrderSource,
     DeliveryRequest,
     DeliveryRequestOrder,
+    Warehouse,
 )
 from app.models.product import DistributorProduct, InvoiceProduct
 from app.models.vinamilk import VinamilkOrderReplacement, VinamilkOrderSnapshot
@@ -979,12 +980,34 @@ def merge_delivery_orders(
     if len(store_keys) > 1:
         raise ValueError("Chỉ được gộp các Lệnh Giao Hàng thuộc CÙNG 1 Cửa hàng / Khách hàng.")
 
+    # Kiểm tra cùng NPP (multi-tenant)
+    dist_ids = {d.distributor_id for d in dos if d.distributor_id is not None}
+    if len(dist_ids) > 1:
+        raise ValueError("Không thể gộp các Lệnh Giao Hàng thuộc nhiều Nhà phân phối khác nhau.")
+
     merge_dates = {_do_merge_date(d) for d in dos}
 
-    # Kiểm tra cùng Phiếu xuất kho (nếu đã xếp xe)
-    dr_ids = {d.delivery_request_id for d in dos if d.delivery_request_id is not None}
-    if len(dr_ids) > 1:
-        raise ValueError("Không thể gộp các DO đang nằm ở 2 Phiếu xuất kho khác nhau.")
+    # Chuẩn ERP: Cấm gộp DO đã xếp vào Phiếu xuất kho (delivery_request_id != None)
+    # với DO chưa xếp kho (DRAFT), và nếu đã xếp kho thì bắt buộc phải cùng 1 PXK & cùng 1 NVGH
+    # để tổng hàng trên DO Tổng của từng NVGH luôn khớp 100% với danh sách đã xuất kho.
+    dr_ids_all = {d.delivery_request_id for d in dos}
+    if len(dr_ids_all) > 1:
+        raise ValueError(
+            "Không thể gộp Lệnh Giao Hàng đã xếp xe/xuất kho với Lệnh chưa xếp kho "
+            "(hoặc thuộc 2 Phiếu xuất kho khác nhau). Vui lòng gộp trước khi gửi kho hoặc tách riêng chuyến."
+        )
+    shared_dr_id = next(iter(dr_ids_all), None)
+
+    assigned_emp_ids = {d.employee_id for d in dos if d.employee_id is not None}
+    if shared_dr_id is not None:
+        if len(assigned_emp_ids) > 1:
+            raise ValueError(
+                "Các Lệnh Giao Hàng đã xuất kho thuộc nhiều NVGH khác nhau, không thể gộp làm lệch bảng kê giao hàng của từng NVGH."
+            )
+        if employee_id is not None and assigned_emp_ids and employee_id not in assigned_emp_ids:
+            raise ValueError(
+                "Không thể đổi NVGH khi gộp các Lệnh Giao Hàng đã xuất kho."
+            )
 
     lead = dos[0]
     target_emp_id = employee_id or lead.employee_id
@@ -1002,6 +1025,7 @@ def merge_delivery_orders(
     now = datetime.utcnow()
     master = DeliveryOrder(
         code=_do_code("DO-M"),
+        distributor_id=next(iter(dist_ids), lead.distributor_id),
         is_master=True,
         store_id=lead.store_id,
         customer_code=lead.customer_code,
@@ -1010,7 +1034,7 @@ def merge_delivery_orders(
         employee_id=target_emp_id,
         employee_code=target_emp_code,
         employee_name=target_emp_name,
-        delivery_request_id=next(iter(dr_ids), None),
+        delivery_request_id=shared_dr_id,
         status=merged_status,
         total_amount=round(sum(float(d.total_amount or 0) for d in dos), 2),
         total_qty=sum(int(d.total_qty or 0) for d in dos),
@@ -1083,6 +1107,7 @@ def unmerge_delivery_order(
         src_items = items_by_order.get((src.order_number or "").strip().upper(), [])
         child = DeliveryOrder(
             code=_do_code("DO"),
+            distributor_id=master.distributor_id,
             is_master=False,
             store_id=master.store_id,
             customer_code=src.customer_code or master.customer_code,
@@ -1182,6 +1207,7 @@ def split_delivery_order(
     )
     new_do = DeliveryOrder(
         code=_do_code("DO"),
+        distributor_id=orig.distributor_id,
         is_master=False,
         store_id=orig.store_id,
         customer_code=orig.customer_code,
@@ -1307,6 +1333,7 @@ def _resolve_do_items_to_invoice_products(
     dos: list[DeliveryOrder],
     warehouse_id: int,
     default_employee_code: str | None = None,
+    employee_code_by_id: dict[int, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], list[str]]:
     """Quy đổi toàn bộ sản phẩm DMS trên các DO sang Mã & Tên SP XHĐ (InvoiceProduct) để kiểm kho & chạy FEFO."""
     dms_skus = {
@@ -1315,13 +1342,20 @@ def _resolve_do_items_to_invoice_products(
         for it in d.items
         if it.sku
     }
+    wh_obj = db.get(Warehouse, warehouse_id)
+    scope_dist_id = wh_obj.distributor_id if wh_obj and wh_obj.distributor_id is not None else next(
+        (d.distributor_id for d in dos if d.distributor_id is not None), None
+    )
     dp_by_sku: dict[str, DistributorProduct] = {}
     if dms_skus:
-        dp_rows = db.scalars(
+        dp_stmt = (
             select(DistributorProduct)
             .options(selectinload(DistributorProduct.invoice_product))
             .where(func.upper(DistributorProduct.distributor_sku).in_(dms_skus))
-        ).all()
+        )
+        if scope_dist_id is not None:
+            dp_stmt = dp_stmt.where(DistributorProduct.distributor_id == scope_dist_id)
+        dp_rows = db.scalars(dp_stmt).all()
         for dp in dp_rows:
             k = (dp.distributor_sku or "").strip().upper()
             if k and (k not in dp_by_sku or dp.invoice_product_id is not None):
@@ -1333,18 +1367,20 @@ def _resolve_do_items_to_invoice_products(
         if dp.invoice_product_id:
             inv_prod_ids.add(dp.invoice_product_id)
     for d in dos:
-        do_emp_code = (d.employee_code or default_employee_code or "").strip().upper()
         for it in d.items:
             if it.product and it.product.invoice_product_id:
                 inv_prod_ids.add(it.product.invoice_product_id)
 
     products_by_inv_id: dict[int, list[DistributorProduct]] = defaultdict(list)
     if inv_prod_ids:
-        linked_prods = db.scalars(
+        linked_stmt = (
             select(DistributorProduct)
             .where(DistributorProduct.invoice_product_id.in_(inv_prod_ids))
             .order_by(DistributorProduct.id.asc())
-        ).all()
+        )
+        if scope_dist_id is not None:
+            linked_stmt = linked_stmt.where(DistributorProduct.distributor_id == scope_dist_id)
+        linked_prods = db.scalars(linked_stmt).all()
         for p in linked_prods:
             if p.invoice_product_id:
                 products_by_inv_id[p.invoice_product_id].append(p)
@@ -1355,7 +1391,12 @@ def _resolve_do_items_to_invoice_products(
     grouped: dict[str, dict[str, Any]] = {}
 
     for d in dos:
-        do_emp_code = (d.employee_code or default_employee_code or "").strip().upper()
+        canonical_emp_code = (
+            employee_code_by_id.get(int(d.employee_id))
+            if (employee_code_by_id and d.employee_id is not None)
+            else None
+        )
+        do_emp_code = (canonical_emp_code or d.employee_code or default_employee_code or "").strip().upper()
         for it in d.items:
             raw_sku = (it.sku or "").strip()
             sku_key = raw_sku.upper()
@@ -1671,12 +1712,22 @@ def dispatch_dos_to_delivery_request(
         raise ValueError("Không tìm thấy nhân viên giao hàng (NVGH).")
 
     # 1. Quy đổi toàn bộ SKU trên DO sang Mã SP XHĐ & lập kế hoạch FEFO (Lô / Vị trí / HSD)
+    emp_code_by_id = {
+        eid: (e.code or "").strip().upper()
+        for eid, e in assigned_emps.items()
+        if e.code
+    }
     resolved_rows, _, mapping_errors = _resolve_do_items_to_invoice_products(
-        db, dos, warehouse_id, default_employee_code=emp.code
+        db,
+        dos,
+        warehouse_id,
+        default_employee_code=emp.code,
+        employee_code_by_id=emp_code_by_id,
     )
     if mapping_errors:
         raise ValueError("; ".join(mapping_errors))
     req_items: list[DeliveryRequestItemCreate] = []
+    expected_total_by_emp: dict[str, int] = defaultdict(int)
     for row in resolved_rows:
         pid = row["product_id"]
         qty = row["quantity"]
@@ -1697,14 +1748,18 @@ def dispatch_dos_to_delivery_request(
         ]
         emp_allocs_raw: dict[str, int] = row.get("employee_allocations") or {}
         emp_allocs: dict[str, dict[str, int]] = {}
+        alloc_sum = 0
         for emp_code_key, emp_qty in emp_allocs_raw.items():
             if emp_qty <= 0:
                 continue
-            emp_allocs[emp_code_key] = {
+            norm_emp_key = emp_code_key.strip().upper()
+            emp_allocs[norm_emp_key] = {
                 "quantity": emp_qty,
                 "cartons": 0 if bpc <= 1 else emp_qty // bpc,
                 "boxes": emp_qty if bpc <= 1 else emp_qty % bpc,
             }
+            alloc_sum += emp_qty
+            expected_total_by_emp[norm_emp_key] += emp_qty
         if not emp_allocs:
             fallback_code = emp.code.strip().upper()
             emp_allocs[fallback_code] = {
@@ -1712,6 +1767,13 @@ def dispatch_dos_to_delivery_request(
                 "cartons": 0 if bpc <= 1 else qty // bpc,
                 "boxes": qty if bpc <= 1 else qty % bpc,
             }
+            alloc_sum = qty
+            expected_total_by_emp[fallback_code] += qty
+        # Đối chiếu cứng ERP: tổng phân bổ theo từng NVGH trên mỗi SKU phải bằng đúng SL xuất kho
+        if alloc_sum != qty:
+            raise ValueError(
+                f"Lệch đối chiếu phân bổ NVGH cho SP {row['sku']}: tổng theo NVGH ({alloc_sum}) ≠ SL xuất kho ({qty})."
+            )
         req_items.append(
             DeliveryRequestItemCreate(
                 product_id=pid,
@@ -1721,16 +1783,21 @@ def dispatch_dos_to_delivery_request(
             )
         )
 
-    # 2. Tạo danh sách DeliveryRequestOrder cho từng đơn hàng con trên các DO (giữ đúng NVGH riêng của từng DO)
+    # 2. Tạo danh sách DeliveryRequestOrder cho từng đơn hàng con trên các DO (giữ đúng NVGH chuẩn từ bảng Employee)
     req_orders: list[DeliveryRequestOrderCreate] = []
     emp_summary_map: dict[str, dict[str, Any]] = {}
     total_amount = 0.0
-    total_qty = 0
+    total_qty = sum(int(it.quantity) for it in req_items)
     for d in dos:
         do_emp = assigned_emps[int(d.employee_id)]
         do_emp_id = do_emp.id
-        do_emp_code = d.employee_code or do_emp.code
-        do_emp_name = d.employee_name or do_emp.name
+        do_emp_code = (do_emp.code or d.employee_code or "").strip().upper()
+        do_emp_name = do_emp.name or d.employee_name or do_emp_code
+        # Đồng bộ ngược employee_code chuẩn trên DO nếu trước đó bị lệch casing/trống
+        if d.employee_code != do_emp_code:
+            d.employee_code = do_emp_code
+        if d.employee_name != do_emp_name:
+            d.employee_name = do_emp_name
         items_by_src: dict[str, list[DeliveryOrderItem]] = defaultdict(list)
         for it in d.items:
             items_by_src[(it.source_order_number or "").strip()].append(it)
@@ -1809,7 +1876,15 @@ def dispatch_dos_to_delivery_request(
             es["order_count"] += 1
             es["amount"] = round(es["amount"] + order_amt, 2)
         total_amount = round(total_amount + float(d.total_amount or 0), 2)
-        total_qty += int(d.total_qty or 0)
+
+    # Đối chiếu cứng ERP: mọi NVGH có phân bổ hàng xuất kho phải khớp 1-1 với danh sách NVGH trên DO
+    summary_emp_codes = {k.strip().upper() for k in emp_summary_map.keys()}
+    alloc_emp_codes = {k.strip().upper() for k, v in expected_total_by_emp.items() if v > 0}
+    if alloc_emp_codes - summary_emp_codes:
+        missing_codes = ", ".join(sorted(alloc_emp_codes - summary_emp_codes))
+        raise ValueError(
+            f"Lệch đối chiếu NVGH giữa DO và Phiếu xuất kho: NVGH [{missing_codes}] có hàng xuất nhưng thiếu trong bảng kê đơn giao."
+        )
 
     emp_summaries = [
         DeliveryRequestEmployeeSummaryCreate(**es)

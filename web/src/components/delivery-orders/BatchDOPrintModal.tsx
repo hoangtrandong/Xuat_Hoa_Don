@@ -1,7 +1,7 @@
 "use client";
 
 import { Printer, QrCode, X } from "lucide-react";
-import { formatNumber, formatVNDFull } from "@/lib/format";
+import { formatCartonBox, formatNumber, formatVNDFull } from "@/lib/format";
 import type { DeliveryOrderRecord } from "./DeliveryOrderDetailModal";
 
 interface BatchDOPrintModalProps {
@@ -24,16 +24,16 @@ export default function BatchDOPrintModal({
       .map((d) => {
         const rowsHtml = (d.items || [])
           .map((it, idx) => {
-            const bpc = Math.max(1, Number(it.boxes_per_carton || 1));
-            const cartons = Math.floor(Number(it.quantity || 0) / bpc);
-            const loose = Number(it.quantity || 0) % bpc;
+            const bpc = Number(it.boxes_per_carton || 1);
+            const qty = Number(it.quantity || 0);
+            const cartonLabel = formatCartonBox(qty, bpc, it.unit_name || undefined);
             return `
           <tr>
             <td style="text-align:center">${idx + 1}</td>
             <td>${it.sku}</td>
             <td>${it.product_name}</td>
-            <td style="text-align:center">${cartons}T ${loose}H</td>
-            <td style="text-align:center">${it.quantity}</td>
+            <td style="text-align:center">${cartonLabel}</td>
+            <td style="text-align:center">${qty}</td>
             <td style="text-align:right">${Number(it.amount || 0).toLocaleString("vi-VN")}</td>
           </tr>`;
           })
@@ -68,7 +68,7 @@ export default function BatchDOPrintModal({
                 <th style="border:1px solid #cbd5e1;padding:4px">STT</th>
                 <th style="border:1px solid #cbd5e1;padding:4px">Mã SP</th>
                 <th style="border:1px solid #cbd5e1;padding:4px">Tên sản phẩm</th>
-                <th style="border:1px solid #cbd5e1;padding:4px">Thùng/Hộp</th>
+                <th style="border:1px solid #cbd5e1;padding:4px">Thùng / Lẻ</th>
                 <th style="border:1px solid #cbd5e1;padding:4px">Tổng SL</th>
                 <th style="border:1px solid #cbd5e1;padding:4px;text-align:right">Thành tiền</th>
               </tr>

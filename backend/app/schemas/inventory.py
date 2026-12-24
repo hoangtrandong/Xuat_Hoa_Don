@@ -48,6 +48,7 @@ class StockLevel(BaseModel):
 class Warehouse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
+    distributor_id: Optional[int] = None
     code: str
     name: str
     location: Optional[str] = None
@@ -55,6 +56,7 @@ class Warehouse(BaseModel):
 
 
 class WarehouseCreate(BaseModel):
+    distributor_id: Optional[int] = None
     code: str = Field(min_length=1, max_length=10)
     name: str = Field(min_length=1, max_length=120)
     location: Optional[str] = Field(default=None, max_length=200)

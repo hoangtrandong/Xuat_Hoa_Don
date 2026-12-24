@@ -20,8 +20,19 @@ def _generate_code() -> str:
     return f"ITT-{ts:%y%m%d}-{ts:%H%M%S}-{uuid4().hex[:6].upper()}"
 
 
-def list_transactions(db: Session, skip: int = 0, limit: int = 100, product_id: Optional[int] = None, txn_type: Optional[str] = None) -> List[InventoryTransaction]:
+def list_transactions(
+    db: Session,
+    skip: int = 0,
+    limit: int = 100,
+    product_id: Optional[int] = None,
+    txn_type: Optional[str] = None,
+    distributor_id: Optional[int] = None,
+) -> List[InventoryTransaction]:
     stmt = select(InventoryTransaction).order_by(InventoryTransaction.created_at.desc()).offset(skip).limit(limit)
+    if distributor_id is not None:
+        stmt = stmt.join(Warehouse, Warehouse.id == InventoryTransaction.warehouse_id).where(
+            Warehouse.distributor_id == distributor_id
+        )
     if product_id:
         stmt = stmt.where(InventoryTransaction.product_id == product_id)
     if txn_type:
@@ -309,6 +320,7 @@ def get_stock_levels(
     db: Session,
     warehouse_id: Optional[int] = None,
     category_id: Optional[int] = None,
+    distributor_id: Optional[int] = None,
 ) -> List[StockLevel]:
     """Tính tồn kho từ inventory_lots và gom/hiển thị theo Mã sản phẩm XHĐ (InvoiceProduct)."""
     # Subquery: tổng tồn theo lô từ inventory_lots (chỉ tính các vị trí đang hoạt động)
@@ -327,6 +339,10 @@ def get_stock_levels(
         )
         .group_by(InventoryLot.product_id)
     )
+    if distributor_id is not None:
+        lot_subquery = lot_subquery.join(Warehouse, Warehouse.id == InventoryLot.warehouse_id).where(
+            Warehouse.distributor_id == distributor_id
+        )
     if warehouse_id is not None:
         lot_subquery = lot_subquery.where(InventoryLot.warehouse_id == warehouse_id)
     lot_subquery = lot_subquery.subquery()
@@ -346,6 +362,10 @@ def get_stock_levels(
         )
         .group_by(InventoryLot.product_id)
     )
+    if distributor_id is not None:
+        location_subquery = location_subquery.join(Warehouse, Warehouse.id == InventoryLot.warehouse_id).where(
+            Warehouse.distributor_id == distributor_id
+        )
     if warehouse_id is not None:
         location_subquery = location_subquery.where(InventoryLot.warehouse_id == warehouse_id)
     location_subquery = location_subquery.subquery()
@@ -361,6 +381,10 @@ def get_stock_levels(
         .join(DeliveryAllocation, DeliveryAllocation.item_id == DeliveryRequestItem.id)
         .where(DeliveryRequest.status.in_(active_statuses))
     )
+    if distributor_id is not None:
+        reserved_subquery = reserved_subquery.join(
+            Warehouse, Warehouse.id == DeliveryRequest.warehouse_id
+        ).where(Warehouse.distributor_id == distributor_id)
     if warehouse_id is not None:
         reserved_subquery = reserved_subquery.where(DeliveryRequest.warehouse_id == warehouse_id)
     reserved_subquery = reserved_subquery.group_by(DeliveryRequestItem.product_id).subquery()
@@ -385,6 +409,8 @@ def get_stock_levels(
         .outerjoin(location_subquery, location_subquery.c.product_id == DistributorProduct.id)
         .outerjoin(reserved_subquery, reserved_subquery.c.product_id == DistributorProduct.id)
     )
+    if distributor_id is not None:
+        stmt = stmt.where(DistributorProduct.distributor_id == distributor_id)
     stmt = stmt.order_by(DistributorProduct.distributor_sku)
     rows = db.execute(stmt).all()
 
@@ -460,9 +486,10 @@ def get_stock_levels(
 
     # Bổ sung các Mã SP XHĐ đang active chưa gắn Product nào (tồn = 0) khi không lọc category
     if category_id is None:
-        all_active_ips = db.scalars(
-            select(InvoiceProduct).where(InvoiceProduct.status == "active").order_by(InvoiceProduct.code)
-        ).all()
+        ip_active_stmt = select(InvoiceProduct).where(InvoiceProduct.status == "active")
+        if distributor_id is not None:
+            ip_active_stmt = ip_active_stmt.where(InvoiceProduct.distributor_id == distributor_id)
+        all_active_ips = db.scalars(ip_active_stmt.order_by(InvoiceProduct.code)).all()
         for ip in all_active_ips:
             if ip.id not in grouped_by_ip:
                 grouped_by_ip[ip.id] = {

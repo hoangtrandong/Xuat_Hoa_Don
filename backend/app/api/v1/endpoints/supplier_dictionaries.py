@@ -3,9 +3,15 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select, func
 from typing import List
 
+from app.core.auth import (
+    ensure_entity_in_distributor_scope,
+    get_current_user,
+    resolve_distributor_scope,
+)
 from app.core.database import get_db
 from app.models.supplier_dictionary import SupplierDictionary
-from app.models.product import DistributorProduct, Product
+from app.models.product import DistributorProduct, InvoiceProduct, Product
+from app.models.user import User
 from app.schemas.supplier_dictionary import (
     SupplierDictionaryCreate,
     SupplierDictionaryUpdate,
@@ -16,17 +22,25 @@ router = APIRouter(prefix="/supplier-dictionaries", tags=["supplier-dictionaries
 
 
 @router.get("/", response_model=List[SupplierDictionaryResponse])
-def list_supplier_dictionaries(db: Session = Depends(get_db)):
-    """Lấy danh sách từ điển nhà cung cấp kèm số lượng SKU đang liên kết."""
-    items = db.scalars(select(SupplierDictionary).order_by(SupplierDictionary.id.asc())).all()
-    
-    # Đếm số lượng SKU cho từng hãng
-    counts = dict(
-        db.execute(
-            select(Product.supplier, func.count(Product.id))
-            .group_by(Product.supplier)
-        ).all()
+def list_supplier_dictionaries(
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Lấy danh sách từ điển nhà cung cấp theo phạm vi NPP đang active kèm số lượng SKU."""
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    stmt = select(SupplierDictionary).order_by(SupplierDictionary.id.asc())
+    if effective_dist_id is not None:
+        stmt = stmt.where(SupplierDictionary.distributor_id == effective_dist_id)
+    items = db.scalars(stmt).all()
+
+    # Đếm số lượng SKU theo bảng distributor_products trong cùng phạm vi NPP
+    count_stmt = select(DistributorProduct.supplier, func.count(DistributorProduct.id)).group_by(
+        DistributorProduct.supplier
     )
+    if effective_dist_id is not None:
+        count_stmt = count_stmt.where(DistributorProduct.distributor_id == effective_dist_id)
+    counts = dict(db.execute(count_stmt).all())
 
     results = []
     for item in items:
@@ -37,19 +51,33 @@ def list_supplier_dictionaries(db: Session = Depends(get_db)):
 
 
 @router.post("/", response_model=SupplierDictionaryResponse, status_code=status.HTTP_201_CREATED)
-def create_supplier_dictionary(payload: SupplierDictionaryCreate, db: Session = Depends(get_db)):
-    """Thêm nhà cung cấp chuẩn mới vào từ điển."""
+def create_supplier_dictionary(
+    payload: SupplierDictionaryCreate,
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Thêm nhà cung cấp chuẩn mới vào từ điển của NPP đang active."""
+    effective_dist_id = resolve_distributor_scope(
+        current_user,
+        payload.distributor_id if payload.distributor_id is not None else distributor_id,
+        require_for_write=True,
+    )
     name_clean = payload.standard_name.strip()
     if not name_clean:
         raise HTTPException(status_code=400, detail="Tên nhà cung cấp chuẩn không được để trống.")
-    
+
     existing = db.scalar(
-        select(SupplierDictionary).where(func.lower(SupplierDictionary.standard_name) == name_clean.lower())
+        select(SupplierDictionary).where(
+            SupplierDictionary.distributor_id == effective_dist_id,
+            func.lower(SupplierDictionary.standard_name) == name_clean.lower(),
+        )
     )
     if existing:
         raise HTTPException(status_code=409, detail=f"Nhà cung cấp '{name_clean}' đã tồn tại trong từ điển.")
 
     obj = SupplierDictionary(
+        distributor_id=effective_dist_id,
         standard_name=name_clean,
         short_code=(payload.short_code or "").strip() or None,
         tax_codes=[t.strip() for t in payload.tax_codes if t.strip()],
@@ -66,11 +94,17 @@ def create_supplier_dictionary(payload: SupplierDictionaryCreate, db: Session = 
 
 
 @router.put("/{dict_id}", response_model=SupplierDictionaryResponse)
-def update_supplier_dictionary(dict_id: int, payload: SupplierDictionaryUpdate, db: Session = Depends(get_db)):
-    """Cập nhật thông tin từ điển nhà cung cấp."""
+def update_supplier_dictionary(
+    dict_id: int,
+    payload: SupplierDictionaryUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Cập nhật thông tin từ điển nhà cung cấp trong phạm vi NPP."""
     obj = db.get(SupplierDictionary, dict_id)
     if not obj:
         raise HTTPException(status_code=404, detail="Không tìm thấy nhà cung cấp trong từ điển.")
+    ensure_entity_in_distributor_scope(current_user, obj.distributor_id)
 
     old_name = obj.standard_name
 
@@ -78,12 +112,15 @@ def update_supplier_dictionary(dict_id: int, payload: SupplierDictionaryUpdate, 
         name_clean = payload.standard_name.strip()
         if not name_clean:
             raise HTTPException(status_code=400, detail="Tên nhà cung cấp không được để trống.")
-        existing = db.scalar(
-            select(SupplierDictionary).where(
-                func.lower(SupplierDictionary.standard_name) == name_clean.lower(),
-                SupplierDictionary.id != dict_id,
-            )
+        dup_stmt = select(SupplierDictionary).where(
+            func.lower(SupplierDictionary.standard_name) == name_clean.lower(),
+            SupplierDictionary.id != dict_id,
         )
+        if obj.distributor_id is not None:
+            dup_stmt = dup_stmt.where(SupplierDictionary.distributor_id == obj.distributor_id)
+        else:
+            dup_stmt = dup_stmt.where(SupplierDictionary.distributor_id.is_(None))
+        existing = db.scalar(dup_stmt)
         if existing:
             raise HTTPException(status_code=409, detail=f"Tên nhà cung cấp '{name_clean}' đã được dùng.")
         obj.standard_name = name_clean
@@ -99,17 +136,27 @@ def update_supplier_dictionary(dict_id: int, payload: SupplierDictionaryUpdate, 
     if payload.is_active is not None:
         obj.is_active = payload.is_active
 
-    # Nếu đổi standard_name, cập nhật luôn sang bảng products và distributor_products
+    # Nếu đổi standard_name, chỉ cập nhật các sản phẩm thuộc đúng NPP của bản ghi từ điển này
     if payload.standard_name is not None and payload.standard_name != old_name:
-        db.query(Product).filter(Product.supplier == old_name).update({"supplier": obj.standard_name})
-        db.query(DistributorProduct).filter(DistributorProduct.supplier == old_name).update({"supplier": obj.standard_name})
+        dp_q = db.query(DistributorProduct).filter(DistributorProduct.supplier == old_name)
+        ip_q = db.query(InvoiceProduct).filter(InvoiceProduct.supplier == old_name)
+        if obj.distributor_id is not None:
+            dp_q = dp_q.filter(DistributorProduct.distributor_id == obj.distributor_id)
+            ip_q = ip_q.filter(InvoiceProduct.distributor_id == obj.distributor_id)
+        dp_q.update({"supplier": obj.standard_name})
+        ip_q.update({"supplier": obj.standard_name})
+        if obj.distributor_id is None:
+            db.query(Product).filter(Product.supplier == old_name).update({"supplier": obj.standard_name})
 
     db.commit()
     db.refresh(obj)
 
-    sku_count = db.scalar(
-        select(func.count(Product.id)).where(Product.supplier == obj.standard_name)
-    ) or 0
+    count_stmt = select(func.count(DistributorProduct.id)).where(
+        DistributorProduct.supplier == obj.standard_name
+    )
+    if obj.distributor_id is not None:
+        count_stmt = count_stmt.where(DistributorProduct.distributor_id == obj.distributor_id)
+    sku_count = db.scalar(count_stmt) or 0
 
     resp = SupplierDictionaryResponse.model_validate(obj)
     resp.sku_count = sku_count
@@ -117,19 +164,29 @@ def update_supplier_dictionary(dict_id: int, payload: SupplierDictionaryUpdate, 
 
 
 @router.delete("/{dict_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_supplier_dictionary(dict_id: int, db: Session = Depends(get_db)):
-    """Xóa nhà cung cấp khỏi từ điển."""
+def delete_supplier_dictionary(
+    dict_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Xóa nhà cung cấp khỏi từ điển của NPP."""
     obj = db.get(SupplierDictionary, dict_id)
     if not obj:
         raise HTTPException(status_code=404, detail="Không tìm thấy nhà cung cấp trong từ điển.")
+    ensure_entity_in_distributor_scope(current_user, obj.distributor_id)
     db.delete(obj)
     db.commit()
     return None
 
 
 @router.post("/apply-to-products")
-def apply_dictionary_to_products(db: Session = Depends(get_db)):
-    """Quét và chuẩn hóa lại toàn bộ nhà cung cấp của các sản phẩm hiện có theo từ điển."""
+def apply_dictionary_to_products(
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Quét và chuẩn hóa lại nhà cung cấp của sản phẩm theo từ điển."""
+    resolve_distributor_scope(current_user, distributor_id)
     from app.crud.product import normalize_all_products_suppliers
     updated_count = normalize_all_products_suppliers(db)
     return {"success": True, "updated_count": updated_count}

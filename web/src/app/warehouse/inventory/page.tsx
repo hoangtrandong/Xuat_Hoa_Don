@@ -217,13 +217,14 @@ export default function WarehouseInventoryPage() {
     let cancelled = false;
     async function loadInventory() {
       try {
+        const distQs = effectiveDistributorId !== null ? `?distributor_id=${effectiveDistributorId}` : "";
         const [stockResponse, transactionResponse, warehouseResponse, locationResponse, lotResponse, lotDetailResponse] = await Promise.all([
-          apiFetch(`${API_URL}/inventory/stock-levels/`),
-          apiFetch(`${API_URL}/inventory/transactions/`),
-          apiFetch(`${API_URL}/inventory/warehouses/`),
-          apiFetch(`${API_URL}/inventory/locations/`),
-          apiFetch(`${API_URL}/inventory/lots/`),
-          apiFetch(`${API_URL}/inventory/lot-details/`),
+          apiFetch(`${API_URL}/inventory/stock-levels/${distQs}`),
+          apiFetch(`${API_URL}/inventory/transactions/${distQs}`),
+          apiFetch(`${API_URL}/inventory/warehouses/${distQs}`),
+          apiFetch(`${API_URL}/inventory/locations/${distQs}`),
+          apiFetch(`${API_URL}/inventory/lots/${distQs}`),
+          apiFetch(`${API_URL}/inventory/lot-details/${distQs}`),
         ]);
         if (!stockResponse.ok || !transactionResponse.ok || !warehouseResponse.ok || !locationResponse.ok || !lotResponse.ok || !lotDetailResponse.ok) {
           throw new Error("Không thể tải dữ liệu tồn kho từ API.");
@@ -276,7 +277,7 @@ export default function WarehouseInventoryPage() {
     }
     loadInventory();
     return () => { cancelled = true; };
-  }, [version]);
+  }, [version, effectiveDistributorId]);
 
   const refresh = () => setVersion((v) => v + 1);
 
@@ -296,7 +297,10 @@ export default function WarehouseInventoryPage() {
       const response = await apiFetch(`${API_URL}/inventory/warehouses/`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(warehouseCreateForm),
+        body: JSON.stringify({
+          ...warehouseCreateForm,
+          distributor_id: effectiveDistributorId,
+        }),
       });
       const data = (await response.json().catch(() => ({}))) as ApiWarehouse & { detail?: string };
       if (!response.ok) throw new Error(data.detail || "Không thể tạo kho.");
@@ -661,7 +665,8 @@ export default function WarehouseInventoryPage() {
           productIds.push(meta.productId);
         }
       }
-      const res = await apiFetch(`${API_URL}/inventory/stock/bulk-delete`, {
+      const bulkDistQs = effectiveDistributorId !== null ? `?distributor_id=${effectiveDistributorId}` : "";
+      const res = await apiFetch(`${API_URL}/inventory/stock/bulk-delete${bulkDistQs}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

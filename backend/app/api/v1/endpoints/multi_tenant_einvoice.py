@@ -13,7 +13,12 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.job_queue import job_manager
 
-from app.core.auth import get_current_user, hash_password, is_super_admin_user
+from app.core.auth import (
+    ensure_entity_in_distributor_scope,
+    get_current_user,
+    hash_password,
+    is_super_admin_user,
+)
 from app.core.database import SessionLocal, get_db
 from app.models.multi_tenant_invoice import (
     Distributor,
@@ -2316,10 +2321,12 @@ def update_invoice_config(
 def delete_invoice_config(
     config_id: int,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     cfg = db.get(DistributorInvoiceConfig, config_id)
     if cfg is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy cấu hình Hóa đơn điện tử.")
+    ensure_entity_in_distributor_scope(current_user, cfg.distributor_id)
     db.delete(cfg)
     db.commit()
     return {"deleted": True, "id": config_id}
@@ -2699,18 +2706,29 @@ def issue_einvoices(
 
 @router.get("/adjustment-required")
 def list_adjustment_required_orders(
+    distributor_id: int | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     """Danh sách đơn hàng đã xuất HĐĐT nhưng phát sinh trả hàng sau xuất HĐ (cần xuất HĐ điều chỉnh giảm NĐ 123)."""
-    from app.models.inventory import DeliveryRequestOrder
-    rows = db.scalars(
+    from app.models.inventory import DeliveryRequest, DeliveryRequestOrder
+
+    effective_dist_id = _enforce_user_distributor_scope(current_user, distributor_id)
+    stmt = (
         select(DeliveryRequestOrder)
         .where(DeliveryRequestOrder.einvoice_status == "ADJUSTMENT_REQUIRED")
-        .order_by(DeliveryRequestOrder.id.desc())
-        .limit(limit)
-    ).all()
+    )
+    if effective_dist_id is not None:
+        stmt = (
+            stmt.outerjoin(IssuedInvoice, IssuedInvoice.id == DeliveryRequestOrder.issued_invoice_id)
+            .outerjoin(DeliveryRequest, DeliveryRequest.id == DeliveryRequestOrder.delivery_request_id)
+            .where(
+                (IssuedInvoice.distributor_id == effective_dist_id)
+                | (DeliveryRequest.distributor_id == effective_dist_id)
+            )
+        )
+    rows = db.scalars(stmt.order_by(DeliveryRequestOrder.id.desc()).limit(limit)).all()
     return [
         {
             "order_id": r.id,
@@ -3235,7 +3253,15 @@ def adjust_or_replace_issued_invoice(
     )
     if not parent:
         raise HTTPException(status_code=404, detail="Không tìm thấy hóa đơn gốc.")
-    _enforce_user_distributor_scope(current_user, parent.distributor_id)
+    ensure_entity_in_distributor_scope(current_user, parent.distributor_id)
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    ensure_period_not_locked(
+        db,
+        parent.issued_at or parent.created_at,
+        distributor_id=parent.distributor_id,
+        action_label="điều chỉnh/thay thế hóa đơn điện tử",
+    )
 
     try:
         new_inv = create_adjustment_or_replacement_invoice(
@@ -4284,6 +4310,7 @@ def list_purchase_invoices(
 def get_purchase_invoice_detail(
     invoice_id: int,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     inv = db.scalar(
         select(PurchaseInvoice)
@@ -4295,6 +4322,9 @@ def get_purchase_invoice_detail(
     )
     if not inv:
         raise HTTPException(status_code=404, detail="Không tìm thấy hóa đơn mua vào.")
+    inv_dist_id = inv.tax_credential.distributor_id if inv.tax_credential else None
+    if inv_dist_id is not None:
+        ensure_entity_in_distributor_scope(current_user, inv_dist_id)
     disc_val, fee_val = _extract_invoice_discount_and_fee(inv)
     tthai_code = _resolve_tthai_code(inv, False)
     ttxly_code = (inv.ttxly or ("8" if inv.is_mtt else "5")).strip()
@@ -4831,7 +4861,7 @@ def download_dms_export_batch_file(
         )
     content, filename, media_type, dist_id = entry
     if dist_id is not None:
-        _enforce_user_distributor_scope(current_user, dist_id)
+        ensure_entity_in_distributor_scope(current_user, dist_id)
     return Response(
         content=content,
         media_type=media_type,
@@ -4869,8 +4899,16 @@ def restore_cancelled_tax_stock_invoices(
             detail="Không tìm thấy bản ghi Đã hủy (Thiếu tồn thuế) hợp lệ để khôi phục.",
         )
 
+    from app.services.accounting_period_service import ensure_period_not_locked
+
     restored_count = len(records)
     for rec in records:
+        ensure_period_not_locked(
+            db,
+            rec.issued_at or rec.created_at,
+            distributor_id=rec.distributor_id,
+            action_label="khôi phục hóa đơn đã hủy",
+        )
         db.delete(rec)
     db.commit()
 
@@ -5573,6 +5611,15 @@ def issue_consolidated_groups_via_intrust(
             status_code=400,
             detail="Chưa có cấu hình cổng IntrustDSS (INTRUST) cho Nhà phân phối này. Vui lòng tạo trong Cấu hình NPP -> Cấu hình HĐĐT.",
         )
+    ensure_entity_in_distributor_scope(current_user, cfg.distributor_id)
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    ensure_period_not_locked(
+        db,
+        payload.to_date,
+        distributor_id=cfg.distributor_id,
+        action_label="phát hành hóa đơn điện tử IntrustDSS",
+    )
 
     dist = db.get(Distributor, cfg.distributor_id)
     if dist is None:

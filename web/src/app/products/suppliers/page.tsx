@@ -17,6 +17,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
+import { useDistributorContext } from "@/lib/distributor-context";
 import { cn } from "@/lib/utils";
 
 const inputCls =
@@ -36,6 +37,7 @@ interface SupplierDictItem {
 }
 
 export default function SupplierDictionaryPage() {
+  const { effectiveDistributorId } = useDistributorContext();
   const [items, setItems] = useState<SupplierDictItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -66,7 +68,8 @@ export default function SupplierDictionaryPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await apiFetch(`${API_URL}/supplier-dictionaries/`);
+      const distQs = effectiveDistributorId !== null ? `?distributor_id=${effectiveDistributorId}` : "";
+      const res = await apiFetch(`${API_URL}/supplier-dictionaries/${distQs}`);
       if (!res.ok) throw new Error("Không thể tải danh sách từ điển nhà cung cấp.");
       const data = (await res.json()) as SupplierDictItem[];
       setItems(data);
@@ -79,7 +82,7 @@ export default function SupplierDictionaryPage() {
 
   useEffect(() => {
     void loadData();
-  }, []);
+  }, [effectiveDistributorId]);
 
   function showToast(msg: string) {
     setToastMessage(msg);
@@ -146,7 +149,7 @@ export default function SupplierDictionaryPage() {
     setSaving(true);
     setError("");
     try {
-      const payload = {
+      const payload: Record<string, unknown> = {
         standard_name: formStandardName.trim(),
         short_code: formShortCode.trim() || null,
         tax_codes: formTaxCodes,
@@ -154,6 +157,9 @@ export default function SupplierDictionaryPage() {
         notes: formNotes.trim() || null,
         is_active: formIsActive,
       };
+      if (!editingItem && effectiveDistributorId !== null) {
+        payload.distributor_id = effectiveDistributorId;
+      }
 
       const url = editingItem
         ? `${API_URL}/supplier-dictionaries/${editingItem.id}`
@@ -203,7 +209,8 @@ export default function SupplierDictionaryPage() {
     }
     setApplying(true);
     try {
-      const res = await apiFetch(`${API_URL}/supplier-dictionaries/apply-to-products`, {
+      const distQs = effectiveDistributorId !== null ? `?distributor_id=${effectiveDistributorId}` : "";
+      const res = await apiFetch(`${API_URL}/supplier-dictionaries/apply-to-products${distQs}`, {
         method: "POST",
       });
       const data = await res.json();

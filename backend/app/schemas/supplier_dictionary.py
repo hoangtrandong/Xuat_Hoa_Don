@@ -13,7 +13,7 @@ class SupplierDictionaryBase(BaseModel):
 
 
 class SupplierDictionaryCreate(SupplierDictionaryBase):
-    pass
+    distributor_id: Optional[int] = None
 
 
 class SupplierDictionaryUpdate(BaseModel):
@@ -27,6 +27,7 @@ class SupplierDictionaryUpdate(BaseModel):
 
 class SupplierDictionaryResponse(SupplierDictionaryBase):
     id: int
+    distributor_id: Optional[int] = None
     sku_count: int = 0
     created_at: datetime
     updated_at: datetime

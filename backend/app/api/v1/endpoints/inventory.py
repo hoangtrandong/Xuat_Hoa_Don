@@ -11,7 +11,13 @@ from sqlalchemy.orm import Session
 from typing import Any, List
 from zipfile import BadZipFile
 from app.core.database import get_db
-from app.core.auth import get_current_user, is_super_admin_user, resolve_distributor_scope
+from app.core.auth import (
+    ensure_entity_in_distributor_scope,
+    get_current_user,
+    is_super_admin_user,
+    resolve_distributor_scope,
+)
+from app.services.accounting_period_service import ensure_period_not_locked
 from app.models.user import User
 from app.schemas.inventory import (
     InventoryImportConfirm, InventoryImportItem, InventoryTransaction, StockLevel,
@@ -35,6 +41,56 @@ from app.crud import supplier_discrepancy as discrepancy_crud
 from uuid import uuid4
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
+
+
+def _effective_dist_id(
+    current_user: Any,
+    requested_distributor_id: int | None = None,
+    *,
+    require_for_write: bool = False,
+) -> int | None:
+    if current_user is not None and hasattr(current_user, "distributor_id"):
+        return resolve_distributor_scope(
+            current_user,
+            requested_distributor_id,
+            require_for_write=require_for_write,
+        )
+    return requested_distributor_id
+
+
+def _get_scoped_warehouse(
+    db: Session,
+    warehouse_id: int,
+    current_user: Any,
+    requested_distributor_id: int | None = None,
+    *,
+    not_found_status: int = 400,
+) -> WarehouseModel:
+    wh = db.get(WarehouseModel, warehouse_id)
+    if wh is None:
+        raise HTTPException(status_code=not_found_status, detail="Không tìm thấy kho.")
+    if current_user is not None and hasattr(current_user, "distributor_id"):
+        ensure_entity_in_distributor_scope(current_user, wh.distributor_id)
+    if (
+        requested_distributor_id is not None
+        and wh.distributor_id is not None
+        and wh.distributor_id != requested_distributor_id
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Kho đã chọn không thuộc Nhà phân phối đang thao tác.",
+        )
+    return wh
+
+
+def _scoped_warehouse_ids(db: Session, effective_dist_id: int | None) -> list[int] | None:
+    if effective_dist_id is None:
+        return None
+    return list(
+        db.scalars(
+            select(WarehouseModel.id).where(WarehouseModel.distributor_id == effective_dist_id)
+        ).all()
+    )
 
 
 def _header(value: Any) -> str:
@@ -112,9 +168,16 @@ def _parse_actual_quantity(value: Any, document_quantity: int, row_number: int) 
 
 
 @router.post("/import/upload", response_model=List[InventoryImportItem])
-def upload_inventory_import(warehouse_id: int, file: UploadFile = File(...), db: Session = Depends(get_db)):
-    if not db.get(WarehouseModel, warehouse_id):
-        raise HTTPException(status_code=400, detail="Không tìm thấy kho.")
+def upload_inventory_import(
+    warehouse_id: int,
+    distributor_id: int | None = None,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = _effective_dist_id(current_user, distributor_id)
+    wh = _get_scoped_warehouse(db, warehouse_id, current_user, effective_dist_id)
+    scope_dist_id = effective_dist_id or wh.distributor_id
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
         raise HTTPException(status_code=400, detail="Vui lòng tải lên file Excel .xlsx hoặc .xlsm.")
     try:
@@ -143,9 +206,10 @@ def upload_inventory_import(warehouse_id: int, file: UploadFile = File(...), db:
         invoice_number = str(rows[7][1] or "").strip() if len(rows) > 7 and len(rows[7]) > 1 else None
         invoice_number = invoice_number or None
         document_date = _parse_import_datetime(rows[7][7] if len(rows) > 7 and len(rows[7]) > 7 else None)
-        all_dp_rows = db.scalars(
-            select(DistributorProduct).order_by(DistributorProduct.id.asc())
-        ).all()
+        dp_import_stmt = select(DistributorProduct).order_by(DistributorProduct.id.asc())
+        if scope_dist_id is not None:
+            dp_import_stmt = dp_import_stmt.where(DistributorProduct.distributor_id == scope_dist_id)
+        all_dp_rows = db.scalars(dp_import_stmt).all()
         products: dict[str, DistributorProduct] = {}
         products_by_id: dict[int, DistributorProduct] = {}
         for product in all_dp_rows:
@@ -217,9 +281,15 @@ def confirm_inventory_import(
     current_user: User = Depends(get_current_user),
 ):
     actor = getattr(current_user, "username", None) or payload.created_by
-    if not db.get(WarehouseModel, payload.warehouse_id):
-        raise HTTPException(status_code=400, detail="Không tìm thấy kho.")
+    effective_dist_id = _effective_dist_id(current_user)
+    wh = _get_scoped_warehouse(db, payload.warehouse_id, current_user, effective_dist_id)
     transaction_time = datetime.utcnow()
+    ensure_period_not_locked(
+        db,
+        payload.document_date or transaction_time,
+        distributor_id=wh.distributor_id or effective_dist_id,
+        action_label="xác nhận nhập kho",
+    )
     created: list[TransactionModel] = []
     try:
         for item in payload.items:
@@ -428,15 +498,17 @@ def upload_opening_stock(
     current_user: User = Depends(get_current_user),
 ):
     """Upload tồn đầu cho InvoiceProduct đã liên kết với Product active; không tự tạo Product master."""
-    if not db.get(WarehouseModel, warehouse_id):
-        raise HTTPException(status_code=400, detail="Không tìm thấy kho.")
+    effective_dist_id = _effective_dist_id(current_user, distributor_id, require_for_write=False)
+    wh = _get_scoped_warehouse(db, warehouse_id, current_user, effective_dist_id)
+    if effective_dist_id is None and wh.distributor_id is not None:
+        effective_dist_id = wh.distributor_id
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm", ".xls")):
         raise HTTPException(status_code=400, detail="Vui lòng tải lên file Excel định dạng .xlsx hoặc .xls.")
-
-    effective_dist_id = (
-        resolve_distributor_scope(current_user, distributor_id, require_for_write=False)
-        if hasattr(current_user, "distributor_id")
-        else distributor_id
+    ensure_period_not_locked(
+        db,
+        datetime.utcnow(),
+        distributor_id=effective_dist_id,
+        action_label="khởi tạo tồn đầu kỳ",
     )
 
     actor = getattr(current_user, "username", None) or "system"
@@ -725,18 +797,33 @@ def upload_opening_stock(
 @router.post("/stock/bulk-delete")
 def bulk_delete_stock(
     payload: BulkDeleteStockRequest,
+    distributor_id: int | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Xóa tồn kho hàng loạt cho các sản phẩm (hoặc Mã SP XHĐ) được chọn."""
+    effective_dist_id = _effective_dist_id(current_user, distributor_id)
+    if payload.warehouse_id is not None:
+        wh = _get_scoped_warehouse(db, payload.warehouse_id, current_user, effective_dist_id)
+        if effective_dist_id is None and wh.distributor_id is not None:
+            effective_dist_id = wh.distributor_id
+
+    ensure_period_not_locked(
+        db,
+        datetime.utcnow(),
+        distributor_id=effective_dist_id,
+        action_label="xóa tồn kho hàng loạt",
+    )
+
     target_product_ids: set[int] = {pid for pid in payload.product_ids if pid and pid > 0}
 
     if payload.invoice_product_ids:
         ip_ids = [ip_id for ip_id in payload.invoice_product_ids if ip_id and ip_id > 0]
         if ip_ids:
-            for pid in db.scalars(select(DistributorProduct.id).where(DistributorProduct.invoice_product_id.in_(ip_ids))).all():
-                target_product_ids.add(pid)
-            for pid in db.scalars(select(ProductCompany.product_id).where(ProductCompany.invoice_product_id.in_(ip_ids))).all():
+            dp_del_stmt = select(DistributorProduct.id).where(DistributorProduct.invoice_product_id.in_(ip_ids))
+            if effective_dist_id is not None:
+                dp_del_stmt = dp_del_stmt.where(DistributorProduct.distributor_id == effective_dist_id)
+            for pid in db.scalars(dp_del_stmt).all():
                 target_product_ids.add(pid)
 
     if not target_product_ids:
@@ -755,6 +842,19 @@ def bulk_delete_stock(
     )
     if payload.warehouse_id is not None:
         lot_stmt = lot_stmt.where(LotModel.warehouse_id == payload.warehouse_id)
+    else:
+        allowed_wh_ids = _scoped_warehouse_ids(db, effective_dist_id)
+        if allowed_wh_ids is not None:
+            if not allowed_wh_ids:
+                return {
+                    "success": True,
+                    "cleared_products": 0,
+                    "cleared_lots": 0,
+                    "cleared_quantity": 0,
+                    "skipped": [],
+                    "message": "Không có kho thuộc phạm vi Nhà phân phối hiện tại.",
+                }
+            lot_stmt = lot_stmt.where(LotModel.warehouse_id.in_(allowed_wh_ids))
     lots = db.scalars(lot_stmt).all()
 
     if not lots:
@@ -832,8 +932,16 @@ def bulk_delete_stock(
 
 @router.get("/warehouses", response_model=List[Warehouse], include_in_schema=False)
 @router.get("/warehouses/", response_model=List[Warehouse])
-def list_warehouses(db: Session = Depends(get_db)):
-    return db.query(WarehouseModel).order_by(WarehouseModel.id).all()
+def list_warehouses(
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = _effective_dist_id(current_user, distributor_id)
+    query = db.query(WarehouseModel)
+    if effective_dist_id is not None:
+        query = query.filter(WarehouseModel.distributor_id == effective_dist_id)
+    return query.order_by(WarehouseModel.id).all()
 
 
 def _require_warehouse_admin(user: User) -> None:
@@ -844,18 +952,30 @@ def _require_warehouse_admin(user: User) -> None:
 @router.post("/warehouses/", response_model=Warehouse, status_code=status.HTTP_201_CREATED)
 def create_warehouse(
     payload: WarehouseCreate,
+    distributor_id: int | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     _require_warehouse_admin(current_user)
+    effective_dist_id = _effective_dist_id(
+        current_user,
+        payload.distributor_id if payload.distributor_id is not None else distributor_id,
+        require_for_write=False,
+    )
     code = payload.code.strip().upper()
     name = payload.name.strip()
     if not code or not name:
         raise HTTPException(status_code=422, detail="Mã kho và tên kho không được để trống.")
-    if db.scalar(select(WarehouseModel.id).where(func.lower(WarehouseModel.code) == code.lower())):
+    dup_stmt = select(WarehouseModel.id).where(func.lower(WarehouseModel.code) == code.lower())
+    if effective_dist_id is not None:
+        dup_stmt = dup_stmt.where(WarehouseModel.distributor_id == effective_dist_id)
+    else:
+        dup_stmt = dup_stmt.where(WarehouseModel.distributor_id.is_(None))
+    if db.scalar(dup_stmt):
         raise HTTPException(status_code=409, detail="Mã kho đã tồn tại.")
 
     warehouse = WarehouseModel(
+        distributor_id=effective_dist_id,
         code=code,
         name=name,
         location=(payload.location or "").strip(),
@@ -872,15 +992,44 @@ def create_warehouse(
 
 
 @router.get("/transactions/", response_model=List[InventoryTransaction])
-def list_transactions(skip: int = 0, limit: int = 100, product_id: int | None = None, txn_type: str | None = None, db: Session = Depends(get_db)):
-    return crud.list_transactions(db, skip=skip, limit=limit, product_id=product_id, txn_type=txn_type)
+def list_transactions(
+    skip: int = 0,
+    limit: int = 100,
+    product_id: int | None = None,
+    txn_type: str | None = None,
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = _effective_dist_id(current_user, distributor_id)
+    return crud.list_transactions(
+        db,
+        skip=skip,
+        limit=limit,
+        product_id=product_id,
+        txn_type=txn_type,
+        distributor_id=effective_dist_id,
+    )
 
 
 @router.get("/locations/", response_model=List[WarehouseLocation])
-def list_locations(warehouse_id: int | None = None, db: Session = Depends(get_db)):
+def list_locations(
+    warehouse_id: int | None = None,
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = _effective_dist_id(current_user, distributor_id)
     query = db.query(LocationModel).order_by(LocationModel.code)
     if warehouse_id is not None:
+        _get_scoped_warehouse(db, warehouse_id, current_user, effective_dist_id, not_found_status=404)
         query = query.filter(LocationModel.warehouse_id == warehouse_id)
+    else:
+        allowed_wh_ids = _scoped_warehouse_ids(db, effective_dist_id)
+        if allowed_wh_ids is not None:
+            if not allowed_wh_ids:
+                return []
+            query = query.filter(LocationModel.warehouse_id.in_(allowed_wh_ids))
     return query.all()
 
 
@@ -1211,10 +1360,24 @@ def delete_warehouse_location(
 
 
 @router.get("/lots/", response_model=List[InventoryLot])
-def list_lots(warehouse_id: int | None = None, product_id: int | None = None, db: Session = Depends(get_db)):
+def list_lots(
+    warehouse_id: int | None = None,
+    product_id: int | None = None,
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = _effective_dist_id(current_user, distributor_id)
     query = db.query(LotModel).filter(LotModel.quantity_on_hand > 0).order_by(LotModel.expiry_date, LotModel.id)
     if warehouse_id is not None:
+        _get_scoped_warehouse(db, warehouse_id, current_user, effective_dist_id, not_found_status=404)
         query = query.filter(LotModel.warehouse_id == warehouse_id)
+    else:
+        allowed_wh_ids = _scoped_warehouse_ids(db, effective_dist_id)
+        if allowed_wh_ids is not None:
+            if not allowed_wh_ids:
+                return []
+            query = query.filter(LotModel.warehouse_id.in_(allowed_wh_ids))
     if product_id is not None:
         query = query.filter(LotModel.product_id == product_id)
     return query.all()
@@ -1224,12 +1387,22 @@ def list_lots(warehouse_id: int | None = None, product_id: int | None = None, db
 def list_lot_details(
     warehouse_id: int | None = None,
     product_id: int | None = None,
+    distributor_id: int | None = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Return stock by lot/location with active delivery reservations."""
+    effective_dist_id = _effective_dist_id(current_user, distributor_id)
     query = db.query(LotModel).filter(LotModel.quantity_on_hand > 0)
     if warehouse_id is not None:
+        _get_scoped_warehouse(db, warehouse_id, current_user, effective_dist_id, not_found_status=404)
         query = query.filter(LotModel.warehouse_id == warehouse_id)
+    else:
+        allowed_wh_ids = _scoped_warehouse_ids(db, effective_dist_id)
+        if allowed_wh_ids is not None:
+            if not allowed_wh_ids:
+                return []
+            query = query.filter(LotModel.warehouse_id.in_(allowed_wh_ids))
     if product_id is not None:
         query = query.filter(LotModel.product_id == product_id)
     lots = query.order_by(LotModel.expiry_date, LotModel.id).all()
@@ -1318,9 +1491,19 @@ def list_lot_details(
 def stock_levels(
     warehouse_id: int | None = None,
     category_id: int | None = None,
+    distributor_id: int | None = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    return crud.get_stock_levels(db, warehouse_id=warehouse_id, category_id=category_id)
+    effective_dist_id = _effective_dist_id(current_user, distributor_id)
+    if warehouse_id is not None:
+        _get_scoped_warehouse(db, warehouse_id, current_user, effective_dist_id, not_found_status=404)
+    return crud.get_stock_levels(
+        db,
+        warehouse_id=warehouse_id,
+        category_id=category_id,
+        distributor_id=effective_dist_id,
+    )
 
 
 @router.post("/adjust/", response_model=InventoryTransaction, status_code=201)
@@ -1329,6 +1512,7 @@ def adjust_stock(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _get_scoped_warehouse(db, payload.warehouse_id, current_user)
     try:
         return crud.adjust_stock(
             db, payload, created_by=getattr(current_user, "username", None) or "system"
@@ -1343,6 +1527,7 @@ def create_location_transfer(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _get_scoped_warehouse(db, payload.warehouse_id, current_user)
     try:
         return crud.create_location_transfer(
             db, payload,
@@ -1353,7 +1538,14 @@ def create_location_transfer(
 
 
 @router.post("/transfers/{transfer_id}/confirm", response_model=InventoryTransferResponse)
-def confirm_location_transfer(transfer_id: int, db: Session = Depends(get_db)):
+def confirm_location_transfer(
+    transfer_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    transfer = db.get(TransferModel, transfer_id)
+    if transfer is not None:
+        _get_scoped_warehouse(db, transfer.warehouse_id, current_user, not_found_status=404)
     try:
         return crud.confirm_location_transfer(db, transfer_id)
     except ValueError as exc:
@@ -1361,5 +1553,16 @@ def confirm_location_transfer(transfer_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/transfers/", response_model=List[InventoryTransferResponse])
-def list_location_transfers(db: Session = Depends(get_db)):
-    return db.query(TransferModel).order_by(TransferModel.created_at.desc()).all()
+def list_location_transfers(
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = _effective_dist_id(current_user, distributor_id)
+    query = db.query(TransferModel)
+    allowed_wh_ids = _scoped_warehouse_ids(db, effective_dist_id)
+    if allowed_wh_ids is not None:
+        if not allowed_wh_ids:
+            return []
+        query = query.filter(TransferModel.warehouse_id.in_(allowed_wh_ids))
+    return query.order_by(TransferModel.created_at.desc()).all()

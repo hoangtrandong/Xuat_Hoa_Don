@@ -1,5 +1,5 @@
 from datetime import datetime, date
-from sqlalchemy import String, DateTime, Date, ForeignKey, Integer, Float, Numeric, Text, CheckConstraint, JSON
+from sqlalchemy import String, DateTime, Date, ForeignKey, Integer, Float, Numeric, Text, CheckConstraint, JSON, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from typing import List
 
@@ -9,12 +9,15 @@ from app.core.quantity import split_carton_qty
 
 class Warehouse(Base):
     __tablename__ = "warehouses"
+    __table_args__ = (
+        UniqueConstraint("distributor_id", "code", name="uq_warehouses_dist_code"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     distributor_id: Mapped[int | None] = mapped_column(
         ForeignKey("distributors.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    code: Mapped[str] = mapped_column(String(10), unique=True)
+    code: Mapped[str] = mapped_column(String(10), index=True)
     name: Mapped[str] = mapped_column(String(120))
     location: Mapped[str] = mapped_column(String(200))
     manager: Mapped[str | None] = mapped_column(String(120))

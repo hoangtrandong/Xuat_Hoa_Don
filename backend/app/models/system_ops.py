@@ -28,14 +28,15 @@ class IdempotencyKey(Base):
 
 
 class DocumentSequence(Base):
-    """Concurrency-safe daily document code counter (e.g. SO-261129-0001, PAY-261129-0001)."""
+    """Concurrency-safe daily document code counter partitioned by distributor_id (0 = global)."""
 
     __tablename__ = "document_sequences"
     __table_args__ = (
-        UniqueConstraint("prefix", "date_key", name="uq_doc_seq_prefix_date"),
+        UniqueConstraint("distributor_id", "prefix", "date_key", name="uq_doc_seq_dist_prefix_date"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_id: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0", index=True)
     prefix: Mapped[str] = mapped_column(String(30), nullable=False)
     date_key: Mapped[str] = mapped_column(String(16), nullable=False)
     last_value: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

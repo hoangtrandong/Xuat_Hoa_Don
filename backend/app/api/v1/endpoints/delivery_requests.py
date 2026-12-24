@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from zipfile import BadZipFile
 
 from app.core.database import get_db
-from app.core.auth import get_current_user
+from app.core.auth import ensure_entity_in_distributor_scope, get_current_user, resolve_distributor_scope
 from app.crud import delivery_request as crud
 from app.models.employee import Employee
 from app.models.finance import DebtLedgerEntry
@@ -55,6 +55,14 @@ def _is_admin_user(user: User) -> bool:
 def _require_admin(user: User) -> None:
     if not _is_admin_user(user):
         raise HTTPException(status_code=403, detail="Chỉ Admin mới được duyệt yêu cầu xuất kho.")
+
+
+def _ensure_request_in_scope(db: Session, request_id: int, current_user: User) -> DeliveryRequestModel:
+    req = db.get(DeliveryRequestModel, request_id)
+    if not req:
+        raise HTTPException(status_code=404, detail="Không tìm thấy yêu cầu xuất kho.")
+    ensure_entity_in_distributor_scope(current_user, req.distributor_id)
+    return req
 
 
 
@@ -1031,13 +1039,19 @@ def cancel_borrowed_goods(batch_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/", response_model=List[DeliveryRequestList])
-def list_requests(status: str | None = None, db: Session = Depends(get_db)):
+def list_requests(
+    status: str | None = None,
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """Lightweight list endpoint for queue/admin UI — omits item allocations.
 
     Uses DeliveryRequestList schema (no allocations) so the response is small
     and serialization is fast even for requests with 100+ SKUs.
     """
-    return crud.list_(db, status)
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    return crud.list_(db, status, distributor_id=effective_dist_id)
 
 
 @router.post("/", response_model=DeliveryRequest, status_code=201)
@@ -1046,10 +1060,12 @@ def create_request(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    effective_dist_id = resolve_distributor_scope(current_user, None)
     try:
         return crud.create(
             db, payload,
             created_by=getattr(current_user, "username", None) or payload.created_by,
+            distributor_id=effective_dist_id,
         )
     except ValueError as exc:
         return _error(db, exc)
@@ -1904,21 +1920,30 @@ def list_daily_settlements(
     from_date: date,
     to_date: date,
     warehouse_id: int | None = None,
+    distributor_id: int | None = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
     try:
         return crud.list_daily_settlements(
             db,
             from_date=from_date,
             to_date=to_date,
             warehouse_id=warehouse_id,
+            distributor_id=effective_dist_id,
         )
     except ValueError as exc:
         return _error(db, exc)
 
 
 @router.get("/{request_id}", response_model=DeliveryRequest)
-def get_request(request_id: int, db: Session = Depends(get_db)):
+def get_request(
+    request_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _ensure_request_in_scope(db, request_id, current_user)
     result = crud.get(db, request_id)
     if not result:
         raise HTTPException(status_code=404, detail="Không tìm thấy yêu cầu xuất kho.")
@@ -1926,7 +1951,13 @@ def get_request(request_id: int, db: Session = Depends(get_db)):
 
 
 @router.put("/{request_id}", response_model=DeliveryRequest)
-def update_request(request_id: int, payload: DeliveryRequestCreate, db: Session = Depends(get_db)):
+def update_request(
+    request_id: int,
+    payload: DeliveryRequestCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _ensure_request_in_scope(db, request_id, current_user)
     try:
         return crud.update(db, request_id, payload)
     except ValueError as exc:
@@ -1934,7 +1965,12 @@ def update_request(request_id: int, payload: DeliveryRequestCreate, db: Session 
 
 
 @router.delete("/{request_id}", status_code=204)
-def delete_request(request_id: int, db: Session = Depends(get_db)):
+def delete_request(
+    request_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _ensure_request_in_scope(db, request_id, current_user)
     try:
         crud.delete(db, request_id)
         return None
@@ -1949,6 +1985,7 @@ def submit_request(
     current_user: User = Depends(get_current_user),
 ):
     _require_admin(current_user)
+    _ensure_request_in_scope(db, request_id, current_user)
     try:
         return crud.transition(
             db,
@@ -1961,7 +1998,12 @@ def submit_request(
 
 
 @router.post("/{request_id}/receive", response_model=DeliveryRequest)
-def receive_request(request_id: int, db: Session = Depends(get_db)):
+def receive_request(
+    request_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _ensure_request_in_scope(db, request_id, current_user)
     try:
         return crud.transition(db, request_id, "receive")
     except ValueError as exc:
@@ -1969,7 +2011,12 @@ def receive_request(request_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/{request_id}/complete", response_model=DeliveryRequest)
-def complete_request(request_id: int, db: Session = Depends(get_db)):
+def complete_request(
+    request_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _ensure_request_in_scope(db, request_id, current_user)
     try:
         return crud.transition(db, request_id, "complete")
     except ValueError as exc:
@@ -1977,7 +2024,12 @@ def complete_request(request_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/{request_id}/cancel", response_model=DeliveryRequest)
-def cancel_request(request_id: int, db: Session = Depends(get_db)):
+def cancel_request(
+    request_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _ensure_request_in_scope(db, request_id, current_user)
     try:
         return crud.transition(db, request_id, "cancel")
     except ValueError as exc:
@@ -1985,7 +2037,12 @@ def cancel_request(request_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/{request_id}/settlement", response_model=DeliverySettlementOverview)
-def get_settlement(request_id: int, db: Session = Depends(get_db)):
+def get_settlement(
+    request_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _ensure_request_in_scope(db, request_id, current_user)
     try:
         return crud.get_settlement(db, request_id)
     except ValueError as exc:
@@ -2000,6 +2057,7 @@ def pay_settlement_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _ensure_request_in_scope(db, request_id, current_user)
     try:
         return crud.settle_order_pay(
             db,

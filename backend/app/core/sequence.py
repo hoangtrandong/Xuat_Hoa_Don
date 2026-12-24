@@ -12,8 +12,9 @@ def next_document_code(
     prefix: str,
     ref_date: date | None = None,
     width: int = 4,
+    distributor_id: int | None = None,
 ) -> str:
-    """Generate a collision-free document code like `SO-261129-0001`.
+    """Generate a collision-free document code partitioned by distributor_id.
 
     Uses row-level locking (`FOR UPDATE`) on `document_sequences` (PostgreSQL)
     and safe retry on initial row creation so concurrent requests never collide.
@@ -22,9 +23,12 @@ def next_document_code(
     clean_prefix = (prefix or "DOC").strip().upper()
     d = ref_date or datetime.utcnow().date()
     date_key = d.strftime("%y%m%d")
+    scope_id = int(distributor_id) if distributor_id is not None else 0
+    code_prefix = f"{clean_prefix}-D{scope_id}" if scope_id > 0 else clean_prefix
 
     for _ in range(3):
         stmt = select(DocumentSequence).where(
+            DocumentSequence.distributor_id == scope_id,
             DocumentSequence.prefix == clean_prefix,
             DocumentSequence.date_key == date_key,
         )
@@ -36,20 +40,21 @@ def next_document_code(
             row.last_value += 1
             row.updated_at = datetime.utcnow()
             db.flush()
-            return f"{clean_prefix}-{date_key}-{row.last_value:0{width}d}"
+            return f"{code_prefix}-{date_key}-{row.last_value:0{width}d}"
 
         try:
             with db.begin_nested():
                 new_row = DocumentSequence(
+                    distributor_id=scope_id,
                     prefix=clean_prefix,
                     date_key=date_key,
                     last_value=1,
                 )
                 db.add(new_row)
                 db.flush()
-            return f"{clean_prefix}-{date_key}-{1:0{width}d}"
+            return f"{code_prefix}-{date_key}-{1:0{width}d}"
         except IntegrityError:
             # Another transaction inserted the first counter row concurrently; retry with lock.
             continue
 
-    raise RuntimeError(f"Could not allocate document sequence for {clean_prefix}-{date_key}")
+    raise RuntimeError(f"Could not allocate document sequence for {code_prefix}-{date_key}")

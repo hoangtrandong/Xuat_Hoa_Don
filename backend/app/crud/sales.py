@@ -11,8 +11,8 @@ from app.models.sales import SalesOrder, SalesOrderItem
 from app.schemas.sales import SalesOrderCreate
 
 
-def _generate_code(db: Session) -> str:
-    return next_document_code(db, "SO")
+def _generate_code(db: Session, distributor_id: Optional[int] = None) -> str:
+    return next_document_code(db, "SO", distributor_id=distributor_id)
 
 
 def get(db: Session, order_id: int) -> Optional[SalesOrder]:
@@ -67,9 +67,10 @@ def create(
 
     subtotal = sum(i.quantity * i.price * (1 - i.discount / 100) for i in obj_in.items)
     total = subtotal
+    resolved_dist_id = distributor_id if distributor_id is not None else customer.distributor_id
     order = SalesOrder(
-        distributor_id=distributor_id if distributor_id is not None else customer.distributor_id,
-        code=_generate_code(db),
+        distributor_id=resolved_dist_id,
+        code=_generate_code(db, distributor_id=resolved_dist_id),
         customer_id=obj_in.customer_id,
         employee_id=employee_id,
         warehouse_id=obj_in.warehouse_id,

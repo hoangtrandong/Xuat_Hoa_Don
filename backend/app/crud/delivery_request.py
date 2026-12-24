@@ -297,10 +297,17 @@ def _allocate(db: Session, request: DeliveryRequest, item: DeliveryRequestItem) 
 
 
 def create(
-    db: Session, payload: DeliveryRequestCreate, created_by: str | None = None
+    db: Session,
+    payload: DeliveryRequestCreate,
+    created_by: str | None = None,
+    distributor_id: int | None = None,
 ) -> DeliveryRequest:
-    if not db.get(Warehouse, payload.warehouse_id):
+    wh = db.get(Warehouse, payload.warehouse_id)
+    if not wh:
         raise ValueError("Không tìm thấy kho.")
+    if distributor_id is not None and wh.distributor_id is not None and wh.distributor_id != distributor_id:
+        raise ValueError("Kho không thuộc Nhà phân phối hiện tại.")
+    resolved_dist_id = distributor_id if distributor_id is not None else wh.distributor_id
     order_numbers = [order.order_number.strip() for order in payload.orders or []]
     normalized_order_numbers = [number.casefold() for number in order_numbers]
     if len(normalized_order_numbers) != len(set(normalized_order_numbers)):
@@ -369,6 +376,7 @@ def create(
         raise ValueError("Không tìm thấy tài xế chính trong danh mục nhân viên.")
 
     request = DeliveryRequest(
+        distributor_id=resolved_dist_id,
         code=_code(),
         warehouse_id=payload.warehouse_id,
         vehicle_id=resolved_vehicle_id,
@@ -629,7 +637,7 @@ def get(db: Session, request_id: int):
     return _with_stock(db, request)
 
 
-def list_(db: Session, status: str | None = None):
+def list_(db: Session, status: str | None = None, distributor_id: int | None = None):
     """Lightweight list query for the queue/admin UI.
 
     Loads requests + their items + the related Product in a single joined
@@ -644,6 +652,8 @@ def list_(db: Session, status: str | None = None):
         .options(npp_eager_options()),
         selectinload(DeliveryRequest.employee_summaries),
     ).order_by(DeliveryRequest.created_at.desc())
+    if distributor_id is not None:
+        stmt = stmt.where(DeliveryRequest.distributor_id == distributor_id)
     if status:
         stmt = stmt.where(DeliveryRequest.status == status.upper())
     results = list(db.scalars(stmt).all())
@@ -1092,6 +1102,7 @@ def list_daily_settlements(
     from_date: date,
     to_date: date,
     warehouse_id: int | None = None,
+    distributor_id: int | None = None,
 ) -> list[dict]:
     if to_date < from_date:
         raise ValueError("Ngày kết thúc phải bằng hoặc sau ngày bắt đầu.")
@@ -1119,6 +1130,8 @@ def list_daily_settlements(
         )
         .order_by(DeliveryRequest.completed_at, DeliveryRequest.id)
     )
+    if distributor_id is not None:
+        statement = statement.where(DeliveryRequest.distributor_id == distributor_id)
     if warehouse_id is not None:
         statement = statement.where(DeliveryRequest.warehouse_id == warehouse_id)
     requests = db.scalars(statement).all()

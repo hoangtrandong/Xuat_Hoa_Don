@@ -12,8 +12,8 @@ from app.models.sales import SalesOrder
 from app.schemas.finance import PaymentCreate
 
 
-def _generate_payment_code(db: Session) -> str:
-    return next_document_code(db, "PAY")
+def _generate_payment_code(db: Session, distributor_id: Optional[int] = None) -> str:
+    return next_document_code(db, "PAY", distributor_id=distributor_id)
 
 
 def _as_float(value) -> float:
@@ -183,9 +183,10 @@ def create_payment(
     if amount <= 0:
         raise ValueError("Số tiền thanh toán phải lớn hơn 0.")
 
+    resolved_dist_id = distributor_id if distributor_id is not None else customer.distributor_id
     payment = Payment(
-        distributor_id=distributor_id if distributor_id is not None else customer.distributor_id,
-        code=_generate_payment_code(db),
+        distributor_id=resolved_dist_id,
+        code=_generate_payment_code(db, distributor_id=resolved_dist_id),
         customer_id=obj_in.customer_id,
         amount=amount,
         method=obj_in.method.strip().upper(),

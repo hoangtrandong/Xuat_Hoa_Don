@@ -2356,6 +2356,41 @@ async def trigger_sync(request: VinamilkSearchRequest, db: Session = Depends(get
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+def _resolve_user_distributor_code(db: Session, current_user: User | None) -> str | None:
+    if current_user is None:
+        return None
+    user_dist_id = getattr(current_user, "distributor_id", None)
+    if user_dist_id is None:
+        return None
+    dist = getattr(current_user, "distributor", None)
+    if dist is None:
+        dist = db.get(Distributor, user_dist_id)
+    return (dist.code or "").strip().upper() if dist and dist.code else None
+
+
+def _ensure_snapshot_order_in_scope(db: Session, order_number: str, current_user: User | None) -> None:
+    user_dist_code = _resolve_user_distributor_code(db, current_user)
+    if not user_dist_code:
+        return
+    clean_num = (order_number or "").strip().upper()
+    if not clean_num:
+        return
+    dist_codes = {
+        (c or "").strip().upper()
+        for c in db.scalars(
+            select(VinamilkOrderSnapshot.distributor_code).where(
+                func.upper(VinamilkOrderSnapshot.order_number) == clean_num
+            )
+        ).all()
+        if (c or "").strip()
+    }
+    if dist_codes and user_dist_code not in dist_codes:
+        raise HTTPException(
+            status_code=403,
+            detail="Bạn không có quyền thao tác trên đơn hàng của Nhà phân phối khác.",
+        )
+
+
 @router.get("/vinamilk-orders")
 def list_local_vinamilk_orders(
     from_date: date,
@@ -2389,13 +2424,17 @@ def list_local_vinamilk_orders(
     if status:
         filters.append(VinamilkOrderSnapshot.status == status)
     user_dist_id = getattr(current_user, "distributor_id", None) if current_user else None
-    user_dist_code = (
-        (current_user.distributor.code or "").strip().upper()
-        if current_user and getattr(current_user, "distributor", None)
-        else None
-    )
+    user_dist_code = _resolve_user_distributor_code(db, current_user)
     req_dist_code = (distributor_code or "").strip().upper() or None
-    effective_dist_code = user_dist_code if (user_dist_id is not None and user_dist_code) else req_dist_code
+    if user_dist_id is not None:
+        if req_dist_code and user_dist_code and req_dist_code != user_dist_code:
+            raise HTTPException(
+                status_code=403,
+                detail="Bạn không có quyền truy cập đơn hàng của Nhà phân phối khác.",
+            )
+        effective_dist_code = user_dist_code
+    else:
+        effective_dist_code = req_dist_code
     all_dist_rows = db.scalars(select(Distributor)).all()
     distributors_by_code = {
         (distributor.code or "").strip().upper(): distributor
@@ -3358,8 +3397,12 @@ def list_vinamilk_order_options(
     search: str = Query(default="", max_length=120),
     limit: int = Query(default=50, ge=1, le=100),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     query = select(VinamilkOrderSnapshot.order_number).where(VinamilkOrderSnapshot.order_number.is_not(None))
+    user_dist_code = _resolve_user_distributor_code(db, current_user)
+    if user_dist_code:
+        query = query.where(func.upper(VinamilkOrderSnapshot.distributor_code) == user_dist_code)
     if search.strip():
         query = query.where(VinamilkOrderSnapshot.order_number.ilike(f"%{search.strip()}%"))
     # Lấy dư ứng viên để sau khi lọc bỏ đơn đã giao thành công / đơn hủy vẫn đủ limit
@@ -3585,6 +3628,7 @@ def update_vinamilk_order_customer(
     clean_order_num = (order_number or "").strip()
     if not clean_order_num:
         raise HTTPException(status_code=400, detail="Số đơn hàng không hợp lệ.")
+    _ensure_snapshot_order_in_scope(db, clean_order_num, current_user)
 
     rows = db.scalars(
         select(VinamilkOrderSnapshot).where(
@@ -6581,6 +6625,7 @@ def get_manual_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _ensure_snapshot_order_in_scope(db, order_number, current_user)
     return _get_manual_order_detail(db, order_number)
 
 
@@ -6591,11 +6636,8 @@ def update_manual_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    dist_code = (
-        (current_user.distributor.code or "").strip().upper()
-        if current_user and getattr(current_user, "distributor", None)
-        else None
-    )
+    _ensure_snapshot_order_in_scope(db, order_number, current_user)
+    dist_code = _resolve_user_distributor_code(db, current_user)
     return _update_manual_order(
         db,
         order_number,
@@ -6699,6 +6741,20 @@ def bulk_delete_orders(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    user_dist_code = _resolve_user_distributor_code(db, current_user)
+    if user_dist_code:
+        scoped_targets = []
+        for target in payload.orders:
+            _ensure_snapshot_order_in_scope(db, target.order_number, current_user)
+            if target.distributor_code and target.distributor_code.strip().upper() != user_dist_code:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Bạn không có quyền xóa đơn hàng của Nhà phân phối khác.",
+                )
+            scoped_targets.append(
+                target.model_copy(update={"distributor_code": user_dist_code})
+            )
+        payload = BulkDeleteOrdersRequest(orders=scoped_targets)
     return _bulk_delete_orders(db, payload)
 
 
@@ -6708,6 +6764,7 @@ def delete_manual_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _ensure_snapshot_order_in_scope(db, order_number, current_user)
     result = _delete_manual_order(db, order_number)
     try:
         from app.services.delivery_order_service import cancel_draft_dos_for_order

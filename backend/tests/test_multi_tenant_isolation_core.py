@@ -353,3 +353,108 @@ def test_period_lock_is_isolated_per_distributor(tenant_env):
         created_by="admin_b",
     )
     assert txn_b.quantity == 10
+
+
+def test_delivery_requests_isolated_per_tenant(tenant_env):
+    from app.models.inventory import DeliveryRequest
+
+    db = tenant_env["db"]
+    client = tenant_env["client"]
+    hdr_a = tenant_env["hdr_a"]
+
+    dr_a = DeliveryRequest(
+        distributor_id=tenant_env["dist_a"].id,
+        code="DR-A-01",
+        warehouse_id=tenant_env["wh_a"].id,
+        status="DRAFT",
+    )
+    dr_b = DeliveryRequest(
+        distributor_id=tenant_env["dist_b"].id,
+        code="DR-B-01",
+        warehouse_id=tenant_env["wh_b"].id,
+        status="DRAFT",
+    )
+    db.add_all([dr_a, dr_b])
+    db.commit()
+
+    res = client.get("/api/v1/delivery-requests/", headers=hdr_a)
+    assert res.status_code == 200
+    assert [r["code"] for r in res.json()] == ["DR-A-01"]
+
+    assert client.get(f"/api/v1/delivery-requests/{dr_b.id}", headers=hdr_a).status_code == 403
+    assert client.delete(f"/api/v1/delivery-requests/{dr_b.id}", headers=hdr_a).status_code == 403
+
+
+def test_sync_orders_and_bulk_delete_isolated_per_tenant(tenant_env):
+    from datetime import date
+    from app.models.vinamilk import VinamilkOrderSnapshot
+
+    db = tenant_env["db"]
+    client = tenant_env["client"]
+    hdr_a = tenant_env["hdr_a"]
+    today = date.today()
+
+    snap_a = VinamilkOrderSnapshot(
+        remote_key="K-A-1",
+        order_number="ORD-A-001",
+        customer_code="KHA01",
+        customer_name="Khach A",
+        product_code="SKUA",
+        product_name="Sua A",
+        distributor_code="NPP-A",
+        order_created_date=today,
+        synced_from=today,
+        synced_to=today,
+        raw_payload={"orderNumber": "ORD-A-001"},
+    )
+    snap_b = VinamilkOrderSnapshot(
+        remote_key="K-B-1",
+        order_number="ORD-B-001",
+        customer_code="KHB01",
+        customer_name="Khach B",
+        product_code="SKUB",
+        product_name="Sua B",
+        distributor_code="NPP-B",
+        order_created_date=today,
+        synced_from=today,
+        synced_to=today,
+        raw_payload={"orderNumber": "ORD-B-001"},
+    )
+    db.add_all([snap_a, snap_b])
+    db.commit()
+
+    # NPP A cannot request NPP B orders via query param
+    cross_q = client.get(
+        f"/api/v1/sync/vinamilk-orders?from_date={today}&to_date={today}&distributor_code=NPP-B",
+        headers=hdr_a,
+    )
+    assert cross_q.status_code == 403
+
+    # Order options only return NPP A orders
+    opts = client.get("/api/v1/sync/vinamilk-orders/order-options", headers=hdr_a)
+    assert opts.status_code == 200
+    assert opts.json()["order_numbers"] == ["ORD-A-001"]
+
+    # NPP A cannot bulk-delete NPP B's order
+    del_res = client.post(
+        "/api/v1/sync/vinamilk-orders/bulk-delete",
+        json={"orders": [{"order_number": "ORD-B-001"}]},
+        headers=hdr_a,
+    )
+    assert del_res.status_code == 403
+
+
+def test_document_sequence_partitioned_per_distributor(tenant_env):
+    from app.core.sequence import next_document_code
+
+    db = tenant_env["db"]
+    dist_a = tenant_env["dist_a"]
+    dist_b = tenant_env["dist_b"]
+
+    code_a1 = next_document_code(db, "SO", distributor_id=dist_a.id)
+    code_a2 = next_document_code(db, "SO", distributor_id=dist_a.id)
+    code_b1 = next_document_code(db, "SO", distributor_id=dist_b.id)
+
+    assert code_a1.startswith(f"SO-D{dist_a.id}-") and code_a1.endswith("-0001")
+    assert code_a2.startswith(f"SO-D{dist_a.id}-") and code_a2.endswith("-0002")
+    assert code_b1.startswith(f"SO-D{dist_b.id}-") and code_b1.endswith("-0001")

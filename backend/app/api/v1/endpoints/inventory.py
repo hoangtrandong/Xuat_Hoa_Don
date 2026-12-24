@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from typing import Any, List
 from zipfile import BadZipFile
 from app.core.database import get_db
-from app.core.auth import get_current_user, is_super_admin_user
+from app.core.auth import get_current_user, is_super_admin_user, resolve_distributor_scope
 from app.models.user import User
 from app.schemas.inventory import (
     InventoryImportConfirm, InventoryImportItem, InventoryTransaction, StockLevel,
@@ -422,6 +422,7 @@ def _ensure_canonical_product_for_invoice_product(
 def upload_opening_stock(
     warehouse_id: int,
     mode: str = "ADD",
+    distributor_id: int | None = None,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -431,6 +432,12 @@ def upload_opening_stock(
         raise HTTPException(status_code=400, detail="Không tìm thấy kho.")
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm", ".xls")):
         raise HTTPException(status_code=400, detail="Vui lòng tải lên file Excel định dạng .xlsx hoặc .xls.")
+
+    effective_dist_id = (
+        resolve_distributor_scope(current_user, distributor_id, require_for_write=False)
+        if hasattr(current_user, "distributor_id")
+        else distributor_id
+    )
 
     actor = getattr(current_user, "username", None) or "system"
     clean_mode = (mode or "ADD").strip().upper()
@@ -472,21 +479,30 @@ def upload_opening_stock(
         if qty_idx == -1:
             raise HTTPException(status_code=400, detail="File Excel thiếu cột 'Số lượng tồn đầu' (hoặc 'Số lượng').")
 
+        ip_stmt = select(InvoiceProduct)
+        if effective_dist_id is not None:
+            ip_stmt = ip_stmt.where(InvoiceProduct.distributor_id == effective_dist_id)
+
         all_ips: dict[str, InvoiceProduct] = {}
+        active_ips: dict[str, InvoiceProduct] = {}
         ambiguous_invoice_codes: set[str] = set()
-        for invoice_product in db.scalars(select(InvoiceProduct)).all():
+        for invoice_product in db.scalars(ip_stmt).all():
             invoice_code = (invoice_product.code or "").strip().upper()
             if not invoice_code:
                 continue
-            if invoice_code in all_ips:
-                ambiguous_invoice_codes.add(invoice_code)
-            else:
+            if invoice_product.status == "active":
+                if invoice_code in active_ips:
+                    ambiguous_invoice_codes.add(invoice_code)
+                else:
+                    active_ips[invoice_code] = invoice_product
                 all_ips[invoice_code] = invoice_product
-        all_products = db.scalars(
-            select(DistributorProduct)
-            .where(DistributorProduct.status == "active")
-            .order_by(DistributorProduct.id.asc())
-        ).all()
+            elif invoice_code not in all_ips:
+                all_ips[invoice_code] = invoice_product
+
+        dp_stmt = select(DistributorProduct).where(DistributorProduct.status == "active")
+        if effective_dist_id is not None:
+            dp_stmt = dp_stmt.where(DistributorProduct.distributor_id == effective_dist_id)
+        all_products = db.scalars(dp_stmt.order_by(DistributorProduct.id.asc())).all()
         products_by_sku: dict[str, DistributorProduct] = {}
         products_by_inv_code: dict[str, DistributorProduct] = {}
         for p in all_products:
@@ -568,7 +584,8 @@ def upload_opening_stock(
 
             if code_val in ambiguous_invoice_codes:
                 errors.append(
-                    f"Dòng {row_num}: Mã SP XHĐ '{code_val}' bị trùng giữa nhiều nhà phân phối."
+                    f"Dòng {row_num}: Mã SP XHĐ '{code_val}' bị trùng giữa nhiều nhà phân phối. "
+                    "Vui lòng chọn phạm vi Nhà phân phối cụ thể trước khi upload."
                 )
                 continue
             ip_obj = all_ips.get(code_val)

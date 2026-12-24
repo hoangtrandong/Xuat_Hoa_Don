@@ -22,11 +22,14 @@ def canonical_product_id(db: Session, product_id: int) -> int:
     sku_upper = (dp.distributor_sku or "").strip().upper()
     if not sku_upper:
         return product_id
-    rep_id = db.scalar(
-        select(func.min(DistributorProduct.id)).where(
-            func.upper(func.trim(DistributorProduct.distributor_sku)) == sku_upper
-        )
+    stmt = select(func.min(DistributorProduct.id)).where(
+        func.upper(func.trim(DistributorProduct.distributor_sku)) == sku_upper
     )
+    if dp.distributor_id is not None:
+        stmt = stmt.where(DistributorProduct.distributor_id == dp.distributor_id)
+    else:
+        stmt = stmt.where(DistributorProduct.distributor_id.is_(None))
+    rep_id = db.scalar(stmt)
     return int(rep_id) if rep_id is not None else product_id
 
 
@@ -39,18 +42,20 @@ class NppDirectory:
         rows = db.execute(
             select(
                 DistributorProduct.id,
+                DistributorProduct.distributor_id,
                 DistributorProduct.distributor_sku,
                 DistributorProduct.distributor_product_name,
             ).order_by(DistributorProduct.id.asc())
         ).all()
-        first_by_sku: dict[str, tuple[int, str, str]] = {}
-        for dp_id, sku, name in rows:
+        first_by_scope_sku: dict[tuple[int | None, str], tuple[int, str, str]] = {}
+        for dp_id, dist_id, sku, name in rows:
             sku_clean = (sku or "").strip()
             sku_key = sku_clean.upper()
+            scope_key = (dist_id, sku_key)
             name_clean = (name or "").strip() or sku_clean
-            if sku_key not in first_by_sku:
-                first_by_sku[sku_key] = (dp_id, sku_clean, name_clean)
-            rep_id, rep_sku, rep_name = first_by_sku[sku_key]
+            if scope_key not in first_by_scope_sku:
+                first_by_scope_sku[scope_key] = (dp_id, sku_clean, name_clean)
+            rep_id, rep_sku, rep_name = first_by_scope_sku[scope_key]
             self.rep_of[dp_id] = rep_id
             self.labels[rep_id] = (rep_sku, rep_name)
 

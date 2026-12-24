@@ -16,7 +16,8 @@ from app.api.v1.endpoints.inventory import (
 )
 from app.core.database import Base
 from app.models.inventory import InventoryLot, InventoryTransaction, Warehouse
-from app.models.product import InvoiceProduct, Product, ProductCategory, ProductUnit
+from app.models.multi_tenant_invoice import Distributor
+from app.models.product import DistributorProduct, InvoiceProduct, Product, ProductCategory, ProductUnit
 from app.schemas.inventory import BulkDeleteStockRequest
 
 
@@ -196,3 +197,99 @@ def test_opening_stock_rejects_invalid_mode_and_fractional_quantity(db_session):
 
     assert db_session.query(InventoryLot).count() == 0
     assert db_session.query(InventoryTransaction).count() == 0
+
+
+def test_opening_stock_scopes_duplicate_invoice_code_by_active_distributor(db_session):
+    wh = Warehouse(code="KHO4", name="Kho đa NPP", location="HCM")
+    dist1 = Distributor(code="NPP1", name="Nhà phân phối 1")
+    dist2 = Distributor(code="NPP2", name="Nhà phân phối 2")
+    db_session.add_all([wh, dist1, dist2])
+    db_session.commit()
+
+    ip1 = InvoiceProduct(distributor_id=dist1.id, code="900000173", name="SP 173 NPP1", unit_name="Hộp", status="active")
+    ip2 = InvoiceProduct(distributor_id=dist2.id, code="900000173", name="SP 173 NPP2", unit_name="Hộp", status="active")
+    db_session.add_all([ip1, ip2])
+    db_session.commit()
+
+    dp1 = DistributorProduct(
+        distributor_id=dist1.id,
+        distributor_name=dist1.name,
+        distributor_sku="900000173",
+        distributor_product_name="SP 173 NPP1",
+        invoice_product_id=ip1.id,
+        invoice_product_code=ip1.code,
+        status="active",
+    )
+    dp2 = DistributorProduct(
+        distributor_id=dist2.id,
+        distributor_name=dist2.name,
+        distributor_sku="900000173",
+        distributor_product_name="SP 173 NPP2",
+        invoice_product_id=ip2.id,
+        invoice_product_code=ip2.code,
+        status="active",
+    )
+    db_session.add_all([dp1, dp2])
+    db_session.commit()
+
+    def make_excel(qty: int) -> BytesIO:
+        wb = Workbook()
+        ws = wb.active
+        ws.append(["Mã SP XHĐ", "Vị trí kho", "Số lô", "Hạn sử dụng", "Số lượng tồn đầu"])
+        ws.append(["900000173", "A1", "LOT-1", "31/12/2026", qty])
+        buf = BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        return buf
+
+    super_admin = SimpleNamespace(
+        id=1,
+        username="superadmin",
+        roles=[SimpleNamespace(name="super_admin")],
+        distributor_id=None,
+    )
+    npp2_user = SimpleNamespace(
+        id=2,
+        username="user_npp2",
+        roles=[SimpleNamespace(name="staff")],
+        distributor_id=dist2.id,
+    )
+
+    # 1. Super Admin không chọn NPP -> vẫn báo trùng giữa nhiều NPP
+    with pytest.raises(HTTPException, match="bị trùng giữa nhiều nhà phân phối"):
+        upload_opening_stock(
+            warehouse_id=wh.id,
+            mode="ADD",
+            distributor_id=None,
+            file=UploadFile(filename="opening.xlsx", file=make_excel(10)),
+            db=db_session,
+            current_user=super_admin,
+        )
+
+    # 2. Super Admin chọn phạm vi NPP1 -> upload thành công cho sản phẩm của NPP1
+    res1 = upload_opening_stock(
+        warehouse_id=wh.id,
+        mode="ADD",
+        distributor_id=dist1.id,
+        file=UploadFile(filename="opening.xlsx", file=make_excel(100)),
+        db=db_session,
+        current_user=super_admin,
+    )
+    assert res1["success"] is True
+    assert res1["total_quantity"] == 100
+    lots_dp1 = db_session.scalars(select(InventoryLot).where(InventoryLot.product_id == dp1.id)).all()
+    assert sum(l.quantity_on_hand for l in lots_dp1) == 100
+
+    # 3. User thuộc NPP2 (không cần truyền distributor_id) -> tự áp phạm vi NPP2
+    res2 = upload_opening_stock(
+        warehouse_id=wh.id,
+        mode="ADD",
+        distributor_id=None,
+        file=UploadFile(filename="opening.xlsx", file=make_excel(50)),
+        db=db_session,
+        current_user=npp2_user,
+    )
+    assert res2["success"] is True
+    assert res2["total_quantity"] == 50
+    lots_dp2 = db_session.scalars(select(InventoryLot).where(InventoryLot.product_id == dp2.id)).all()
+    assert sum(l.quantity_on_hand for l in lots_dp2) == 50

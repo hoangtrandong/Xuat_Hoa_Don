@@ -143,7 +143,7 @@ const adjustTypes: Array<{ value: LedgerType; label: string }> = [
 ];
 
 export default function WarehouseInventoryPage() {
-  const { isSuperAdmin } = useDistributorContext();
+  const { isSuperAdmin, effectiveDistributorId, effectiveDistributor, isAllDistributorsMode } = useDistributorContext();
   const [tab, setTab] = useState("stock");
   const [categoryFilter, setCategoryFilter] = useState("Tất cả");
   const [typeFilter, setTypeFilter] = useState("Tất cả");
@@ -610,8 +610,15 @@ export default function WarehouseInventoryPage() {
     try {
       const fd = new FormData();
       fd.append("file", uploadFile);
+      const params = new URLSearchParams({
+        warehouse_id: String(uploadWarehouseId),
+        mode: uploadMode,
+      });
+      if (effectiveDistributorId !== null) {
+        params.set("distributor_id", String(effectiveDistributorId));
+      }
       const res = await apiFetch(
-        `${API_URL}/inventory/opening-stock/upload?warehouse_id=${uploadWarehouseId}&mode=${uploadMode}`,
+        `${API_URL}/inventory/opening-stock/upload?${params.toString()}`,
         { method: "POST", body: fd }
       );
       const data = (await res.json().catch(() => ({}))) as {
@@ -1699,6 +1706,22 @@ export default function WarehouseInventoryPage() {
               <div className="rounded border border-sky-200 bg-sky-50/70 px-2.5 py-2 text-[11px] text-sky-900">
                 File mẫu gồm các cột: <strong>Mã SP XHĐ</strong>, <strong>Vị trí kho</strong> (tự tạo nếu chưa có), <strong>Số lô</strong>, <strong>Hạn sử dụng</strong> (VD: <code>31/12/2026</code>), <strong>Số lượng tồn đầu</strong>.
               </div>
+
+              {effectiveDistributor ? (
+                <div className="rounded border border-emerald-200 bg-emerald-50/80 px-2.5 py-1.5 text-[11px] text-emerald-900">
+                  Phạm vi Nhà phân phối đang áp dụng:{" "}
+                  <strong>
+                    [{effectiveDistributor.code}] {effectiveDistributor.name}
+                  </strong>
+                </div>
+              ) : isAllDistributorsMode ? (
+                <div className="flex items-center gap-2 rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
+                  <AlertTriangle size={14} className="shrink-0 text-amber-600" />
+                  <span>
+                    Bạn đang ở chế độ <strong>Tất cả NPP</strong>. Nếu Mã SP XHĐ có ở nhiều NPP, hãy chọn 1 NPP cụ thể trên thanh chọn NPP trước khi upload.
+                  </span>
+                </div>
+              ) : null}
 
               {uploadOpeningError && (
                 <div className="flex items-center gap-2 rounded border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs text-red-800">

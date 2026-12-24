@@ -2511,7 +2511,7 @@ def list_local_vinamilk_orders(
             )
         )
     )
-    non_external_sync_sources = ("", "VINAMILK", "TỰ TẠO", "TÁCH/GỘP")
+    non_external_sync_sources = ("", "VINAMILK", "TỰ TẠO", "TÁCH/GỘP", "RETURN_COMPENSATION")
 
     is_default_legacy_dist = False
     if effective_dist_code:

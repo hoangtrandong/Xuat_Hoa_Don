@@ -384,6 +384,7 @@ def consolidate_dms_orders_for_invoicing(
             s
             for s in snapshots
             if (s.order_number or "").strip().upper() in delivered_orders_upper
+            or (s.sync_source or "").strip().upper() == "RETURN_COMPENSATION"
         ]
 
     # Lọc bỏ các đơn đồng bộ từ nguồn NCC đã bị xóa cấu hình khỏi NPP (VD: NCC:NAZZY sau khi xóa Nazzy)
@@ -398,7 +399,7 @@ def consolidate_dms_orders_for_invoicing(
         if (code or "").strip()
     }
     if snapshots:
-        non_external_sources = {"", "VINAMILK", "TỰ TẠO", "TÁCH/GỘP"}
+        non_external_sources = {"", "VINAMILK", "TỰ TẠO", "TÁCH/GỘP", "RETURN_COMPENSATION"}
         filtered_snaps: list[VinamilkOrderSnapshot] = []
         for snap in snapshots:
             ps = (snap.processing_status or "").strip().upper()

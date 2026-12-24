@@ -3572,9 +3572,7 @@ return Array.from(map.values());
       setIsDeliveryRequestDrawerOpen(false);
       setDeliveryRequestPreview(null);
       setDeliveryRequestPlan(null);
-      router.push(created.id
-        ? `/admin/delivery-requests?request_id=${created.id}`
-        : "/admin/delivery-requests");
+      router.push("/warehouse/delivery-queue");
     } catch (error) {
       setDeliveryRequestError(error instanceof Error ? error.message : "Không thể gửi yêu cầu xuất hàng.");
     } finally {

@@ -219,6 +219,25 @@ class IssuedInvoiceItem(Base):
     invoice: Mapped["IssuedInvoice"] = relationship(back_populates="items")
 
 
+class IssuedInvoiceOrderLink(Base):
+    """Bảng nối N-N giữa Hóa đơn điện tử và Số đơn hàng gốc — chống xuất trùng HĐĐT ở tầng DB."""
+
+    __tablename__ = "issued_invoice_order_links"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_id: Mapped[int] = mapped_column(
+        ForeignKey("distributors.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    invoice_id: Mapped[int] = mapped_column(
+        ForeignKey("issued_invoices.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    order_number: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    invoice: Mapped["IssuedInvoice"] = relationship()
+
+
 class TaxAuthorityCredential(Base):
     """Thông tin tài khoản & phiên Bearer Token kết nối Cổng Hóa đơn điện tử Tổng cục Thuế (hoadondientu.gdt.gov.vn) theo từng Nhà phân phối."""
 

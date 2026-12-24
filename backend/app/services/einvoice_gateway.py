@@ -5,15 +5,18 @@ import hashlib
 from typing import Any
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
+from app.core.money import calc_vat_vnd, round_vnd, to_money
 from app.models.customer import Customer
 from app.models.multi_tenant_invoice import (
     Distributor,
     DistributorInvoiceConfig,
     IssuedInvoice,
     IssuedInvoiceItem,
+    IssuedInvoiceOrderLink,
 )
 from app.models.product import DistributorProduct
 from app.models.vinamilk import VinamilkOrderSnapshot
@@ -139,6 +142,7 @@ class PreviewInvoiceDocument(BaseModel):
     vat_rate: float = 8.0
     vat_amount: float = 0.0
     total_payment: float = 0.0
+    vat_breakdown: list[dict[str, Any]] = Field(default_factory=list)
     amount_in_words: str = ""
     note: str = ""
     form_layout_config: dict[str, Any] = Field(default_factory=dict)
@@ -148,6 +152,107 @@ class PreviewInvoiceDocument(BaseModel):
 
 class MockEInvoiceBlockedError(RuntimeError):
     """Chặn phát hành Hóa đơn điện tử giả lập khi chưa kết nối API chính thức của nhà mạng HĐĐT."""
+
+
+class DuplicateInvoiceOrderError(ValueError):
+    """Chặn xuất trùng Hóa đơn điện tử cho đơn hàng đã có hóa đơn hiệu lực."""
+
+
+def ensure_orders_not_already_invoiced(
+    db: Session,
+    distributor_id: int,
+    order_numbers: list[str] | None,
+) -> None:
+    """Kiểm tra trước khi gọi cổng HĐĐT: từ chối nếu bất kỳ số đơn nào đã có hóa đơn hiệu lực."""
+    clean_orders = sorted({str(n).strip().upper() for n in (order_numbers or []) if str(n).strip()})
+    if not clean_orders:
+        return
+    conflicts = db.execute(
+        select(
+            IssuedInvoiceOrderLink.order_number,
+            IssuedInvoice.id,
+            IssuedInvoice.invoice_number,
+            IssuedInvoice.status,
+        )
+        .join(IssuedInvoice, IssuedInvoice.id == IssuedInvoiceOrderLink.invoice_id)
+        .where(
+            IssuedInvoiceOrderLink.distributor_id == distributor_id,
+            IssuedInvoiceOrderLink.is_active.is_(True),
+            IssuedInvoiceOrderLink.order_number.in_(clean_orders),
+            IssuedInvoice.status.notin_(("CANCELLED", "REPLACED")),
+        )
+    ).all()
+    if conflicts:
+        details = ", ".join(
+            f"{ord_num} (HĐ #{inv_num or inv_id} - {st})"
+            for ord_num, inv_id, inv_num, st in conflicts[:10]
+        )
+        raise DuplicateInvoiceOrderError(
+            f"Không thể xuất trùng hóa đơn. Các đơn hàng sau đã có Hóa đơn điện tử hiệu lực: {details}."
+        )
+
+
+def register_invoice_order_links(
+    db: Session,
+    distributor_id: int,
+    invoice_id: int,
+    order_numbers: list[str] | None,
+) -> None:
+    """Ghi nhận liên kết đơn hàng -> HĐĐT vào bảng issued_invoice_order_links (bảo vệ UNIQUE ở tầng DB)."""
+    clean_orders = sorted({str(n).strip().upper() for n in (order_numbers or []) if str(n).strip()})
+    if not clean_orders:
+        return
+    ensure_orders_not_already_invoiced(db, distributor_id, clean_orders)
+    try:
+        with db.begin_nested():
+            for ord_num in clean_orders:
+                db.add(
+                    IssuedInvoiceOrderLink(
+                        distributor_id=distributor_id,
+                        invoice_id=invoice_id,
+                        order_number=ord_num,
+                        is_active=True,
+                    )
+                )
+            db.flush()
+    except IntegrityError as exc:
+        raise DuplicateInvoiceOrderError(
+            "Phát hiện xuất trùng hóa đơn đồng thời cho cùng đơn hàng. Vui lòng kiểm tra lại danh sách hóa đơn đã xuất."
+        ) from exc
+
+
+def release_invoice_order_links(db: Session, invoice_id: int) -> None:
+    """Giải phóng liên kết đơn hàng khi hóa đơn bị hủy hoặc thay thế để cho phép xuất lại hợp lệ."""
+    links = db.scalars(
+        select(IssuedInvoiceOrderLink).where(
+            IssuedInvoiceOrderLink.invoice_id == invoice_id,
+            IssuedInvoiceOrderLink.is_active.is_(True),
+        )
+    ).all()
+    for link in links:
+        link.is_active = False
+
+
+def build_vat_breakdown(items: list[PreviewInvoiceLine]) -> list[dict[str, Any]]:
+    """Tổng hợp tiền hàng & tiền thuế theo từng mức thuế suất (chuẩn NĐ 123 <THTTLTSuat>)."""
+    buckets: dict[float, dict[str, int]] = {}
+    for line in items:
+        if line.item_type == "NOTE":
+            continue
+        rate = float(line.vat_rate if line.vat_rate is not None else 0.0)
+        entry = buckets.setdefault(rate, {"amount_before_tax": 0, "vat_amount": 0, "total_amount": 0})
+        entry["amount_before_tax"] += round_vnd(line.amount_before_tax)
+        entry["vat_amount"] += round_vnd(line.vat_amount)
+        entry["total_amount"] += round_vnd(line.total_amount)
+    return [
+        {
+            "vat_rate": rate,
+            "amount_before_tax": vals["amount_before_tax"],
+            "vat_amount": vals["vat_amount"],
+            "total_amount": vals["total_amount"],
+        }
+        for rate, vals in sorted(buckets.items(), key=lambda kv: kv[0])
+    ]
 
 
 class BaseEInvoiceProvider(ABC):
@@ -927,12 +1032,12 @@ class InvoiceFormEngine:
                 vat_rate = _safe_float(raw, ("Thuế suất", "vatRate"), product_default_vat)
 
                 if qty > 0:
-                    line_gross = round(qty * price) if price > 0 else round(gross_val)
-                    line_discount = disc_amt + order_disc_amt
-                    effective_disc = round(line_discount) if config.discount_display == "BY_LINE" else 0.0
-                    amt_before_tax = max(0.0, line_gross - effective_disc)
-                    disc_rate = round((effective_disc / line_gross) * 100, 2) if line_gross > 0 else 0.0
-                    vat_amt = round(amt_before_tax * (vat_rate / 100.0))
+                    line_gross = round_vnd(to_money(qty) * to_money(price)) if price > 0 else round_vnd(gross_val)
+                    line_discount = float(to_money(disc_amt) + to_money(order_disc_amt))
+                    effective_disc = round_vnd(line_discount) if config.discount_display == "BY_LINE" else 0
+                    amt_before_tax = max(0, line_gross - effective_disc)
+                    disc_rate = float(to_money((effective_disc / line_gross) * 100)) if line_gross > 0 else 0.0
+                    vat_amt = calc_vat_vnd(amt_before_tax, vat_rate)
                     line_total = amt_before_tax + vat_amt
 
                     source_sku = prod_obj.sku if prod_obj else raw_sku
@@ -991,7 +1096,7 @@ class InvoiceFormEngine:
                         )
                         line_no += 1
                     elif config.promo_handling == "DISCOUNT_LINE" and price > 0:
-                        promo_val = round(promo_qty * price)
+                        promo_val = round_vnd(to_money(promo_qty) * to_money(price))
                         items.append(
                             PreviewInvoiceLine(
                                 line_number=line_no,
@@ -1021,13 +1126,14 @@ class InvoiceFormEngine:
             if config.discount_display == "TOTAL_BOTTOM" and total_discount > 0:
                 if discount_by_vat_rate:
                     vat_reduction = sum(
-                        round(d_amt * (rate / 100.0))
+                        calc_vat_vnd(d_amt, rate)
                         for rate, d_amt in discount_by_vat_rate.items()
                     )
                 else:
-                    vat_reduction = round(total_discount * (config.default_vat_rate / 100.0))
-                total_sub_before_tax = max(0.0, total_sub_before_tax - total_discount)
-                total_vat = max(0.0, total_vat - vat_reduction)
+                    vat_reduction = calc_vat_vnd(total_discount, config.default_vat_rate)
+                disc_vnd = round_vnd(total_discount)
+                total_sub_before_tax = max(0, round_vnd(total_sub_before_tax) - disc_vnd)
+                total_vat = max(0, round_vnd(total_vat) - vat_reduction)
                 items.append(
                     PreviewInvoiceLine(
                         line_number=line_no,
@@ -1036,18 +1142,20 @@ class InvoiceFormEngine:
                         product_name="Chiết khấu thương mại theo đơn hàng",
                         unit_name="Lần",
                         quantity=1,
-                        unit_price=-round(total_discount),
+                        unit_price=-disc_vnd,
                         discount_rate=0.0,
-                        discount_amount=round(total_discount),
-                        amount_before_tax=-round(total_discount),
+                        discount_amount=disc_vnd,
+                        amount_before_tax=-disc_vnd,
                         vat_rate=config.default_vat_rate,
                         vat_amount=-vat_reduction,
-                        total_amount=-(round(total_discount) + vat_reduction),
+                        total_amount=-(disc_vnd + vat_reduction),
                         source_order_number=",".join(src_orders),
                     )
                 )
 
-            total_payment = round(total_sub_before_tax + total_vat)
+            sub_vnd = round_vnd(total_sub_before_tax)
+            vat_vnd = round_vnd(total_vat)
+            total_payment = sub_vnd + vat_vnd
             note_parts = [f"Xuất theo đơn hàng DMS: {', '.join(src_orders)}"]
             if promo_notes:
                 note_parts.append(f"Hàng KM kèm theo: {'; '.join(promo_notes)}")
@@ -1082,11 +1190,12 @@ class InvoiceFormEngine:
                 buyer_tax_code=buyer_tax_code,
                 buyer_address=buyer_address,
                 payment_method=payment_method,
-                subtotal_before_tax=round(total_sub_before_tax),
-                discount_amount=round(total_discount),
+                subtotal_before_tax=sub_vnd,
+                discount_amount=round_vnd(total_discount),
                 vat_rate=config.default_vat_rate,
-                vat_amount=round(total_vat),
+                vat_amount=vat_vnd,
                 total_payment=total_payment,
+                vat_breakdown=build_vat_breakdown(items),
                 amount_in_words=number_to_vietnamese_words(total_payment),
                 note=" | ".join(note_parts),
                 form_layout_config=layout_cfg,

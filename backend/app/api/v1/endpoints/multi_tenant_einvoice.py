@@ -2570,6 +2570,15 @@ def issue_einvoices(
             company_id=doc.seller_company_id,
             action_label="phát hành hóa đơn điện tử",
         )
+        from app.services.einvoice_gateway import (
+            DuplicateInvoiceOrderError,
+            ensure_orders_not_already_invoiced,
+            register_invoice_order_links,
+        )
+        try:
+            ensure_orders_not_already_invoiced(db, dist.id, doc.source_order_numbers)
+        except DuplicateInvoiceOrderError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         try:
             issue_res = provider_impl.issue_invoice(
                 doc=doc,
@@ -2620,6 +2629,11 @@ def issue_einvoices(
         )
         db.add(inv)
         db.flush()
+        try:
+            register_invoice_order_links(db, dist.id, inv.id, doc.source_order_numbers)
+        except DuplicateInvoiceOrderError as exc:
+            db.rollback()
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
         for line in doc.items:
             db.add(
@@ -5647,7 +5661,13 @@ def issue_consolidated_groups_via_intrust(
             items=preview_lines,
         )
 
+        from app.services.einvoice_gateway import (
+            DuplicateInvoiceOrderError,
+            ensure_orders_not_already_invoiced,
+            register_invoice_order_links,
+        )
         try:
+            ensure_orders_not_already_invoiced(db, dist.id, order_nums)
             issue_res = provider_impl.issue_invoice(
                 doc=doc,
                 config=cfg,
@@ -5694,6 +5714,7 @@ def issue_consolidated_groups_via_intrust(
             )
             db.add(inv)
             db.flush()
+            register_invoice_order_links(db, dist.id, inv.id, order_nums)
             for line in preview_lines:
                 db.add(
                     IssuedInvoiceItem(
@@ -5724,6 +5745,16 @@ def issue_consolidated_groups_via_intrust(
                     "invoice_number": inv.invoice_number,
                     "provider_status": inv.provider_status,
                     "link_pdf_file": inv.link_pdf_file,
+                }
+            )
+        except DuplicateInvoiceOrderError as exc:
+            db.rollback()
+            results.append(
+                {
+                    "group_key": grp["group_key"],
+                    "buyer_name": doc.buyer_name,
+                    "success": False,
+                    "error": str(exc),
                 }
             )
         except IntrustEInvoiceError as exc:

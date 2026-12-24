@@ -4506,6 +4506,7 @@ class DmsConsolidationExportRequest(BaseModel):
     exclude_invoiced: bool = True
     only_delivered: bool | None = None
     allow_missing_tax_as_retail: bool = False
+    exclude_shortage_items: bool = False
     group_keys: list[str] = Field(min_length=1)
     provider: str = "VIETTEL"  # VIETTEL | MISA | VNPT | EASYINVOICE
     custom_note: str = ""
@@ -4524,6 +4525,7 @@ def preview_dms_invoice_consolidation(
     exclude_invoiced: bool = Query(default=True),
     only_delivered: bool | None = Query(default=None),
     allow_missing_tax_as_retail: bool = Query(default=False),
+    exclude_shortage_items: bool = Query(default=False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -4550,6 +4552,7 @@ def preview_dms_invoice_consolidation(
         exclude_invoiced=exclude_invoiced,
         only_delivered=only_delivered,
         allow_missing_tax_as_retail=allow_missing_tax_as_retail,
+        exclude_shortage_items=exclude_shortage_items,
     )
     data["supported_providers"] = list(SUPPORTED_PROVIDERS.values())
     return data
@@ -4700,6 +4703,7 @@ def export_dms_consolidated_invoices_batch(
         exclude_invoiced=False,
         only_delivered=payload.only_delivered,
         allow_missing_tax_as_retail=payload.allow_missing_tax_as_retail,
+        exclude_shortage_items=payload.exclude_shortage_items,
     )
 
     wanted_keys = set(payload.group_keys)
@@ -4721,6 +4725,7 @@ def export_dms_consolidated_invoices_batch(
         db,
         candidate_groups,
         distributor_id=effective_dist_id,
+        exclude_shortage_items=payload.exclude_shortage_items,
     )
 
     batch_id = _uuid.uuid4().hex[:16].upper()
@@ -4774,15 +4779,29 @@ def export_dms_consolidated_invoices_batch(
         has_file = True
 
     # 2. Ghi nhận IssuedInvoice cho các nhóm XUẤT EXCEL THÀNH CÔNG
+    excluded_items_total = 0
+    retail_m_exported_count = 0
     for idx, grp in enumerate(eligible_groups, start=1):
         ord_nums = list(grp.get("order_numbers") or [])
         cust_codes = list(grp.get("customer_codes") or [])
         suppliers = list(grp.get("suppliers") or [])
+        is_retail_m = bool(grp.get("use_retail_m_template"))
+        if is_retail_m:
+            retail_m_exported_count += 1
+        excluded_items_total += int(grp.get("excluded_item_count") or 0)
+        tpl_code = str(grp.get("retail_m_template_code") or "1/001") if is_retail_m else "1/001"
+        series_code = str(grp.get("retail_m_series") or "1C26M") if is_retail_m else "EXCEL"
+        base_note = payload.custom_note.strip() or f"Xuất Excel mẫu {prov_code} (Lô {batch_id})"
+        if is_retail_m:
+            base_note = f"[Mẫu M - Bán lẻ] {base_note}"
+        if int(grp.get("excluded_item_count") or 0) > 0:
+            base_note = f"{base_note} | Đã loại {int(grp['excluded_item_count'])} dòng SP thiếu TT/tồn thuế"
         inv_rec = IssuedInvoice(
             distributor_id=write_dist_id,
+            invoice_config_id=grp.get("retail_m_config_id") if is_retail_m else None,
             provider=prov_code,
-            invoice_template_code="1/001",
-            invoice_series="EXCEL",
+            invoice_template_code=tpl_code,
+            invoice_series=series_code,
             invoice_number=f"XL-{batch_id[:6]}-{idx:03d}",
             transaction_id=batch_id,
             status="ISSUED",
@@ -4804,7 +4823,7 @@ def export_dms_consolidated_invoices_batch(
             vat_rate=float(payload.default_vat_rate),
             vat_amount=round(float(grp.get("vat_amount") or 0.0), 2),
             total_payment=round(float(grp.get("total_payment") or 0.0), 2),
-            note=payload.custom_note.strip() or f"Xuất Excel mẫu {prov_code} (Lô {batch_id})",
+            note=base_note,
             issued_by=getattr(current_user, "username", None),
             issued_at=now_utc,
         )
@@ -4895,6 +4914,8 @@ def export_dms_consolidated_invoices_batch(
         "provider": prov_code,
         "exported_count": len(eligible_groups),
         "cancelled_count": len(shortage_groups),
+        "excluded_items_total": excluded_items_total,
+        "retail_m_exported_count": retail_m_exported_count,
         "exported_total_payment": round(exported_total_payment, 2),
         "cancelled_total_payment": round(cancelled_total_payment, 2),
         "exported_group_keys": exported_group_keys,
@@ -5635,6 +5656,7 @@ class DmsConsolidationIntrustIssueRequest(BaseModel):
     exclude_invoiced: bool = True
     only_delivered: bool | None = None
     allow_missing_tax_as_retail: bool = False
+    exclude_shortage_items: bool = False
     group_keys: list[str] = Field(min_length=1)
     invoice_config_id: int | None = None
     publish_immediately: bool = False
@@ -5672,7 +5694,11 @@ def issue_consolidated_groups_via_intrust(
         PreviewInvoiceLine,
         number_to_vietnamese_words,
     )
-    from app.services.invoice_consolidation import consolidate_dms_orders_for_invoicing
+    from app.services.invoice_consolidation import (
+        allocate_groups_by_tax_stock,
+        consolidate_dms_orders_for_invoicing,
+        resolve_retail_m_invoice_config,
+    )
 
     if payload.from_date > payload.to_date:
         raise HTTPException(status_code=400, detail="Từ ngày không được lớn hơn Đến ngày.")
@@ -5722,6 +5748,8 @@ def issue_consolidated_groups_via_intrust(
         default_vat_rate=payload.default_vat_rate,
         exclude_invoiced=payload.exclude_invoiced,
         only_delivered=payload.only_delivered,
+        allow_missing_tax_as_retail=payload.allow_missing_tax_as_retail,
+        exclude_shortage_items=payload.exclude_shortage_items,
     )
     wanted_keys = set(payload.group_keys)
     selected_groups = [g for g in data["groups"] if g["group_key"] in wanted_keys and g.get("is_valid")]
@@ -5731,13 +5759,38 @@ def issue_consolidated_groups_via_intrust(
             detail="Không tìm thấy nhóm hóa đơn hợp lệ khớp với lựa chọn.",
         )
 
+    retail_m_intrust_cfg = resolve_retail_m_invoice_config(db, dist.id, provider="INTRUST")
+
     provider_impl = IntrustEInvoiceProvider()
     results: list[dict[str, Any]] = []
     issued_count = 0
     failed_count = 0
 
+    if payload.exclude_shortage_items:
+        selected_groups, skipped_shortage = allocate_groups_by_tax_stock(
+            db,
+            selected_groups,
+            distributor_id=effective_dist_id or dist.id,
+            exclude_shortage_items=True,
+        )
+        for skipped_grp, reasons in skipped_shortage:
+            failed_count += 1
+            results.append(
+                {
+                    "group_key": skipped_grp.get("group_key"),
+                    "buyer_name": skipped_grp.get("buyer_name"),
+                    "success": False,
+                    "error": "; ".join(reasons),
+                }
+            )
+
     for grp in selected_groups:
         grp_items = grp.get("items") or []
+        effective_cfg = (
+            retail_m_intrust_cfg
+            if (grp.get("use_retail_m_template") and retail_m_intrust_cfg is not None)
+            else cfg
+        )
         preview_lines: list[PreviewInvoiceLine] = []
         for idx, it in enumerate(grp_items, start=1):
             is_promo = bool(it.get("is_promotion") or str(it.get("item_nature") or "").upper() == "PROMOTION")
@@ -5760,9 +5813,14 @@ def issue_consolidated_groups_via_intrust(
             )
 
         seller_tax = str(grp.get("company_tax_code") or dist.tax_code or "").strip()
-        payment_method = "CK" if grp.get("require_bank_transfer") else (cfg.default_payment_method or "TM/CK")
+        payment_method = "CK" if grp.get("require_bank_transfer") else (effective_cfg.default_payment_method or "TM/CK")
         total_payment = float(grp.get("total_payment") or 0.0)
         order_nums = [str(o) for o in (grp.get("order_numbers") or [])]
+        doc_note = payload.custom_note.strip()
+        if grp.get("use_retail_m_template"):
+            doc_note = f"[Mẫu M - Bán lẻ] {doc_note}".strip()
+        if int(grp.get("excluded_item_count") or 0) > 0:
+            doc_note = f"{doc_note} | Đã loại {int(grp['excluded_item_count'])} dòng SP thiếu TT/tồn thuế".strip(" |")
 
         doc = PreviewInvoiceDocument(
             distributor_id=dist.id,
@@ -5772,12 +5830,12 @@ def issue_consolidated_groups_via_intrust(
             seller_tax_code=seller_tax,
             seller_address=dist.address or "",
             seller_phone=dist.phone or "",
-            seller_bank_account=cfg.seller_bank_account or "",
-            seller_bank_name=cfg.seller_bank_name or "",
-            invoice_config_id=cfg.id,
+            seller_bank_account=effective_cfg.seller_bank_account or "",
+            seller_bank_name=effective_cfg.seller_bank_name or "",
+            invoice_config_id=effective_cfg.id,
             provider="INTRUST",
-            invoice_template_code=cfg.invoice_template_code,
-            invoice_series=cfg.invoice_series,
+            invoice_template_code=effective_cfg.invoice_template_code,
+            invoice_series=effective_cfg.invoice_series,
             supplier_code=",".join(grp.get("suppliers") or []) or "DMS",
             source_order_numbers=order_nums,
             buyer_code=",".join(grp.get("customer_codes") or [])[:80],
@@ -5793,7 +5851,7 @@ def issue_consolidated_groups_via_intrust(
             vat_amount=float(grp.get("vat_amount") or 0.0),
             total_payment=total_payment,
             amount_in_words=number_to_vietnamese_words(total_payment),
-            note=payload.custom_note.strip(),
+            note=doc_note,
             items=preview_lines,
         )
 
@@ -5806,17 +5864,17 @@ def issue_consolidated_groups_via_intrust(
             ensure_orders_not_already_invoiced(db, dist.id, order_nums)
             issue_res = provider_impl.issue_invoice(
                 doc=doc,
-                config=cfg,
+                config=effective_cfg,
                 publish_immediately=payload.publish_immediately,
             )
             inv = IssuedInvoice(
                 distributor_id=dist.id,
-                invoice_config_id=cfg.id,
+                invoice_config_id=effective_cfg.id,
                 seller_company_id=doc.seller_company_id,
                 seller_tax_code=seller_tax,
                 provider="INTRUST",
-                invoice_template_code=issue_res.get("invoice_template_code") or cfg.invoice_template_code,
-                invoice_series=issue_res.get("invoice_series") or cfg.invoice_series,
+                invoice_template_code=issue_res.get("invoice_template_code") or effective_cfg.invoice_template_code,
+                invoice_series=issue_res.get("invoice_series") or effective_cfg.invoice_series,
                 invoice_number=issue_res.get("invoice_number"),
                 tax_authority_code=issue_res.get("tax_authority_code"),
                 transaction_id=issue_res.get("transaction_id"),

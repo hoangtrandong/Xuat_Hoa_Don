@@ -42,6 +42,9 @@ interface ConsolidatedItem {
   unit_name: string;
   is_promo: boolean;
   is_registered: boolean;
+  is_missing_info?: boolean;
+  will_be_excluded?: boolean;
+  exclude_reason?: string | null;
   quantity: number;
   unit_price: number;
   discount_amount: number;
@@ -67,6 +70,14 @@ interface ConsolidatedGroup {
   warnings?: string[];
   missing_flags: string[];
   is_no_invoice_retail?: boolean;
+  use_retail_m_template?: boolean;
+  retail_template_label?: string | null;
+  retail_m_config_id?: number | null;
+  retail_m_template_code?: string | null;
+  retail_m_series?: string | null;
+  retail_m_configured?: boolean;
+  eligible_item_count?: number;
+  excluded_item_count?: number;
   require_bank_transfer?: boolean;
   export_status?: "PENDING" | "EXPORTED" | "CANCELLED_TAX_STOCK";
   export_invoice_id?: number | null;
@@ -229,6 +240,7 @@ export default function DmsInvoiceConsolidationPanel({
   const [vatRate, setVatRate] = useState<number>(8);
   const [excludeInvoiced, setExcludeInvoiced] = useState<boolean>(false);
   const [allowMissingTaxAsRetail, setAllowMissingTaxAsRetail] = useState<boolean>(false);
+  const [excludeShortageItems, setExcludeShortageItems] = useState<boolean>(false);
   const [deliveryFilterMode, setDeliveryFilterMode] = useState<"AUTO" | "DELIVERED" | "ALL">("AUTO");
   const [validityFilter, setValidityFilter] = useState<"ALL" | "VALID" | "INVALID">("ALL");
   const [exportStatusFilter, setExportStatusFilter] = useState<
@@ -308,6 +320,7 @@ export default function DmsInvoiceConsolidationPanel({
         default_vat_rate: String(vatRate),
         exclude_invoiced: String(excludeInvoiced),
         allow_missing_tax_as_retail: String(allowMissingTaxAsRetail),
+        exclude_shortage_items: String(excludeShortageItems),
       });
       if (distributorId !== null) params.set("distributor_id", String(distributorId));
       if (companyId !== "ALL") params.set("company_id", companyId);
@@ -333,7 +346,7 @@ export default function DmsInvoiceConsolidationPanel({
     } finally {
       setLoading(false);
     }
-  }, [fromDate, toDate, dateField, vatRate, excludeInvoiced, allowMissingTaxAsRetail, deliveryFilterMode, distributorId, companyId, supplierCode]);
+  }, [fromDate, toDate, dateField, vatRate, excludeInvoiced, allowMissingTaxAsRetail, excludeShortageItems, deliveryFilterMode, distributorId, companyId, supplierCode]);
 
   useEffect(() => {
     void fetchConsolidation();
@@ -492,6 +505,7 @@ export default function DmsInvoiceConsolidationPanel({
           default_vat_rate: vatRate,
           exclude_invoiced: false,
           allow_missing_tax_as_retail: allowMissingTaxAsRetail,
+          exclude_shortage_items: excludeShortageItems,
           only_delivered:
             deliveryFilterMode === "DELIVERED"
               ? true
@@ -511,6 +525,8 @@ export default function DmsInvoiceConsolidationPanel({
 
       const exportedCount = Number(result.exported_count || 0);
       const cancelledCount = Number(result.cancelled_count || 0);
+      const excludedItemsTotal = Number(result.excluded_items_total || 0);
+      const retailMCount = Number(result.retail_m_exported_count || 0);
       const batchId = String(result.batch_id || "");
 
       if (result.has_file && batchId) {
@@ -551,6 +567,12 @@ export default function DmsInvoiceConsolidationPanel({
         summaryParts.push(
           `Đã xuất Excel thành công ${exportedCount} hóa đơn (${formatNumber(Number(result.exported_total_payment || 0))}) → trạng thái "Đã xuất hóa đơn"`,
         );
+      }
+      if (retailMCount > 0) {
+        summaryParts.push(`trong đó ${retailMCount} HĐ xuất theo Mẫu bán lẻ Mẫu M`);
+      }
+      if (excludedItemsTotal > 0) {
+        summaryParts.push(`đã loại bỏ ${excludedItemsTotal} dòng SP thiếu thông tin / thiếu tồn thuế`);
       }
       if (cancelledCount > 0) {
         summaryParts.push(
@@ -621,6 +643,8 @@ export default function DmsInvoiceConsolidationPanel({
         supplier_code: supplierCode !== "ALL" ? supplierCode : null,
         default_vat_rate: vatRate,
         exclude_invoiced: excludeInvoiced,
+        allow_missing_tax_as_retail: allowMissingTaxAsRetail,
+        exclude_shortage_items: excludeShortageItems,
         only_delivered:
           deliveryFilterMode === "DELIVERED"
             ? true
@@ -839,7 +863,17 @@ export default function DmsInvoiceConsolidationPanel({
               }}
               className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
             />
-            Cho phép xuất KH <strong>Chưa ĐK / Thiếu MST-CCCD</strong> (Khách không lấy HĐ)
+            Cho phép xuất KH <strong>Chưa ĐK / Thiếu MST-CCCD</strong> theo{" "}
+            <strong>Mẫu bán lẻ Mẫu M</strong>
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={excludeShortageItems}
+              onChange={(e) => setExcludeShortageItems(e.target.checked)}
+              className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+            />
+            <strong>Loại bỏ SP thiếu thông tin / thiếu tồn thuế</strong> (vẫn xuất các SP còn lại)
           </label>
           <div className="flex items-center gap-2">
             <span className="text-slate-500 flex items-center gap-1">
@@ -1352,12 +1386,22 @@ export default function DmsInvoiceConsolidationPanel({
                                 CCCD: {grp.buyer_citizen_id}
                               </span>
                             ) : grp.is_no_invoice_retail ? (
-                              <span className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                                Khách không lấy HĐ (không MST/CCCD)
-                              </span>
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="inline-flex items-center rounded border border-purple-300 bg-purple-50 px-1.5 py-0.5 text-[10px] font-bold text-purple-800">
+                                  Mẫu M ({grp.retail_m_series || "1C26M"})
+                                </span>
+                                <span className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                  KH thiếu thông tin (Bán lẻ)
+                                </span>
+                              </div>
                             ) : (
                               <span className="text-[10px] text-red-600 font-semibold">
                                 Thiếu MST / CCCD
+                              </span>
+                            )}
+                            {(grp.excluded_item_count || 0) > 0 && (
+                              <span className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                Sẽ loại {grp.excluded_item_count} SP thiếu TT/tồn
                               </span>
                             )}
                           </div>
@@ -1868,7 +1912,9 @@ export default function DmsInvoiceConsolidationPanel({
                           : "text-slate-400 shrink-0"
                       }
                     />
-                    Thiếu tồn thuế → Đã hủy
+                    {excludeShortageItems
+                      ? "Loại bỏ SP thiếu tồn → Vẫn xuất"
+                      : "Thiếu tồn thuế → Đã hủy"}
                   </div>
                   <p className="mt-0.5 text-sm font-bold">
                     {selectedShortageGroups.length} hóa đơn{" "}
@@ -1878,11 +1924,26 @@ export default function DmsInvoiceConsolidationPanel({
                   </p>
                   <p className="text-[10px] mt-0.5 opacity-90">
                     {selectedShortageGroups.length > 0
-                      ? 'Không đưa vào Excel, chuyển trạng thái "Đã hủy" (có thể Khôi phục khi có tồn).'
+                      ? excludeShortageItems
+                        ? "Chỉ loại bỏ các dòng SP thiếu thông tin / thiếu tồn thuế, giữ lại & xuất các SP còn lại."
+                        : 'Không đưa vào Excel, chuyển trạng thái "Đã hủy" (có thể Khôi phục khi có tồn).'
                       : "Tất cả hóa đơn đã chọn đều đảm bảo tồn kho thuế."}
                   </p>
                 </div>
               </div>
+
+              <label className="flex items-start gap-2 rounded border border-amber-300 bg-amber-50/70 px-2.5 py-2 text-xs text-amber-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={excludeShortageItems}
+                  onChange={(e) => setExcludeShortageItems(e.target.checked)}
+                  className="mt-0.5 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                />
+                <span>
+                  <strong>Loại bỏ sản phẩm thiếu thông tin / thiếu tồn kho thuế</strong> và vẫn xuất
+                  hóa đơn cho các sản phẩm còn lại (tự tính lại tiền hàng &amp; thuế GTGT).
+                </span>
+              </label>
 
               {selectedShortageGroups.length > 0 && (
                 <div className="max-h-28 overflow-y-auto rounded border border-red-200 bg-red-50/50 px-2.5 py-1.5 text-[10px] text-red-800 space-y-1">
@@ -1988,6 +2049,8 @@ export default function DmsInvoiceConsolidationPanel({
                   {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
                   {exporting
                     ? "Đang xử lý & tạo file..."
+                    : excludeShortageItems
+                    ? `Xuất ${selectedGroups.length} HĐ mẫu ${provider} (loại SP thiếu tồn)`
                     : selectedReadyGroups.length > 0
                     ? `Xuất ${selectedReadyGroups.length} HĐ mẫu ${provider}`
                     : `Chốt Đã hủy (${selectedShortageGroups.length} HĐ thiếu tồn)`}

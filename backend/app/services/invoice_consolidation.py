@@ -155,6 +155,57 @@ def resolve_invoice_item_presentation(
     }
 
 
+def resolve_retail_m_invoice_config(
+    db: Session,
+    distributor_id: int | None,
+    provider: str | None = None,
+) -> Any | None:
+    """Tìm cấu hình Hóa đơn điện tử dành riêng cho Mẫu bán lẻ Mẫu M (KH thiếu thông tin).
+
+    Quy tắc nhận diện (ưu tiên theo thứ tự):
+    1. `form_layout_config.is_retail_m_template == True`
+    2. Ký hiệu hóa đơn (`invoice_series`) mang ký tự loại Mẫu M (TT78: VD `1C26MAA`, `C26MAA`, `K26M...`)
+    3. Tên cấu hình (`config_name`) có chứa "MẪU M" / "MAU M"
+    """
+    import re
+    from app.models.multi_tenant_invoice import DistributorInvoiceConfig
+
+    stmt = select(DistributorInvoiceConfig).where(DistributorInvoiceConfig.status == "active")
+    if distributor_id is not None:
+        stmt = stmt.where(DistributorInvoiceConfig.distributor_id == distributor_id)
+    configs = list(db.scalars(stmt.order_by(DistributorInvoiceConfig.id.asc())).all())
+    if not configs:
+        return None
+
+    prov_upper = (provider or "").strip().upper()
+    retail_m_series_re = re.compile(r"^[1-6]?[CK]\d{2}M", re.IGNORECASE)
+
+    def _is_retail_m(cfg: DistributorInvoiceConfig) -> tuple[bool, int]:
+        layout = cfg.form_layout_config if isinstance(cfg.form_layout_config, dict) else {}
+        if layout.get("is_retail_m_template") is True:
+            return True, 1
+        series = (cfg.invoice_series or "").strip()
+        if series and retail_m_series_re.match(series):
+            return True, 2
+        name_upper = (cfg.config_name or "").strip().upper()
+        if "MẪU M" in name_upper or "MAU M" in name_upper:
+            return True, 3
+        return False, 99
+
+    candidates: list[tuple[int, int, DistributorInvoiceConfig]] = []
+    for cfg in configs:
+        matched, prio = _is_retail_m(cfg)
+        if not matched:
+            continue
+        prov_rank = 0 if (prov_upper and (cfg.provider or "").strip().upper() == prov_upper) else 1
+        candidates.append((prov_rank, prio, cfg))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: (x[0], x[1], x[2].id))
+    return candidates[0][2]
+
+
 def consolidate_dms_orders_for_invoicing(
     db: Session,
     *,
@@ -168,6 +219,7 @@ def consolidate_dms_orders_for_invoicing(
     exclude_invoiced: bool = True,
     only_delivered: bool | None = None,
     allow_missing_tax_as_retail: bool = False,
+    exclude_shortage_items: bool = False,
 ) -> dict[str, Any]:
     """Tổng hợp & gom đơn hàng DMS theo ngày thành các nhóm hóa đơn dự kiến.
 
@@ -1179,6 +1231,7 @@ def consolidate_dms_orders_for_invoicing(
     tax_inv_snapshot = compute_tax_inventory_by_mst(db, distributor_id=distributor_id, page_size=0)
     tax_balance_lookup: dict[tuple[str, str], float] = dict(tax_inv_snapshot["balance_lookup"])
     sku_positive_by_mst: dict[str, list[dict[str, Any]]] = tax_inv_snapshot["sku_positive_by_mst"]
+    retail_m_cfg = resolve_retail_m_invoice_config(db, distributor_id)
 
     result_groups: list[dict[str, Any]] = []
     valid_count = 0
@@ -1254,34 +1307,59 @@ def consolidate_dms_orders_for_invoicing(
             validation_errors.append(
                 f"Đang đăng ký đồng thời cả MST và CCCD (chỉ được giữ 1 trong 2) cho: {codes_str}"
             )
+        product_validation_errors: list[str] = []
         if grp["missing_invoice_products"]:
             missing_flags.append("INVOICE_PRODUCT")
             prods_str = ", ".join(
                 f"{code} ({name})" for code, name in sorted(grp["missing_invoice_products"].items())
             )
-            validation_errors.append(
-                f"Mã SP DMS chưa gán Mã SP xuất hóa đơn (vui lòng gán tại Danh sách mã SP DMS trước khi xuất): {prods_str}"
-            )
+            msg = f"Mã SP DMS chưa gán Mã SP xuất hóa đơn (vui lòng gán tại Danh sách mã SP DMS trước khi xuất): {prods_str}"
+            if exclude_shortage_items:
+                grp["warnings"].add(f"[Sẽ loại bỏ khi xuất] {msg}")
+            else:
+                product_validation_errors.append(msg)
         if grp["missing_invoice_units"]:
             missing_flags.append("INVOICE_UNIT")
-            validation_errors.append(
+            msg = (
                 "Mã SP xuất hóa đơn chưa khai báo đơn vị tính trong danh mục: "
                 + ", ".join(sorted(grp["missing_invoice_units"]))
             )
+            if exclude_shortage_items:
+                grp["warnings"].add(f"[Sẽ loại bỏ khi xuất] {msg}")
+            else:
+                product_validation_errors.append(msg)
         if grp["missing_vat_rates"]:
             missing_flags.append("VAT_RATE")
-            validation_errors.append(
+            msg = (
                 "Sản phẩm chưa khai báo thuế suất VAT trong danh mục (không dùng thuế suất mặc định): "
                 + ", ".join(sorted(grp["missing_vat_rates"]))
             )
+            if exclude_shortage_items:
+                grp["warnings"].add(f"[Sẽ loại bỏ khi xuất] {msg}")
+            else:
+                product_validation_errors.append(msg)
         if grp["missing_products"]:
             missing_flags.append("PRODUCT")
             prods_str = ", ".join(
                 f"{code} ({name})" for code, name in sorted(grp["missing_products"].items())
             )
-            validation_errors.append(
-                f"Sản phẩm chưa đăng ký trong danh mục sản phẩm: {prods_str}"
-            )
+            msg = f"Sản phẩm chưa đăng ký trong danh mục sản phẩm: {prods_str}"
+            if exclude_shortage_items:
+                grp["warnings"].add(f"[Sẽ loại bỏ khi xuất] {msg}")
+            else:
+                product_validation_errors.append(msg)
+        validation_errors.extend(product_validation_errors)
+
+        use_retail_m_template = bool(is_no_invoice_retail)
+        if use_retail_m_template:
+            if retail_m_cfg is None:
+                grp["warnings"].add(
+                    "KH thiếu thông tin sẽ xuất theo Mẫu bán lẻ Mẫu M (mặc định 1/001 - 1C26M; khuyến nghị tạo cấu hình ký hiệu Mẫu M trong Cấu hình HĐĐT)."
+                )
+            else:
+                grp["warnings"].add(
+                    f"KH thiếu thông tin → tự động định tuyến sang Mẫu bán lẻ Mẫu M ({retail_m_cfg.invoice_template_code} - {retail_m_cfg.invoice_series})."
+                )
 
         # Xác định trạng thái xuất HĐ hiện tại của nhóm (PENDING | EXPORTED | CANCELLED_TAX_STOCK)
         ord_nums = sorted(grp["order_numbers"])
@@ -1362,6 +1440,13 @@ def consolidate_dms_orders_for_invoicing(
         grp_before_tax = 0.0
         grp_vat = 0.0
         grp_payment = 0.0
+        eligible_items_preview_count = 0
+        excluded_items_preview_count = 0
+        missing_inv_prod_keys = {k.strip().upper() for k in grp["missing_invoice_products"].keys()}
+        missing_unit_keys = {k.strip().upper() for k in grp["missing_invoice_units"]}
+        missing_vat_keys = {k.strip().upper() for k in grp["missing_vat_rates"]}
+        missing_prod_keys = {k.strip().upper() for k in grp["missing_products"].keys()}
+
         for idx, it in enumerate(sorted_items_raw, start=1):
             qty = round(float(it["quantity"]), 4)
             src_qty = round(float(it.get("source_quantity", qty)), 4)
@@ -1377,6 +1462,7 @@ def consolidate_dms_orders_for_invoicing(
                 )
 
             inv_sku_upper = (it["product_code"] or it.get("source_product_code") or "").strip().upper()
+            src_sku_upper = (it.get("source_product_code") or it["product_code"] or "").strip().upper()
             sku_key = (comp_mst, inv_sku_upper)
             tax_balance_qty: float | None = (
                 sku_avail_snapshot.get(sku_key)
@@ -1384,6 +1470,25 @@ def consolidate_dms_orders_for_invoicing(
                 else None
             )
             is_tax_negative = sku_key in shortage_keys
+            is_missing_info = (
+                (not it.get("is_registered", True))
+                or (src_sku_upper in missing_inv_prod_keys)
+                or (inv_sku_upper in missing_unit_keys)
+                or (inv_sku_upper in missing_vat_keys)
+                or (src_sku_upper in missing_prod_keys)
+                or (inv_sku_upper in missing_prod_keys)
+            )
+            will_be_excluded = bool(exclude_shortage_items and (is_missing_info or is_tax_negative))
+            exclude_reason: str | None = None
+            if is_missing_info:
+                exclude_reason = "SP thiếu thông tin đăng ký / chưa gán SP XHĐ / thiếu ĐVT hoặc VAT"
+            elif is_tax_negative:
+                exclude_reason = "SP thiếu tồn kho thuế"
+
+            if will_be_excluded:
+                excluded_items_preview_count += 1
+            else:
+                eligible_items_preview_count += 1
 
             items_list.append(
                 {
@@ -1398,6 +1503,9 @@ def consolidate_dms_orders_for_invoicing(
                     "is_converted": bool(it.get("is_converted")),
                     "is_promo": it["is_promo"],
                     "is_registered": it["is_registered"],
+                    "is_missing_info": is_missing_info,
+                    "will_be_excluded": will_be_excluded,
+                    "exclude_reason": exclude_reason if will_be_excluded else None,
                     "quantity": qty,
                     "unit_price": unit_price,
                     "discount_amount": round(float(it["discount_amount"]), 2),
@@ -1418,6 +1526,12 @@ def consolidate_dms_orders_for_invoicing(
 
         if not items_list:
             continue
+
+        if exclude_shortage_items and is_valid and eligible_items_preview_count == 0:
+            is_valid = False
+            validation_errors.append(
+                "Tất cả sản phẩm trong nhóm đều thiếu thông tin hoặc thiếu tồn kho thuế nên không còn dòng nào để xuất."
+            )
 
         if is_valid:
             valid_count += 1
@@ -1453,6 +1567,22 @@ def consolidate_dms_orders_for_invoicing(
                 "warnings": sorted(grp["warnings"]),
                 "missing_flags": missing_flags,
                 "is_no_invoice_retail": is_no_invoice_retail,
+                "use_retail_m_template": use_retail_m_template,
+                "retail_template_label": "Mẫu M (Bán lẻ)" if use_retail_m_template else None,
+                "retail_m_config_id": retail_m_cfg.id if (use_retail_m_template and retail_m_cfg) else None,
+                "retail_m_template_code": (
+                    retail_m_cfg.invoice_template_code
+                    if (use_retail_m_template and retail_m_cfg)
+                    else ("1/001" if use_retail_m_template else None)
+                ),
+                "retail_m_series": (
+                    retail_m_cfg.invoice_series
+                    if (use_retail_m_template and retail_m_cfg)
+                    else ("1C26M" if use_retail_m_template else None)
+                ),
+                "retail_m_configured": retail_m_cfg is not None,
+                "eligible_item_count": eligible_items_preview_count,
+                "excluded_item_count": excluded_items_preview_count,
                 "require_bank_transfer": require_bank_transfer,
                 "export_status": export_status,
                 "export_invoice_id": matched_export_meta["export_invoice_id"] if matched_export_meta else None,
@@ -1864,6 +1994,9 @@ def _build_standard_xlsx(
     for group_idx, grp in enumerate(groups, start=1):
         buyer_code = ", ".join(grp["customer_codes"])
         note_parts = []
+        if grp.get("use_retail_m_template"):
+            series_hint = grp.get("retail_m_series") or "1C26M"
+            note_parts.append(f"Mẫu bán lẻ Mẫu M ({series_hint})")
         if custom_note.strip():
             note_parts.append(custom_note.strip())
         if grp["order_numbers"]:
@@ -1990,12 +2123,20 @@ def allocate_groups_by_tax_stock(
     db: Session,
     groups: list[dict[str, Any]],
     distributor_id: int | None = None,
+    exclude_shortage_items: bool = False,
 ) -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], list[str]]]]:
     """Phân loại các nhóm hóa đơn hợp lệ theo tồn kho thuế khả dụng (Two-Phase Check, FIFO).
 
+    Khi `exclude_shortage_items=False` (mặc định - All-or-Nothing):
+        - Nhóm thiếu bất kỳ SKU nào sẽ bị loại toàn bộ sang `shortage_groups`.
+    Khi `exclude_shortage_items=True` (Loại bỏ từng dòng SP thiếu thông tin / thiếu tồn thuế):
+        - Chỉ loại bỏ các dòng sản phẩm thiếu thông tin hoặc không đủ tồn kho thuế,
+          giữ lại các sản phẩm đủ điều kiện & đủ tồn, tính lại tiền hàng / VAT / tổng thanh toán
+          và vẫn xuất hóa đơn bình thường (chỉ chuyển `shortage_groups` nếu không còn dòng nào).
+
     Trả về:
-        - eligible_groups: Các nhóm đảm bảo đủ tồn kho thuế cho toàn bộ SKU (sẽ xuất vào Excel).
-        - shortage_groups: Danh sách tuple (group, reasons) bị thiếu tồn kho thuế (sẽ chuyển Đã hủy).
+        - eligible_groups: Các nhóm đủ điều kiện xuất hóa đơn.
+        - shortage_groups: Danh sách tuple (group, reasons) không thể xuất (sẽ chuyển Đã hủy).
     """
     from app.services.tax_inventory_service import compute_tax_inventory_by_mst
 
@@ -2022,6 +2163,95 @@ def allocate_groups_by_tax_stock(
 
     for grp in ordered:
         comp_mst = (grp.get("company_tax_code") or "").strip()
+
+        if exclude_shortage_items:
+            kept_items: list[dict[str, Any]] = []
+            excluded_items: list[dict[str, Any]] = []
+            excluded_reasons: list[str] = []
+
+            for it in grp.get("items") or []:
+                inv_sku_upper = (
+                    (it.get("product_code") or it.get("source_product_code") or "").strip().upper()
+                )
+                qty_val = round(float(it.get("quantity") or 0.0), 4)
+                unit_name = str(it.get("unit_name") or "")
+
+                if it.get("is_missing_info") or not it.get("is_registered", True):
+                    reason = (
+                        f"Loại SP {inv_sku_upper or it.get('product_name', '?')}: "
+                        f"thiếu thông tin đăng ký / chưa gán SP XHĐ."
+                    )
+                    excluded_reasons.append(reason)
+                    excluded_items.append(
+                        {
+                            "product_code": it.get("product_code") or it.get("source_product_code") or "",
+                            "product_name": it.get("product_name") or "",
+                            "quantity": qty_val,
+                            "unit_name": unit_name,
+                            "reason": reason,
+                        }
+                    )
+                    continue
+
+                if comp_mst and inv_sku_upper and qty_val > 0:
+                    sku_key = (comp_mst, inv_sku_upper)
+                    avail_qty = round(float(tax_balance_lookup.get(sku_key, 0.0)), 4)
+                    projected = round(avail_qty - qty_val, 4)
+                    if projected < -1e-6:
+                        others = [
+                            f"{x['tax_code']} (+{_fmt_qty(x['balance_qty'])})"
+                            for x in sku_positive_by_mst.get(inv_sku_upper, [])
+                            if x["tax_code"] != comp_mst
+                        ]
+                        other_hint = f" | MST khác đang tồn: {', '.join(others[:2])}" if others else ""
+                        reason = (
+                            f"Loại SP thiếu tồn thuế MST {comp_mst} - SP {inv_sku_upper}: "
+                            f"tồn {_fmt_qty(avail_qty)}, cần {_fmt_qty(qty_val)} {unit_name} "
+                            f"(thiếu {_fmt_qty(abs(projected))}){other_hint}"
+                        )
+                        excluded_reasons.append(reason)
+                        excluded_items.append(
+                            {
+                                "product_code": inv_sku_upper,
+                                "product_name": it.get("product_name") or "",
+                                "quantity": qty_val,
+                                "unit_name": unit_name,
+                                "reason": reason,
+                            }
+                        )
+                        continue
+                    tax_balance_lookup[sku_key] = projected
+
+                kept_copy = dict(it)
+                kept_copy["line_number"] = len(kept_items) + 1
+                kept_items.append(kept_copy)
+
+            if not kept_items:
+                shortage.append(
+                    (
+                        grp,
+                        excluded_reasons
+                        or ["Không còn sản phẩm đủ thông tin / đủ tồn kho thuế để xuất hóa đơn."],
+                    )
+                )
+                continue
+
+            new_before_tax = round(sum(float(x.get("amount_before_tax") or 0.0) for x in kept_items), 2)
+            new_vat = round(sum(float(x.get("vat_amount") or 0.0) for x in kept_items), 2)
+            new_total = round(sum(float(x.get("total_amount") or 0.0) for x in kept_items), 2)
+            updated_grp = dict(grp)
+            updated_grp["items"] = kept_items
+            updated_grp["item_count"] = len(kept_items)
+            updated_grp["subtotal_before_tax"] = new_before_tax
+            updated_grp["vat_amount"] = new_vat
+            updated_grp["total_payment"] = new_total
+            updated_grp["require_bank_transfer"] = new_total >= 20_000_000.0
+            updated_grp["excluded_items"] = excluded_items
+            updated_grp["excluded_item_count"] = len(excluded_items)
+            updated_grp["excluded_item_reasons"] = excluded_reasons
+            eligible.append(updated_grp)
+            continue
+
         group_sku_needed: dict[tuple[str, str], float] = defaultdict(float)
         group_sku_unit: dict[tuple[str, str], str] = {}
 

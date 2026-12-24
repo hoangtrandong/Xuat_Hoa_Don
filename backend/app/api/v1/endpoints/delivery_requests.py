@@ -1022,6 +1022,17 @@ def confirm_borrowed_goods(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    from app.models.employee_borrow import EmployeeBorrowBatch
+    batch_obj = db.get(EmployeeBorrowBatch, batch_id)
+    if batch_obj is not None and getattr(current_user, "distributor_id", None) is not None:
+        for entry in (batch_obj.entries or []):
+            entry_dist = (
+                entry.product.distributor_id
+                if entry.product is not None and entry.product.distributor_id is not None
+                else (entry.employee.distributor_id if entry.employee is not None else None)
+            )
+            if entry_dist is not None:
+                ensure_entity_in_distributor_scope(current_user, entry_dist)
     try:
         batch = borrow_crud.confirm_batch(db, batch_id)
         return {"id": batch.id, "status": batch.status, "posted_at": batch.posted_at}
@@ -1030,7 +1041,22 @@ def confirm_borrowed_goods(
 
 
 @borrow_router.delete("/{batch_id}", status_code=204)
-def cancel_borrowed_goods(batch_id: int, db: Session = Depends(get_db)):
+def cancel_borrowed_goods(
+    batch_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.models.employee_borrow import EmployeeBorrowBatch
+    batch_obj = db.get(EmployeeBorrowBatch, batch_id)
+    if batch_obj is not None and getattr(current_user, "distributor_id", None) is not None:
+        for entry in (batch_obj.entries or []):
+            entry_dist = (
+                entry.product.distributor_id
+                if entry.product is not None and entry.product.distributor_id is not None
+                else (entry.employee.distributor_id if entry.employee is not None else None)
+            )
+            if entry_dist is not None:
+                ensure_entity_in_distributor_scope(current_user, entry_dist)
     try:
         borrow_crud.cancel_batch(db, batch_id)
         return None
@@ -2080,6 +2106,7 @@ def match_bank_statement(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _ensure_request_in_scope(db, request_id, current_user)
     try:
         return crud.match_statements(
             db,
@@ -2101,6 +2128,7 @@ def upload_bank_statement(
     current_user: User = Depends(get_current_user),
 ):
     """Upload an Excel/CSV bank statement and automatically match against orders."""
+    _ensure_request_in_scope(db, request_id, current_user)
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm", ".csv")):
         raise HTTPException(status_code=400, detail="Vui lòng tải lên file Excel hoặc CSV sao kê.")
     try:
@@ -2188,6 +2216,7 @@ def import_settlement_orders_excel(
     current_user: User = Depends(get_current_user),
 ):
     """Import orders from an Excel file (BCTHGH or generic order list) into a delivery trip settlement."""
+    _ensure_request_in_scope(db, request_id, current_user)
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
         raise HTTPException(status_code=400, detail="Vui lòng tải lên file Excel .xlsx hoặc .xlsm.")
     try:
@@ -2217,6 +2246,7 @@ def import_settlement_orders(
     current_user: User = Depends(get_current_user),
 ):
     """Import orders from JSON payload into a delivery trip settlement."""
+    _ensure_request_in_scope(db, request_id, current_user)
     try:
         orders_data = [o.model_dump() for o in payload]
         return crud.import_orders_for_request(
@@ -2238,6 +2268,7 @@ def override_delivery_request_item_allocations(
     current_user: User = Depends(get_current_user),
 ):
     """Override FEFO lot/location allocations for a single item while picking (SUBMITTED/RECEIVED)."""
+    _ensure_request_in_scope(db, request_id, current_user)
     try:
         allocs = payload.get("planned_allocations") or []
         reason = payload.get("reason")
@@ -2265,6 +2296,7 @@ def close_delivery_trip_settlement(
     current_user: User = Depends(get_current_user),
 ):
     """Verify 4-way trip balance and lock settled_at on a completed delivery trip."""
+    _ensure_request_in_scope(db, request_id, current_user)
     body = payload or {}
     try:
         return crud.close_trip_settlement(
@@ -2290,6 +2322,7 @@ def save_order_pod(
     current_user: User = Depends(get_current_user),
 ):
     """Attach captured POD image, customer signature, and GPS coordinates to a delivery order."""
+    _ensure_request_in_scope(db, request_id, current_user)
     try:
         order = db.scalar(
             select(DeliveryRequestOrderModel).where(

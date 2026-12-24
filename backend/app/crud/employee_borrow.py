@@ -36,6 +36,28 @@ def create_posted_batch(
         raise ValueError("File không có dữ liệu đơn Mượn Số.")
 
     now = datetime.utcnow()
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    first_dist_id = None
+    for entry in entries:
+        dp_id = entry.get("product_id")
+        if dp_id:
+            dp = db.get(DistributorProduct, dp_id)
+            if dp and dp.distributor_id is not None:
+                first_dist_id = dp.distributor_id
+                break
+        emp_id = entry.get("employee_id")
+        if emp_id:
+            emp = db.get(Employee, emp_id)
+            if emp and emp.distributor_id is not None:
+                first_dist_id = emp.distributor_id
+                break
+    ensure_period_not_locked(
+        db,
+        now,
+        distributor_id=first_dist_id,
+        action_label="ghi nhận hàng mượn số NVBH",
+    )
     batch = EmployeeBorrowBatch(
         import_hash=import_hash,
         filename=filename[:255],
@@ -130,6 +152,22 @@ def confirm_batch(db: Session, batch_id: int) -> EmployeeBorrowBatch:
         raise ValueError("Lần ghi nhận này đã được xử lý.")
     if not batch.entries:
         raise ValueError("Không có dòng hàng Mượn Số.")
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    batch_dist_id = next(
+        (
+            e.product.distributor_id
+            for e in batch.entries
+            if e.product is not None and e.product.distributor_id is not None
+        ),
+        None,
+    )
+    ensure_period_not_locked(
+        db,
+        batch.created_at or datetime.utcnow(),
+        distributor_id=batch_dist_id,
+        action_label="xác nhận lô hàng mượn số NVBH",
+    )
     batch.status = "POSTED"
     batch.posted_at = datetime.utcnow()
     db.commit()
@@ -144,6 +182,22 @@ def cancel_batch(db: Session, batch_id: int) -> None:
         raise ValueError("Không tìm thấy lần ghi nhận hàng vay mượn.")
     if batch.status != "PENDING":
         raise ValueError("Chỉ có thể hủy bản ghi đang chờ xác nhận.")
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    batch_dist_id = next(
+        (
+            e.product.distributor_id
+            for e in (batch.entries or [])
+            if e.product is not None and e.product.distributor_id is not None
+        ),
+        None,
+    )
+    ensure_period_not_locked(
+        db,
+        batch.created_at or datetime.utcnow(),
+        distributor_id=batch_dist_id,
+        action_label="hủy lô hàng mượn số NVBH",
+    )
     db.delete(batch)
     db.commit()
 

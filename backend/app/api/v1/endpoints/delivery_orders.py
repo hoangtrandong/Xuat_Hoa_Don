@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import ensure_entity_in_distributor_scope, get_current_user, resolve_distributor_scope
 from app.core.database import get_db
-from app.models.inventory import DeliveryOrder
+from app.models.inventory import DeliveryOrder, Warehouse
 from app.models.user import User
 from app.schemas.delivery_order import (
     ApproveVarianceDORequest,
@@ -33,6 +33,31 @@ from app.schemas.delivery_order import (
 from app.services import delivery_order_service as service
 
 router = APIRouter(prefix="/delivery-orders", tags=["delivery-orders"])
+
+
+def _ensure_do_in_scope(db: Session, do_id: int, current_user: User | None) -> None:
+    if current_user is None or not hasattr(current_user, "distributor_id"):
+        return
+    do_obj = db.get(DeliveryOrder, do_id)
+    if do_obj is not None:
+        ensure_entity_in_distributor_scope(current_user, do_obj.distributor_id)
+
+
+def _ensure_dos_in_scope(db: Session, do_ids: list[int] | None, current_user: User | None) -> None:
+    if not do_ids or current_user is None or not hasattr(current_user, "distributor_id"):
+        return
+    for do_id in set(do_ids):
+        do_obj = db.get(DeliveryOrder, do_id)
+        if do_obj is not None:
+            ensure_entity_in_distributor_scope(current_user, do_obj.distributor_id)
+
+
+def _ensure_warehouse_in_scope(db: Session, warehouse_id: int | None, current_user: User | None) -> None:
+    if not warehouse_id or current_user is None or not hasattr(current_user, "distributor_id"):
+        return
+    wh = db.get(Warehouse, warehouse_id)
+    if wh is not None:
+        ensure_entity_in_distributor_scope(current_user, wh.distributor_id)
 
 
 @router.get("", response_model=List[DeliveryOrderOut])
@@ -135,6 +160,7 @@ def merge_delivery_orders(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _ensure_dos_in_scope(db, payload.delivery_order_ids, current_user)
     try:
         return service.merge_delivery_orders(
             db,
@@ -290,6 +316,7 @@ def release_negative_hold_do(
             status_code=403,
             detail="Chỉ Admin hoặc Kế toán mới được phép mở giao Lệnh Âm kho.",
         )
+    _ensure_do_in_scope(db, do_id, current_user)
     try:
         return service.release_negative_hold_do(
             db,
@@ -318,6 +345,7 @@ def approve_variance_do(
             status_code=403,
             detail="Chỉ Admin hoặc Kế toán mới được duyệt/từ chối Lệnh Xuất Dương kho.",
         )
+    _ensure_do_in_scope(db, do_id, current_user)
     try:
         return service.approve_variance_do(
             db,
@@ -342,6 +370,7 @@ def offset_positive_advance_do(
             status_code=403,
             detail="Chỉ Admin hoặc Kế toán mới được thực hiện Bù Dương kho.",
         )
+    _ensure_dos_in_scope(db, [do_id, payload.advance_do_id], current_user)
     try:
         return service.offset_positive_advance_do(
             db,
@@ -365,6 +394,7 @@ def revert_offset_positive_do(
             status_code=403,
             detail="Chỉ Admin hoặc Kế toán mới được hoàn tác Bù Dương kho.",
         )
+    _ensure_do_in_scope(db, do_id, current_user)
     try:
         return service.revert_offset_positive_do(
             db,
@@ -378,8 +408,11 @@ def revert_offset_positive_do(
 @router.post("/preview-dispatch", response_model=DispatchPreviewOut)
 def preview_dispatch_dos(
     payload: DispatchPreviewRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _ensure_dos_in_scope(db, payload.delivery_order_ids, current_user)
+    _ensure_warehouse_in_scope(db, payload.warehouse_id, current_user)
     try:
         return service.preview_dispatch_dos(
             db,
@@ -397,6 +430,8 @@ def dispatch_dos_to_request(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _ensure_dos_in_scope(db, payload.delivery_order_ids, current_user)
+    _ensure_warehouse_in_scope(db, payload.warehouse_id, current_user)
     try:
         return service.dispatch_dos_to_delivery_request(
             db,
@@ -420,6 +455,7 @@ def bulk_assign_employee_to_dos(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _ensure_dos_in_scope(db, payload.delivery_order_ids, current_user)
     try:
         return service.bulk_assign_employee_to_dos(
             db,
@@ -437,6 +473,7 @@ def bulk_cancel_draft_dos(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _ensure_dos_in_scope(db, payload.delivery_order_ids, current_user)
     try:
         return service.bulk_cancel_draft_dos(
             db,

@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -6,8 +7,10 @@ from app.core.database import get_db
 from app.core.auth import ensure_entity_in_distributor_scope, get_current_user, resolve_distributor_scope
 from app.crud import debt_ledger as crud
 from app.models.finance import DeliveryReturn
+from app.models.inventory import DeliveryRequest, DeliveryRequestOrder
 from app.models.user import User
 from app.services import order_replacement_return as replacement_service
+from app.services.accounting_period_service import ensure_period_not_locked
 from app.schemas.debt_ledger import (
     DeliveryReturnCancelRequest,
     DeliveryReturnCreate,
@@ -115,6 +118,20 @@ def create_replacement_return(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    dist_id = getattr(current_user, "distributor_id", None)
+    if payload.old_delivery_request_order_id:
+        dro = db.get(DeliveryRequestOrder, payload.old_delivery_request_order_id)
+        if dro and dro.delivery_request_id:
+            dr = db.get(DeliveryRequest, dro.delivery_request_id)
+            if dr is not None:
+                ensure_entity_in_distributor_scope(current_user, dr.distributor_id)
+                dist_id = dr.distributor_id or dist_id
+    ensure_period_not_locked(
+        db,
+        datetime.utcnow(),
+        distributor_id=dist_id,
+        action_label="tạo phiếu trả hàng đổi đơn",
+    )
     try:
         return replacement_service.create_replacement_return(
             db,
@@ -134,6 +151,18 @@ def create_delivery_return(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    dist_id = getattr(current_user, "distributor_id", None)
+    if payload.delivery_request_id:
+        dr = db.get(DeliveryRequest, payload.delivery_request_id)
+        if dr is not None:
+            ensure_entity_in_distributor_scope(current_user, dr.distributor_id)
+            dist_id = dr.distributor_id or dist_id
+    ensure_period_not_locked(
+        db,
+        datetime.utcnow(),
+        distributor_id=dist_id,
+        action_label="tạo phiếu trả hàng",
+    )
     try:
         return crud.create_delivery_return(
             db,
@@ -164,6 +193,12 @@ def receive_delivery_return(
     if not ret:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiếu trả hàng.")
     ensure_entity_in_distributor_scope(current_user, ret.distributor_id)
+    ensure_period_not_locked(
+        db,
+        ret.created_at or datetime.utcnow(),
+        distributor_id=ret.distributor_id,
+        action_label="nhận hàng trả về kho",
+    )
     try:
         return crud.receive_delivery_return(
             db,
@@ -188,6 +223,12 @@ def cancel_delivery_return(
     if not ret:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiếu trả hàng.")
     ensure_entity_in_distributor_scope(current_user, ret.distributor_id)
+    ensure_period_not_locked(
+        db,
+        ret.created_at or datetime.utcnow(),
+        distributor_id=ret.distributor_id,
+        action_label="hủy phiếu trả hàng",
+    )
     try:
         return crud.cancel_delivery_return(
             db,
@@ -213,6 +254,12 @@ def resolve_damaged_item(
     if not ret:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiếu trả hàng.")
     ensure_entity_in_distributor_scope(current_user, ret.distributor_id)
+    ensure_period_not_locked(
+        db,
+        ret.created_at or datetime.utcnow(),
+        distributor_id=ret.distributor_id,
+        action_label="xử lý đền bù hàng hỏng",
+    )
     try:
         return crud.resolve_damaged_return_item(
             db,

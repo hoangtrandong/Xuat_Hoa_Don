@@ -1531,6 +1531,17 @@ def settle_order_pay(
     if not order:
         raise ValueError("Không tìm thấy đơn hàng trong phiếu xuất.")
 
+    req_for_lock = db.get(DeliveryRequest, request_id)
+    if req_for_lock is not None:
+        from app.services.accounting_period_service import ensure_period_not_locked
+
+        ensure_period_not_locked(
+            db,
+            req_for_lock.completed_at or req_for_lock.created_at or datetime.utcnow(),
+            distributor_id=req_for_lock.distributor_id,
+            action_label="ghi nhận thanh toán/quyết toán đơn giao hàng",
+        )
+
     method_upper = (payment_method or "BANK").upper()
     if method_upper in ("BANK", "DEBT"):
         raise ValueError(
@@ -1595,6 +1606,15 @@ def import_orders_for_request(
     )
     if not req:
         raise ValueError(f"Không tìm thấy yêu cầu xuất kho ID {request_id}.")
+
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    ensure_period_not_locked(
+        db,
+        req.completed_at or req.created_at or datetime.utcnow(),
+        distributor_id=req.distributor_id,
+        action_label="import đơn hàng vào chuyến giao",
+    )
 
     if replace_existing:
         db.query(DeliveryRequestOrder).filter(

@@ -173,6 +173,17 @@ def confirm_offset(db: Session, payload) -> SupplierGoodsDiscrepancyOffset:
     if payload.quantity > min(remaining_quantity(db, shortage), remaining_quantity(db, excess)):
         raise ValueError("Số lượng cân trừ vượt quá số lượng chênh lệch còn lại.")
 
+    from app.models.inventory import Warehouse
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    wh = db.get(Warehouse, shortage.warehouse_id) if shortage.warehouse_id else None
+    ensure_period_not_locked(
+        db,
+        shortage.document_date or _utcnow(),
+        distributor_id=wh.distributor_id if wh else None,
+        action_label="cấn trừ chênh lệch hàng nhà cung cấp",
+    )
+
     sources = db.scalars(select(SupplierGoodsDiscrepancySource).where(
         SupplierGoodsDiscrepancySource.discrepancy_id == excess.id,
         SupplierGoodsDiscrepancySource.released_quantity < SupplierGoodsDiscrepancySource.quantity,

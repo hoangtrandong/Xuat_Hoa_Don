@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.core.auth import get_current_user
+from app.core.auth import ensure_entity_in_distributor_scope, get_current_user, resolve_distributor_scope
 from app.core.database import get_db
 from app.crud import bank_receipt as crud
 from app.crud.bank_receipt import DuplicateBankReceiptError
@@ -38,8 +38,11 @@ def create_bank_receipt(
     current_user: User = Depends(get_current_user),
 ):
     """Tạo phiếu thu tiền chuyển khoản từ ngân hàng."""
+    effective_dist_id = resolve_distributor_scope(current_user, None)
     try:
-        return crud.create_bank_receipt(db, payload, created_by=current_user.username)
+        return crud.create_bank_receipt(
+            db, payload, created_by=current_user.username, distributor_id=effective_dist_id
+        )
     except DuplicateBankReceiptError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
@@ -53,11 +56,15 @@ def list_bank_receipts_paginated(
     status: Optional[str] = None,
     store_id: Optional[int] = None,
     search: Optional[str] = None,
+    distributor_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Lấy danh sách phiếu thu chuyển khoản có phân trang phía server."""
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
     base_stmt = select(BankReceipt)
+    if effective_dist_id is not None:
+        base_stmt = base_stmt.where(BankReceipt.distributor_id == effective_dist_id)
     if status and status != "ALL":
         base_stmt = base_stmt.where(BankReceipt.status == status)
     if store_id is not None:
@@ -105,10 +112,12 @@ def list_bank_receipts(
     from_date: Optional[date] = None,
     to_date: Optional[date] = None,
     limit: int = 200,
+    distributor_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Lấy danh sách các khoản tiền chuyển khoản ngân hàng."""
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
     return crud.list_bank_receipts(
         db,
         status=status,
@@ -116,6 +125,7 @@ def list_bank_receipts(
         from_date=from_date,
         to_date=to_date,
         limit=limit,
+        distributor_id=effective_dist_id,
     )
 
 
@@ -164,24 +174,19 @@ async def preview_bank_statement(
     final_bank = (bank_name or "").strip() or parsed.bank_name
     final_acc = (account_number or "").strip() or parsed.account_number
 
+    effective_dist_id = resolve_distributor_scope(current_user, None)
     existing_refs = set()
+    ref_stmt = select(BankReceipt.ref_number).where(BankReceipt.ref_number.is_not(None))
+    if effective_dist_id is not None:
+        ref_stmt = ref_stmt.where(BankReceipt.distributor_id == effective_dist_id)
     if final_acc:
-        existing_refs = set(
-            db.scalars(
-                select(BankReceipt.ref_number).where(
-                    BankReceipt.account_number == final_acc,
-                    BankReceipt.ref_number.is_not(None),
-                )
-            ).all()
-        )
-    else:
-        existing_refs = set(
-            db.scalars(
-                select(BankReceipt.ref_number).where(BankReceipt.ref_number.is_not(None))
-            ).all()
-        )
+        ref_stmt = ref_stmt.where(BankReceipt.account_number == final_acc)
+    existing_refs = set(db.scalars(ref_stmt).all())
 
-    all_stores = db.scalars(select(Store)).all()
+    store_stmt = select(Store)
+    if effective_dist_id is not None:
+        store_stmt = store_stmt.where(Store.distributor_id == effective_dist_id)
+    all_stores = db.scalars(store_stmt).all()
     stores_by_phone = {}
     stores_list = []
     for st in all_stores:
@@ -261,6 +266,7 @@ def commit_bank_statement(
     current_user: User = Depends(get_current_user),
 ):
     """Tạo hàng loạt phiếu thu chuyển khoản ở trạng thái UNALLOCATED (Chờ phân bổ)."""
+    effective_dist_id = resolve_distributor_scope(current_user, None)
     created_receipts: List[BankReceipt] = []
     skipped_duplicate_count = 0
     failed_count = 0
@@ -280,6 +286,7 @@ def commit_bank_statement(
                     description=item.description,
                 ),
                 created_by=current_user.username,
+                distributor_id=effective_dist_id,
             )
             loaded = crud.get_bank_receipt(db, receipt.id) or receipt
             created_receipts.append(loaded)
@@ -307,6 +314,7 @@ def get_bank_receipt(
     receipt = crud.get_bank_receipt(db, receipt_id)
     if not receipt:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiếu chuyển khoản.")
+    ensure_entity_in_distributor_scope(current_user, receipt.distributor_id)
     return receipt
 
 
@@ -320,6 +328,7 @@ def get_allocatable_orders(
     receipt = crud.get_bank_receipt(db, receipt_id)
     if not receipt:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiếu chuyển khoản.")
+    ensure_entity_in_distributor_scope(current_user, receipt.distributor_id)
 
     return crud.get_allocatable_orders_for_store(
         db,
@@ -341,6 +350,7 @@ def get_allocatable_employee_days(
     receipt = crud.get_bank_receipt(db, receipt_id)
     if not receipt:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiếu chuyển khoản.")
+    ensure_entity_in_distributor_scope(current_user, receipt.distributor_id)
 
     return crud.get_allocatable_employee_days_for_store(
         db,
@@ -361,6 +371,7 @@ def get_allocatable_store_debt(
     receipt = crud.get_bank_receipt(db, receipt_id)
     if not receipt:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiếu chuyển khoản.")
+    ensure_entity_in_distributor_scope(current_user, receipt.distributor_id)
     return crud.get_allocatable_store_debt(db, receipt.store_id)
 
 
@@ -372,6 +383,10 @@ def allocate_bank_receipt(
     current_user: User = Depends(get_current_user),
 ):
     """Phân bổ số tiền chuyển khoản của Cửa hàng cho nhiều đơn hàng / nhân viên giao hàng."""
+    receipt = crud.get_bank_receipt(db, receipt_id)
+    if not receipt:
+        raise HTTPException(status_code=404, detail="Không tìm thấy phiếu chuyển khoản.")
+    ensure_entity_in_distributor_scope(current_user, receipt.distributor_id)
     try:
         return crud.allocate_bank_receipt(
             db,
@@ -391,6 +406,10 @@ def cancel_allocation(
     current_user: User = Depends(get_current_user),
 ):
     """Hủy một dòng phân bổ gạch nợ (phục hồi trạng thái đơn và nợ nhân viên)."""
+    receipt = crud.get_bank_receipt(db, receipt_id)
+    if not receipt:
+        raise HTTPException(status_code=404, detail="Không tìm thấy phiếu chuyển khoản.")
+    ensure_entity_in_distributor_scope(current_user, receipt.distributor_id)
     try:
         return crud.cancel_allocation(db, receipt_id=receipt_id, allocation_id=allocation_id)
     except ValueError as exc:

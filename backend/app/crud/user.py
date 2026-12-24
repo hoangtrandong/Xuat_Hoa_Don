@@ -37,8 +37,10 @@ def user_response(user: User) -> dict:
     }
 
 
-def list_users(db: Session) -> List[User]:
+def list_users(db: Session, distributor_id: Optional[int] = None) -> List[User]:
     stmt = select(User).options(*_load_options()).order_by(User.username)
+    if distributor_id is not None:
+        stmt = stmt.where(User.distributor_id == distributor_id)
     return list(db.scalars(stmt).unique().all())
 
 

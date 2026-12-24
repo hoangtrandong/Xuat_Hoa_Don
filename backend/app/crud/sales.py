@@ -19,8 +19,17 @@ def get(db: Session, order_id: int) -> Optional[SalesOrder]:
     return db.get(SalesOrder, order_id)
 
 
-def list_(db: Session, skip: int = 0, limit: int = 100, customer_id: Optional[int] = None, status: Optional[str] = None) -> List[SalesOrder]:
+def list_(
+    db: Session,
+    skip: int = 0,
+    limit: int = 100,
+    customer_id: Optional[int] = None,
+    status: Optional[str] = None,
+    distributor_id: Optional[int] = None,
+) -> List[SalesOrder]:
     stmt = select(SalesOrder).order_by(SalesOrder.created_at.desc()).offset(skip).limit(limit)
+    if distributor_id is not None:
+        stmt = stmt.where(SalesOrder.distributor_id == distributor_id)
     if customer_id:
         stmt = stmt.where(SalesOrder.customer_id == customer_id)
     if status:
@@ -28,10 +37,17 @@ def list_(db: Session, skip: int = 0, limit: int = 100, customer_id: Optional[in
     return list(db.execute(stmt).scalars().all())
 
 
-def create(db: Session, obj_in: SalesOrderCreate, employee_id: Optional[int] = None) -> SalesOrder:
+def create(
+    db: Session,
+    obj_in: SalesOrderCreate,
+    employee_id: Optional[int] = None,
+    distributor_id: Optional[int] = None,
+) -> SalesOrder:
     customer = db.get(Customer, obj_in.customer_id)
     if not customer or customer.status != "active":
         raise ValueError("Khách hàng không tồn tại hoặc đã ngừng hoạt động.")
+    if distributor_id is not None and customer.distributor_id != distributor_id:
+        raise ValueError("Khách hàng không thuộc Nhà phân phối hiện tại.")
     if not db.get(Warehouse, obj_in.warehouse_id):
         raise ValueError("Kho không tồn tại.")
 
@@ -52,6 +68,7 @@ def create(db: Session, obj_in: SalesOrderCreate, employee_id: Optional[int] = N
     subtotal = sum(i.quantity * i.price * (1 - i.discount / 100) for i in obj_in.items)
     total = subtotal
     order = SalesOrder(
+        distributor_id=distributor_id if distributor_id is not None else customer.distributor_id,
         code=_generate_code(db),
         customer_id=obj_in.customer_id,
         employee_id=employee_id,
@@ -122,7 +139,12 @@ class SalesOrderCRUD:
 
 sales_order = SalesOrderCRUD()
 
-def get_product_summary_by_customer(db: Session, from_date: Optional[datetime] = None, to_date: Optional[datetime] = None):
+def get_product_summary_by_customer(
+    db: Session,
+    from_date: Optional[datetime] = None,
+    to_date: Optional[datetime] = None,
+    distributor_id: Optional[int] = None,
+):
     from sqlalchemy import func
     from app.models.customer import Customer
     from app.models.product import DistributorProduct
@@ -140,6 +162,9 @@ def get_product_summary_by_customer(db: Session, from_date: Optional[datetime] =
      .join(SalesOrder, SalesOrder.id == SalesOrderItem.order_id) \
      .join(Customer, Customer.id == SalesOrder.customer_id) \
      .join(DistributorProduct, DistributorProduct.id == SalesOrderItem.product_id)
+
+    if distributor_id is not None:
+        stmt = stmt.where(SalesOrder.distributor_id == distributor_id)
 
     if from_date:
         stmt = stmt.where(SalesOrder.created_at >= from_date)

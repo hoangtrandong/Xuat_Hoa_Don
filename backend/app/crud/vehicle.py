@@ -27,14 +27,16 @@ def _serialize(vehicle: Vehicle) -> dict:
     }
 
 
-def list_vehicles(db: Session, active_only: bool = False) -> list[dict]:
+def list_vehicles(db: Session, active_only: bool = False, distributor_id: int | None = None) -> list[dict]:
     stmt = select(Vehicle).options(selectinload(Vehicle.default_driver)).order_by(Vehicle.code)
+    if distributor_id is not None:
+        stmt = stmt.where(Vehicle.distributor_id == distributor_id)
     if active_only:
         stmt = stmt.where(Vehicle.is_active.is_(True))
     return [_serialize(v) for v in db.scalars(stmt).all()]
 
 
-def create_vehicle(db: Session, payload: VehicleCreate) -> dict:
+def create_vehicle(db: Session, payload: VehicleCreate, distributor_id: int | None = None) -> dict:
     code = payload.code.strip().upper()
     plate = payload.plate_number.strip().upper()
     vtype = (payload.vehicle_type or "STANDARD").strip().upper()
@@ -45,10 +47,15 @@ def create_vehicle(db: Session, payload: VehicleCreate) -> dict:
         raise ValueError(f"Mã xe '{code}' đã tồn tại.")
     if db.scalar(select(Vehicle.id).where(func.upper(Vehicle.plate_number) == plate)):
         raise ValueError(f"Biển số xe '{plate}' đã tồn tại.")
-    if payload.default_driver_id is not None and not db.get(Employee, payload.default_driver_id):
-        raise ValueError("Không tìm thấy tài xế mặc định trong danh mục nhân viên.")
+    if payload.default_driver_id is not None:
+        driver = db.get(Employee, payload.default_driver_id)
+        if not driver:
+            raise ValueError("Không tìm thấy tài xế mặc định trong danh mục nhân viên.")
+        if distributor_id is not None and driver.distributor_id != distributor_id:
+            raise ValueError("Tài xế mặc định không thuộc Nhà phân phối hiện tại.")
 
     vehicle = Vehicle(
+        distributor_id=distributor_id,
         code=code,
         plate_number=plate,
         name=payload.name.strip(),

@@ -270,8 +270,11 @@ def list_delivery_orders(
     date_field: str = "planned_date",
     include_backlog: bool = True,
     limit: int = 500,
+    distributor_id: int | None = None,
 ) -> list[DeliveryOrder]:
     stmt = _eager_do_query().order_by(DeliveryOrder.created_at.desc(), DeliveryOrder.id.desc())
+    if distributor_id is not None:
+        stmt = stmt.where(DeliveryOrder.distributor_id == distributor_id)
     if status:
         stmt = stmt.where(DeliveryOrder.status == status.strip().upper())
     if variance_type:

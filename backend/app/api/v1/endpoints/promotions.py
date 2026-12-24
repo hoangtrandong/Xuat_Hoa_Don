@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.core.auth import get_current_user
+from app.core.auth import ensure_entity_in_distributor_scope, get_current_user, resolve_distributor_scope
 from app.core.database import get_db
 from app.models.customer import Customer, Store
 from app.models.product import DistributorProduct
@@ -223,10 +223,12 @@ def _replace_details(db: Session, promotion: Promotion, payload: PromotionInput)
 
 @router.get("", response_model=list[PromotionOutput])
 def list_promotions(
+    distributor_id: int | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    promotions = db.scalars(
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    stmt = (
         select(Promotion)
         .options(
             selectinload(Promotion.rules).selectinload(PromotionRule.reward_product_links),
@@ -234,7 +236,10 @@ def list_promotions(
             selectinload(Promotion.store_links),
         )
         .order_by(Promotion.start_date.desc(), Promotion.id.desc())
-    ).all()
+    )
+    if effective_dist_id is not None:
+        stmt = stmt.where(Promotion.distributor_id == effective_dist_id)
+    promotions = db.scalars(stmt).all()
     return [_to_output(promotion) for promotion in promotions]
 
 
@@ -243,18 +248,23 @@ def available_promotions(
     on_date: date | None = None,
     customer_code: str | None = None,
     employee_code: str | None = None,
+    distributor_id: int | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
     target_date = on_date or date.today()
     day_start = datetime.combine(target_date, time.min)
     day_end = day_start + timedelta(days=1)
     customer = None
     if customer_code:
-        customer = db.scalar(select(Customer).where(Customer.code == customer_code))
+        cust_stmt = select(Customer).where(Customer.code == customer_code)
+        if effective_dist_id is not None:
+            cust_stmt = cust_stmt.where(Customer.distributor_id == effective_dist_id)
+        customer = db.scalar(cust_stmt)
         if customer is None:
             raise HTTPException(status_code=404, detail=f"Không tìm thấy khách hàng {customer_code}.")
-    promotions = db.scalars(
+    promo_stmt = (
         select(Promotion)
         .options(
             selectinload(Promotion.rules).selectinload(PromotionRule.reward_product_links),
@@ -271,7 +281,10 @@ def available_promotions(
             Promotion.end_date >= day_start,
         )
         .order_by(Promotion.name)
-    ).all()
+    )
+    if effective_dist_id is not None:
+        promo_stmt = promo_stmt.where(Promotion.distributor_id == effective_dist_id)
+    promotions = db.scalars(promo_stmt).all()
     promotions = [
         promotion
         for promotion in promotions
@@ -291,7 +304,9 @@ def create_promotion(
     current_user: User = Depends(get_current_user),
 ):
     _require_admin(current_user)
+    effective_dist_id = resolve_distributor_scope(current_user, None)
     promotion = Promotion(
+        distributor_id=effective_dist_id,
         code=_new_code(),
         name=payload.name.strip(),
         description=payload.description,
@@ -322,7 +337,9 @@ def get_promotion(
     current_user: User = Depends(get_current_user),
 ):
     _require_admin(current_user)
-    return _to_output(_load_promotion(db, promotion_id))
+    promotion = _load_promotion(db, promotion_id)
+    ensure_entity_in_distributor_scope(current_user, promotion.distributor_id)
+    return _to_output(promotion)
 
 
 @router.put("/{promotion_id}", response_model=PromotionOutput)
@@ -334,6 +351,7 @@ def update_promotion(
 ):
     _require_admin(current_user)
     promotion = _load_promotion(db, promotion_id)
+    ensure_entity_in_distributor_scope(current_user, promotion.distributor_id)
     if promotion.is_locked:
         raise HTTPException(status_code=409, detail="Chương trình đang bị khóa, hãy mở khóa trước khi sửa.")
     _replace_details(db, promotion, payload)
@@ -350,6 +368,7 @@ def update_promotion_status(
 ):
     _require_admin(current_user)
     promotion = _load_promotion(db, promotion_id)
+    ensure_entity_in_distributor_scope(current_user, promotion.distributor_id)
     promotion.is_active = payload.is_active
     db.commit()
     return _to_output(_load_promotion(db, promotion_id))
@@ -364,6 +383,7 @@ def toggle_promotion_lock(
 ):
     _require_admin(current_user)
     promotion = _load_promotion(db, promotion_id)
+    ensure_entity_in_distributor_scope(current_user, promotion.distributor_id)
     promotion.is_locked = locked
     db.commit()
     return _to_output(_load_promotion(db, promotion_id))
@@ -377,7 +397,9 @@ def clone_promotion(
 ):
     _require_admin(current_user)
     original = _load_promotion(db, promotion_id)
+    ensure_entity_in_distributor_scope(current_user, original.distributor_id)
     clone = Promotion(
+        distributor_id=original.distributor_id,
         code=_new_code(),
         name=f"{original.name} (Bản sao)",
         description=original.description,
@@ -444,6 +466,7 @@ def delete_promotion(
 ):
     _require_admin(current_user)
     promotion = _load_promotion(db, promotion_id)
+    ensure_entity_in_distributor_scope(current_user, promotion.distributor_id)
     db.delete(promotion)
     db.commit()
     return None

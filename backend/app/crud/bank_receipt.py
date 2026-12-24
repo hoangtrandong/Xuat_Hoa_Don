@@ -36,32 +36,44 @@ def create_bank_receipt(
     db: Session,
     payload: BankReceiptCreate,
     created_by: Optional[str] = None,
+    distributor_id: Optional[int] = None,
 ) -> BankReceipt:
     amount = to_money(payload.amount)
     if amount <= MONEY_ZERO:
         raise ValueError("Số tiền chuyển khoản phải lớn hơn 0.")
 
+    resolved_dist_id = distributor_id
     if payload.store_id:
         store = db.get(Store, payload.store_id)
         if not store:
             raise ValueError(f"Không tìm thấy Cửa hàng ID {payload.store_id}.")
+        if distributor_id is not None and store.distributor_id != distributor_id:
+            raise ValueError("Cửa hàng không thuộc Nhà phân phối hiện tại.")
+        if resolved_dist_id is None:
+            resolved_dist_id = store.distributor_id
 
     if payload.customer_id:
         cust = db.get(Customer, payload.customer_id)
         if not cust:
             raise ValueError(f"Không tìm thấy Khách hàng ID {payload.customer_id}.")
+        if distributor_id is not None and cust.distributor_id != distributor_id:
+            raise ValueError("Khách hàng không thuộc Nhà phân phối hiện tại.")
+        if resolved_dist_id is None:
+            resolved_dist_id = cust.distributor_id
 
     if payload.account_number and payload.ref_number:
-        duplicate = db.scalar(
-            select(BankReceipt.id).where(
-                BankReceipt.account_number == payload.account_number,
-                BankReceipt.ref_number == payload.ref_number,
-            )
+        dup_stmt = select(BankReceipt.id).where(
+            BankReceipt.account_number == payload.account_number,
+            BankReceipt.ref_number == payload.ref_number,
         )
+        if resolved_dist_id is not None:
+            dup_stmt = dup_stmt.where(BankReceipt.distributor_id == resolved_dist_id)
+        duplicate = db.scalar(dup_stmt)
         if duplicate:
             raise DuplicateBankReceiptError("Giao dịch sao kê này đã được nhập trước đó.")
 
     receipt = BankReceipt(
+        distributor_id=resolved_dist_id,
         code=_code("BR"),
         bank_name=payload.bank_name,
         account_number=payload.account_number,
@@ -104,6 +116,7 @@ def list_bank_receipts(
     from_date: Optional[date] = None,
     to_date: Optional[date] = None,
     limit: int = 200,
+    distributor_id: Optional[int] = None,
 ) -> List[BankReceipt]:
     stmt = (
         select(BankReceipt)
@@ -115,6 +128,8 @@ def list_bank_receipts(
         )
         .order_by(BankReceipt.transaction_date.desc(), BankReceipt.id.desc())
     )
+    if distributor_id is not None:
+        stmt = stmt.where(BankReceipt.distributor_id == distributor_id)
     if status and status != "ALL":
         stmt = stmt.where(BankReceipt.status == status)
     if store_id is not None:

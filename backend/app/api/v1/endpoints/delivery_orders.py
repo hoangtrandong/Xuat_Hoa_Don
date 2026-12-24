@@ -3,8 +3,9 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from app.core.auth import get_current_user
+from app.core.auth import ensure_entity_in_distributor_scope, get_current_user, resolve_distributor_scope
 from app.core.database import get_db
+from app.models.inventory import DeliveryOrder
 from app.models.user import User
 from app.schemas.delivery_order import (
     ApproveVarianceDORequest,
@@ -51,8 +52,11 @@ def get_delivery_orders(
     date_field: str = "planned_date",
     include_backlog: bool = True,
     limit: int = 500,
+    distributor_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
     return service.list_delivery_orders(
         db,
         status=status,
@@ -70,6 +74,7 @@ def get_delivery_orders(
         date_field=date_field,
         include_backlog=include_backlog,
         limit=limit,
+        distributor_id=effective_dist_id,
     )
 
 
@@ -165,6 +170,9 @@ def unmerge_delivery_order(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    do_obj = db.get(DeliveryOrder, do_id)
+    if do_obj is not None:
+        ensure_entity_in_distributor_scope(current_user, do_obj.distributor_id)
     try:
         return service.unmerge_delivery_order(
             db,
@@ -182,6 +190,9 @@ def split_delivery_order(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    do_obj = db.get(DeliveryOrder, do_id)
+    if do_obj is not None:
+        ensure_entity_in_distributor_scope(current_user, do_obj.distributor_id)
     try:
         return service.split_delivery_order(
             db,
@@ -445,6 +456,9 @@ def update_delivery_order_status(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    do_obj = db.get(DeliveryOrder, do_id)
+    if do_obj is not None:
+        ensure_entity_in_distributor_scope(current_user, do_obj.distributor_id)
     try:
         return service.update_delivery_order_status(
             db,

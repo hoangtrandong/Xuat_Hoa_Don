@@ -367,6 +367,9 @@ class BackgroundJob(Base):
     __tablename__ = "background_jobs"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    distributor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("distributors.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     job_type: Mapped[str] = mapped_column(String(60), index=True)
     title: Mapped[str] = mapped_column(String(255))
     status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)

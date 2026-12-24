@@ -691,7 +691,12 @@ def transition(
         raise ValueError(f"Không thể {action} khi yêu cầu đang ở trạng thái {request.status}.")
     now = datetime.utcnow()
     from app.services.accounting_period_service import ensure_period_not_locked
-    ensure_period_not_locked(db, now.date(), action_label=f"{action} phiếu xuất kho {request.code}")
+    ensure_period_not_locked(
+        db,
+        now.date(),
+        distributor_id=request.distributor_id,
+        action_label=f"{action} phiếu xuất kho {request.code}",
+    )
     try:
         if action == "submit":
             for item in request.items:
@@ -1851,7 +1856,12 @@ def override_item_allocations(
         raise ValueError("Không tìm thấy dòng sản phẩm trong phiếu xuất kho.")
 
     from app.services.accounting_period_service import ensure_period_not_locked
-    ensure_period_not_locked(db, datetime.utcnow().date(), action_label=f"điều chỉnh lô FEFO phiếu {request.code}")
+    ensure_period_not_locked(
+        db,
+        datetime.utcnow().date(),
+        distributor_id=request.distributor_id,
+        action_label=f"điều chỉnh lô FEFO phiếu {request.code}",
+    )
 
     target_item.planned_allocations = planned_allocations
     _allocate(db, request, target_item)
@@ -1882,7 +1892,12 @@ def close_trip_settlement(
 
     now = datetime.utcnow()
     from app.services.accounting_period_service import ensure_period_not_locked
-    ensure_period_not_locked(db, (request.completed_at or now).date(), action_label=f"chốt quyết toán chuyến {request.code}")
+    ensure_period_not_locked(
+        db,
+        (request.completed_at or now).date(),
+        distributor_id=request.distributor_id,
+        action_label=f"chốt quyết toán chuyến {request.code}",
+    )
 
     settlement = get_settlement(db, request_id)
     total_issued = float(settlement.get("total_amount", 0.0) or 0.0)

@@ -2,9 +2,11 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.auth import get_current_user, resolve_distributor_scope
 from app.core.database import get_db
 from app.crud import finance as crud
 from app.models.sales import SalesOrder
+from app.models.user import User
 from app.schemas.finance import DebtDashboard, Receivable, CustomerDebtSummary
 
 router = APIRouter(prefix="/debt", tags=["debt"])
@@ -37,9 +39,14 @@ def _order_codes(db: Session, rows) -> dict[int, str]:
 
 
 @router.get("/summary", response_model=DebtDashboard)
-def debt_summary(db: Session = Depends(get_db)):
-    customers = crud.list_customer_debt_summary(db)
-    receivables = crud.list_receivables(db, limit=50, open_only=True)
+def debt_summary(
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    customers = crud.list_customer_debt_summary(db, distributor_id=effective_dist_id)
+    receivables = crud.list_receivables(db, limit=50, open_only=True, distributor_id=effective_dist_id)
     codes = _order_codes(db, receivables)
     recent = [
         _serialize_receivable(row, codes.get(row.order_id) if row.order_id else None)
@@ -55,8 +62,17 @@ def debt_summary(db: Session = Depends(get_db)):
 
 
 @router.get("/receivables", response_model=list[Receivable])
-def list_receivables(customer_id: int | None = None, open_only: bool = True, db: Session = Depends(get_db)):
-    rows = crud.list_receivables(db, customer_id=customer_id, open_only=open_only, limit=500)
+def list_receivables(
+    customer_id: int | None = None,
+    open_only: bool = True,
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    rows = crud.list_receivables(
+        db, customer_id=customer_id, open_only=open_only, limit=500, distributor_id=effective_dist_id
+    )
     codes = _order_codes(db, rows)
     return [
         _serialize_receivable(row, codes.get(row.order_id) if row.order_id else None)

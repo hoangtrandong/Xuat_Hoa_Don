@@ -172,12 +172,12 @@ def is_super_admin_user(user: User | None) -> bool:
     """True nếu tài khoản là Quản trị hệ thống (không bị giới hạn vào 1 NPP cố định)."""
     if user is None:
         return False
-    if user.distributor_id is not None:
+    if getattr(user, "distributor_id", None) is not None:
         return False
-    if (user.username or "").strip().lower() == "admin":
+    if (getattr(user, "username", None) or "").strip().lower() == "admin":
         return True
     role_names = {
-        (r.name or "").strip().lower() for r in (user.roles or []) if r and r.name
+        (r.name or "").strip().lower() for r in (getattr(user, "roles", None) or []) if r and r.name
     }
     return "admin" in role_names
 
@@ -247,13 +247,14 @@ def resolve_distributor_scope(
     - Tài khoản nhân viên nội bộ cũ chưa gắn NPP (`user.distributor_id` is None):
       vẫn cho phép xem/lọc bình thường để tương thích ngược, nhưng bắt buộc chọn NPP khi ghi nếu có yêu cầu.
     """
-    if user.distributor_id is not None:
-        if requested_distributor_id is not None and requested_distributor_id != user.distributor_id:
+    user_dist_id = getattr(user, "distributor_id", None)
+    if user_dist_id is not None:
+        if requested_distributor_id is not None and requested_distributor_id != user_dist_id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Bạn không có quyền truy cập dữ liệu của Nhà phân phối khác.",
             )
-        return user.distributor_id
+        return user_dist_id
     if is_super_admin_user(user):
         if require_for_write and requested_distributor_id is None:
             raise HTTPException(
@@ -274,7 +275,8 @@ def ensure_entity_in_distributor_scope(
     entity_distributor_id: int | None,
 ) -> None:
     """Đảm bảo tài khoản NPP chỉ thao tác trên bản ghi thuộc đúng NPP của mình."""
-    if user.distributor_id is not None and entity_distributor_id != user.distributor_id:
+    user_dist_id = getattr(user, "distributor_id", None)
+    if user_dist_id is not None and entity_distributor_id != user_dist_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Bạn không có quyền thao tác trên dữ liệu của Nhà phân phối khác.",

@@ -123,7 +123,13 @@ def confirm_location_transfer(db: Session, transfer_id: int) -> InventoryTransfe
     if transfer.status != "DRAFT":
         raise ValueError("Chỉ phiếu nháp mới được xác nhận.")
     now = datetime.utcnow()
-    ensure_period_not_locked(db, now.date(), action_label="xác nhận điều chuyển vị trí kho")
+    wh = db.get(Warehouse, transfer.warehouse_id)
+    ensure_period_not_locked(
+        db,
+        now.date(),
+        distributor_id=wh.distributor_id if wh else None,
+        action_label="xác nhận điều chuyển vị trí kho",
+    )
     transfer_code = transfer.code
     for item in transfer.items:
         source_lot = db.scalar(select(InventoryLot).where(
@@ -183,9 +189,16 @@ def adjust_stock(db: Session, obj_in: StockAdjust, created_by: str = "system") -
     from app.services.accounting_period_service import ensure_period_not_locked
 
     obj_in = obj_in.model_copy(update={"product_id": canonical_product_id(db, obj_in.product_id)})
-    if not db.get(Warehouse, obj_in.warehouse_id):
+    wh = db.get(Warehouse, obj_in.warehouse_id)
+    if not wh:
         raise ValueError("Không tìm thấy kho.")
-    ensure_period_not_locked(db, datetime.utcnow().date(), action_label="điều chỉnh/nhập xuất kho")
+    doc_dt = getattr(obj_in, "document_date", None) or datetime.utcnow()
+    ensure_period_not_locked(
+        db,
+        doc_dt.date() if isinstance(doc_dt, datetime) else doc_dt,
+        distributor_id=wh.distributor_id,
+        action_label="điều chỉnh/nhập xuất kho",
+    )
     if obj_in.type == "ADJUST":
         if obj_in.quantity == 0:
             raise ValueError("Số lượng điều chỉnh phải khác 0.")

@@ -16,8 +16,16 @@ def get(db: Session, employee_id: int) -> Optional[Employee]:
     )
 
 
-def list_(db: Session, skip: int = 0, limit: int = 100, status: Optional[str] = None) -> List[Employee]:
+def list_(
+    db: Session,
+    skip: int = 0,
+    limit: int = 100,
+    status: Optional[str] = None,
+    distributor_id: Optional[int] = None,
+) -> List[Employee]:
     stmt = select(Employee).options(selectinload(Employee.user)).order_by(Employee.code.asc()).offset(skip).limit(limit)
+    if distributor_id is not None:
+        stmt = stmt.where(Employee.distributor_id == distributor_id)
     if status:
         stmt = stmt.where(Employee.status == status)
     return list(db.execute(stmt).scalars().unique().all())
@@ -76,8 +84,11 @@ def delete(db: Session, employee: Employee, delete_linked_users: bool = False) -
     db.commit()
 
 
-def create(db: Session, obj_in: EmployeeCreate) -> Employee:
-    employee = Employee(**obj_in.model_dump())
+def create(db: Session, obj_in: EmployeeCreate, distributor_id: Optional[int] = None) -> Employee:
+    data = obj_in.model_dump()
+    if distributor_id is not None:
+        data["distributor_id"] = distributor_id
+    employee = Employee(**data)
     db.add(employee)
     db.commit()
     db.refresh(employee)

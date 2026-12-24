@@ -36,8 +36,11 @@ def get_store_balance(db: Session, store_id: int) -> float:
     return float(result or 0.0)
 
 
-def list_employee_debt_summaries(db: Session) -> list[dict]:
-    employees = db.scalars(select(Employee).order_by(Employee.code)).all()
+def list_employee_debt_summaries(db: Session, distributor_id: int | None = None) -> list[dict]:
+    emp_stmt = select(Employee).order_by(Employee.code)
+    if distributor_id is not None:
+        emp_stmt = emp_stmt.where(Employee.distributor_id == distributor_id)
+    employees = db.scalars(emp_stmt).all()
     
     # Query sums per employee
     ledger_sums = db.execute(
@@ -104,8 +107,11 @@ def list_employee_debt_summaries(db: Session) -> list[dict]:
     return results
 
 
-def list_store_debt_summaries(db: Session) -> list[dict]:
-    stores = db.scalars(select(Store).order_by(Store.code)).all()
+def list_store_debt_summaries(db: Session, distributor_id: int | None = None) -> list[dict]:
+    store_stmt = select(Store).order_by(Store.code)
+    if distributor_id is not None:
+        store_stmt = store_stmt.where(Store.distributor_id == distributor_id)
+    stores = db.scalars(store_stmt).all()
 
     ledger_sums = db.execute(
         select(
@@ -177,6 +183,7 @@ def create_cash_receipt(
     note: str | None = None,
     created_by: str | None = None,
     settlement_date: date | None = None,
+    distributor_id: int | None = None,
 ) -> CashReceipt:
     if amount <= 0:
         raise ValueError("Số tiền thu phải lớn hơn 0.")
@@ -184,15 +191,24 @@ def create_cash_receipt(
         raise ValueError("Đối tượng thu phải là EMPLOYEE hoặc STORE.")
 
     party_name = ""
+    resolved_dist_id = distributor_id
     if party_type == "EMPLOYEE":
         emp = db.get(Employee, party_id)
         if not emp:
             raise ValueError("Không tìm thấy nhân viên.")
+        if distributor_id is not None and emp.distributor_id != distributor_id:
+            raise ValueError("Nhân viên không thuộc Nhà phân phối hiện tại.")
+        if resolved_dist_id is None:
+            resolved_dist_id = emp.distributor_id
         party_name = f"{emp.code} - {emp.name}"
     else:
         st = db.get(Store, party_id)
         if not st:
             raise ValueError("Không tìm thấy cửa hàng.")
+        if distributor_id is not None and st.distributor_id != distributor_id:
+            raise ValueError("Cửa hàng không thuộc Nhà phân phối hiện tại.")
+        if resolved_dist_id is None:
+            resolved_dist_id = st.distributor_id
         party_name = f"{st.code} - {st.name}"
 
     if settlement_date is not None:
@@ -224,6 +240,7 @@ def create_cash_receipt(
 
     now = datetime.utcnow()
     receipt = CashReceipt(
+        distributor_id=resolved_dist_id,
         code=_code("CR"),
         party_type=party_type,
         party_id=party_id,
@@ -238,6 +255,7 @@ def create_cash_receipt(
     db.flush()
 
     db.add(DebtLedgerEntry(
+        distributor_id=resolved_dist_id,
         party_type=party_type,
         party_id=party_id,
         entry_type="CASH_RECEIPT",
@@ -255,10 +273,11 @@ def create_cash_receipt(
     return receipt
 
 
-def list_cash_receipts(db: Session, limit: int = 50) -> list[dict]:
-    receipts = db.scalars(
-        select(CashReceipt).order_by(CashReceipt.created_at.desc()).limit(limit)
-    ).all()
+def list_cash_receipts(db: Session, limit: int = 50, distributor_id: int | None = None) -> list[dict]:
+    stmt = select(CashReceipt).order_by(CashReceipt.created_at.desc()).limit(limit)
+    if distributor_id is not None:
+        stmt = stmt.where(CashReceipt.distributor_id == distributor_id)
+    receipts = db.scalars(stmt).all()
     employee_ids = {
         receipt.party_id for receipt in receipts if receipt.party_type == "EMPLOYEE"
     }
@@ -367,6 +386,7 @@ def create_debt_transfer(
     is_admin: bool = False,
     allow_without_pod: bool = False,
     override_limit_reason: str | None = None,
+    distributor_id: int | None = None,
 ) -> DebtTransfer:
     if amount <= 0:
         raise ValueError("Số tiền chuyển phải lớn hơn 0.")
@@ -396,8 +416,19 @@ def create_debt_transfer(
     locked_map = {(pt, pid): lock_party(pt, pid, lbl) for pt, pid, lbl in pair}
     source = locked_map[(from_type, from_party_id)]
     recipient = locked_map[(to_type, to_party_id)]
+    resolved_dist_id = distributor_id
+    if resolved_dist_id is not None:
+        if source.distributor_id != resolved_dist_id or recipient.distributor_id != resolved_dist_id:
+            raise ValueError("Không thể chuyển công nợ giữa các đối tượng khác Nhà phân phối.")
+    else:
+        resolved_dist_id = source.distributor_id or recipient.distributor_id
     from app.services.accounting_period_service import ensure_period_not_locked
-    ensure_period_not_locked(db, datetime.utcnow().date(), action_label="tạo chuyển công nợ")
+    ensure_period_not_locked(
+        db,
+        datetime.utcnow().date(),
+        distributor_id=resolved_dist_id,
+        action_label="tạo chuyển công nợ",
+    )
     source_balance = get_employee_balance(db, from_party_id)
     pending_out = get_pending_transfer_out_amount(db, from_type, from_party_id)
     available_balance = max(0.0, source_balance - pending_out)
@@ -415,6 +446,7 @@ def create_debt_transfer(
     now = datetime.utcnow()
     if require_approval:
         transfer = DebtTransfer(
+            distributor_id=resolved_dist_id,
             code=_code("TRF"),
             from_party_type=from_type,
             from_party_id=from_party_id,
@@ -439,6 +471,7 @@ def create_debt_transfer(
         db, to_type, recipient, transfer_amount, is_admin=is_admin, override_limit_reason=override_limit_reason
     )
     transfer = DebtTransfer(
+        distributor_id=resolved_dist_id,
         code=_code("TRF"),
         from_party_type=from_type,
         from_party_id=from_party_id,
@@ -465,6 +498,7 @@ def create_debt_transfer(
     to_code = recipient.code
     db.add_all([
         DebtLedgerEntry(
+            distributor_id=resolved_dist_id,
             party_type=from_type,
             party_id=from_party_id,
             entry_type="TRANSFER_OUT",
@@ -478,6 +512,7 @@ def create_debt_transfer(
             created_at=now,
         ),
         DebtLedgerEntry(
+            distributor_id=resolved_dist_id,
             party_type=to_type,
             party_id=to_party_id,
             entry_type="TRANSFER_IN",
@@ -523,7 +558,12 @@ def approve_debt_transfer(
         raise ValueError("Không tìm thấy đối tượng chuyển hoặc nhận công nợ.")
 
     from app.services.accounting_period_service import ensure_period_not_locked
-    ensure_period_not_locked(db, datetime.utcnow().date(), action_label="duyệt chuyển công nợ")
+    ensure_period_not_locked(
+        db,
+        datetime.utcnow().date(),
+        distributor_id=transfer.distributor_id,
+        action_label="duyệt chuyển công nợ",
+    )
 
     source_balance = (
         get_employee_balance(db, transfer.from_party_id)
@@ -551,6 +591,7 @@ def approve_debt_transfer(
 
     db.add_all([
         DebtLedgerEntry(
+            distributor_id=transfer.distributor_id,
             party_type=transfer.from_party_type,
             party_id=transfer.from_party_id,
             entry_type="TRANSFER_OUT",
@@ -564,6 +605,7 @@ def approve_debt_transfer(
             created_at=now,
         ),
         DebtLedgerEntry(
+            distributor_id=transfer.distributor_id,
             party_type=transfer.to_party_type,
             party_id=transfer.to_party_id,
             entry_type="TRANSFER_IN",
@@ -618,8 +660,11 @@ def list_debt_transfers(
     direction: str | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    distributor_id: int | None = None,
 ) -> list[DebtTransfer]:
     stmt = select(DebtTransfer).order_by(DebtTransfer.created_at.desc())
+    if distributor_id is not None:
+        stmt = stmt.where(DebtTransfer.distributor_id == distributor_id)
     if status:
         stmt = stmt.where(DebtTransfer.status == status.upper())
     else:
@@ -1356,6 +1401,7 @@ def list_delivery_returns(
     return_type: str | None = None,
     search: str | None = None,
     limit: int = 100,
+    distributor_id: int | None = None,
 ) -> list[DeliveryReturn]:
     stmt = (
         select(DeliveryReturn)
@@ -1369,6 +1415,8 @@ def list_delivery_returns(
         )
         .order_by(DeliveryReturn.created_at.desc())
     )
+    if distributor_id is not None:
+        stmt = stmt.where(DeliveryReturn.distributor_id == distributor_id)
     if delivery_request_id:
         stmt = stmt.where(DeliveryReturn.delivery_request_id == delivery_request_id)
     if employee_id:

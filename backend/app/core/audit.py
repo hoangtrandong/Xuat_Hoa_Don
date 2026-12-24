@@ -40,6 +40,7 @@ def record_audit_log(
     try:
         db.add(
             AuditLog(
+                distributor_id=getattr(actor, "distributor_id", None) if actor else None,
                 actor_user_id=actor.id if actor else None,
                 actor_username=actor.username if actor else None,
                 action=action,
@@ -64,6 +65,7 @@ def record_login_attempt(*, username: str, success: bool, ip_address: str | None
     try:
         db.add(
             AuditLog(
+                distributor_id=getattr(user, "distributor_id", None) if user else None,
                 actor_user_id=user.id if user else None,
                 actor_username=username,
                 action="login" if success else "login_failed",
@@ -95,6 +97,7 @@ def record_auth_event(
     try:
         db.add(
             AuditLog(
+                distributor_id=getattr(user, "distributor_id", None),
                 actor_user_id=user.id,
                 actor_username=user.username,
                 action=action[:20],

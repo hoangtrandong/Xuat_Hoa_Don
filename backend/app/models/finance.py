@@ -10,6 +10,9 @@ class Payment(Base):
     __tablename__ = "payments"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("distributors.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     code: Mapped[str] = mapped_column(String(30), unique=True)
     customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"))
     amount: Mapped[float] = mapped_column(Numeric(14, 2))
@@ -24,6 +27,9 @@ class Receivable(Base):
     __tablename__ = "receivables"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("distributors.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"))
     order_id: Mapped[int | None] = mapped_column(ForeignKey("sales_orders.id"))
     amount: Mapped[float] = mapped_column(Numeric(14, 2))
@@ -46,6 +52,9 @@ class DebtLedgerEntry(Base):
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("distributors.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     party_type: Mapped[str] = mapped_column(String(20), index=True)  # EMPLOYEE | STORE
     party_id: Mapped[int] = mapped_column(Integer, index=True)
     entry_type: Mapped[str] = mapped_column(String(30), index=True)  # DELIVERY_ISSUE | CASH_RECEIPT | BANK_RECEIPT | TRANSFER_OUT | TRANSFER_IN | RETURN | ADJUSTMENT | REVERSAL
@@ -64,6 +73,9 @@ class DebtTransfer(Base):
     __tablename__ = "debt_transfers"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("distributors.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
     from_party_type: Mapped[str] = mapped_column(String(20), index=True)
     from_party_id: Mapped[int] = mapped_column(Integer, index=True)
@@ -97,6 +109,9 @@ class CashReceipt(Base):
     __tablename__ = "cash_receipts"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("distributors.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
     party_type: Mapped[str] = mapped_column(String(20), index=True)  # EMPLOYEE | STORE
     party_id: Mapped[int] = mapped_column(Integer, index=True)
@@ -113,6 +128,9 @@ class DeliveryReturn(Base):
     __tablename__ = "delivery_returns"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("distributors.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
     delivery_request_id: Mapped[int] = mapped_column(ForeignKey("delivery_requests.id"), index=True)
     employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id"), index=True)
@@ -212,6 +230,9 @@ class BankReceipt(Base):
     __tablename__ = "bank_receipts"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("distributors.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
     bank_name: Mapped[str | None] = mapped_column(String(50), nullable=True)
     account_number: Mapped[str | None] = mapped_column(String(50), nullable=True)

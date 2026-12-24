@@ -6,7 +6,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.auth import get_current_user
+from app.core.auth import get_current_user, resolve_distributor_scope
 from app.crud import debt_ledger as crud
 from app.models.customer import Store
 from app.models.employee import Employee
@@ -30,10 +30,15 @@ def get_cash_receipts_paginated(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=200),
     search: Optional[str] = None,
+    distributor_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Lấy danh sách phiếu thu tiền mặt có phân trang phía server."""
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
     base_stmt = select(CashReceipt)
+    if effective_dist_id is not None:
+        base_stmt = base_stmt.where(CashReceipt.distributor_id == effective_dist_id)
     if search and search.strip():
         pattern = f"%{search.strip()}%"
         base_stmt = base_stmt.where(
@@ -104,8 +109,14 @@ def get_cash_receipts_paginated(
 
 
 @router.get("", response_model=List[CashReceiptOut])
-def get_cash_receipts(limit: int = 50, db: Session = Depends(get_db)):
-    return crud.list_cash_receipts(db, limit=limit)
+def get_cash_receipts(
+    limit: int = 50,
+    distributor_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    return crud.list_cash_receipts(db, limit=limit, distributor_id=effective_dist_id)
 
 
 @router.post("", response_model=CashReceiptOut)
@@ -114,6 +125,7 @@ def create_cash_receipt(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    effective_dist_id = resolve_distributor_scope(current_user, None)
     try:
         return crud.create_cash_receipt(
             db,
@@ -123,6 +135,7 @@ def create_cash_receipt(
             note=payload.note,
             created_by=current_user.username,
             settlement_date=payload.settlement_date,
+            distributor_id=effective_dist_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

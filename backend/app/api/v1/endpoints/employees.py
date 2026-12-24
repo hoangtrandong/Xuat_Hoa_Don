@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.auth import get_current_user
+from app.core.auth import ensure_entity_in_distributor_scope, get_current_user, resolve_distributor_scope
 from app.crud import employee as crud
 from app.crud.user import create_user, update_user
 from app.models.employee import Employee as EmployeeModel
@@ -419,8 +419,19 @@ def upload_employees(
 
 
 @router.get("/", response_model=List[Employee])
-def list_employees(skip: int = 0, limit: int = 100, status: str | None = None, db: Session = Depends(get_db)):
-    return [_to_response(obj) for obj in crud.list_(db, skip=skip, limit=limit, status=status)]
+def list_employees(
+    skip: int = 0,
+    limit: int = 100,
+    status: str | None = None,
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    return [
+        _to_response(obj)
+        for obj in crud.list_(db, skip=skip, limit=limit, status=status, distributor_id=effective_dist_id)
+    ]
 
 
 POSITION_ROLE_MAP = {
@@ -501,9 +512,11 @@ def create_employee(
         if payload.account_password and len(payload.account_password.strip()) < 6:
             raise HTTPException(status_code=400, detail="Mật khẩu phải có tối thiểu 6 ký tự.")
 
+    effective_dist_id = resolve_distributor_scope(current_user, None)
     employee = crud.create(
         db,
         EmployeeCreate(**payload.model_dump(exclude={"create_account", "account_password"})),
+        distributor_id=effective_dist_id,
     )
 
     if payload.create_account:
@@ -563,6 +576,7 @@ def setup_or_update_employee_account(
     employee = crud.get(db, employee_id)
     if not employee:
         raise HTTPException(status_code=404, detail="Không tìm thấy nhân viên.")
+    ensure_entity_in_distributor_scope(current_user, employee.distributor_id)
 
     if employee.user is None:
         username, password = _provision_account_for_employee(
@@ -613,10 +627,15 @@ def setup_or_update_employee_account(
 
 
 @router.get("/{employee_id}", response_model=Employee)
-def get_employee(employee_id: int, db: Session = Depends(get_db)):
+def get_employee(
+    employee_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     obj = crud.get(db, employee_id)
     if not obj:
         raise HTTPException(status_code=404, detail="Employee not found")
+    ensure_entity_in_distributor_scope(current_user, obj.distributor_id)
     return _to_response(obj)
 
 
@@ -627,6 +646,10 @@ def update_employee(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    existing = crud.get(db, employee_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    ensure_entity_in_distributor_scope(current_user, existing.distributor_id)
     if payload.code is not None:
         clash = crud.get_by_code(db, payload.code)
         if clash and clash.id != employee_id:
@@ -648,16 +671,23 @@ def get_employee_debt_limit_history(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if not crud.get(db, employee_id):
+    existing = crud.get(db, employee_id)
+    if not existing:
         raise HTTPException(status_code=404, detail="Employee not found")
+    ensure_entity_in_distributor_scope(current_user, existing.distributor_id)
     return crud.list_debt_limit_changes(db, employee_id, limit)
 
 
 @router.delete("/{employee_id}", status_code=204)
-def delete_employee(employee_id: int, db: Session = Depends(get_db)):
+def delete_employee(
+    employee_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     obj = crud.get(db, employee_id)
     if not obj:
         raise HTTPException(status_code=404, detail="Employee not found")
+    ensure_entity_in_distributor_scope(current_user, obj.distributor_id)
     used = crud.usage_summary(db, employee_id, ignore_linked_user=True)
     if used:
         raise HTTPException(

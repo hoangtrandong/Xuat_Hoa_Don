@@ -69,6 +69,7 @@ def ensure_receivable_for_order(db: Session, order: SalesOrder) -> Receivable | 
     status = "PAID" if balance <= 1e-6 else "OPEN"
 
     receivable = Receivable(
+        distributor_id=getattr(order, "distributor_id", None) or getattr(order.customer, "distributor_id", None),
         customer_id=order.customer_id,
         order_id=order.id,
         amount=amount,
@@ -96,8 +97,16 @@ def record_debt_on_sales_export(db: Session, ref_code: str | None) -> Receivable
     return ensure_receivable_for_order(db, order)
 
 
-def list_payments(db: Session, skip: int = 0, limit: int = 100, customer_id: Optional[int] = None) -> List[Payment]:
+def list_payments(
+    db: Session,
+    skip: int = 0,
+    limit: int = 100,
+    customer_id: Optional[int] = None,
+    distributor_id: Optional[int] = None,
+) -> List[Payment]:
     stmt = select(Payment).order_by(Payment.created_at.desc()).offset(skip).limit(limit)
+    if distributor_id is not None:
+        stmt = stmt.where(Payment.distributor_id == distributor_id)
     if customer_id:
         stmt = stmt.where(Payment.customer_id == customer_id)
     return list(db.execute(stmt).scalars().all())
@@ -109,6 +118,7 @@ def list_receivables(
     limit: int = 200,
     customer_id: Optional[int] = None,
     open_only: bool = False,
+    distributor_id: Optional[int] = None,
 ) -> List[Receivable]:
     stmt = (
         select(Receivable)
@@ -117,6 +127,10 @@ def list_receivables(
         .offset(skip)
         .limit(limit)
     )
+    if distributor_id is not None:
+        stmt = stmt.join(Customer, Customer.id == Receivable.customer_id).where(
+            Customer.distributor_id == distributor_id
+        )
     if customer_id:
         stmt = stmt.where(Receivable.customer_id == customer_id)
     if open_only:
@@ -124,10 +138,11 @@ def list_receivables(
     return list(db.execute(stmt).unique().scalars().all())
 
 
-def list_customer_debt_summary(db: Session) -> list[dict]:
-    customers = db.execute(
-        select(Customer).where(Customer.current_debt > 0).order_by(Customer.current_debt.desc())
-    ).scalars().all()
+def list_customer_debt_summary(db: Session, distributor_id: Optional[int] = None) -> list[dict]:
+    stmt = select(Customer).where(Customer.current_debt > 0).order_by(Customer.current_debt.desc())
+    if distributor_id is not None:
+        stmt = stmt.where(Customer.distributor_id == distributor_id)
+    customers = db.execute(stmt).scalars().all()
     if not customers:
         return []
     customer_ids = [c.id for c in customers]
@@ -154,15 +169,22 @@ def list_customer_debt_summary(db: Session) -> list[dict]:
     return result
 
 
-def create_payment(db: Session, obj_in: PaymentCreate) -> Payment:
+def create_payment(
+    db: Session,
+    obj_in: PaymentCreate,
+    distributor_id: Optional[int] = None,
+) -> Payment:
     customer = db.get(Customer, obj_in.customer_id)
     if not customer:
         raise ValueError("Không tìm thấy khách hàng.")
+    if distributor_id is not None and customer.distributor_id != distributor_id:
+        raise ValueError("Khách hàng không thuộc Nhà phân phối hiện tại.")
     amount = _as_float(obj_in.amount)
     if amount <= 0:
         raise ValueError("Số tiền thanh toán phải lớn hơn 0.")
 
     payment = Payment(
+        distributor_id=distributor_id if distributor_id is not None else customer.distributor_id,
         code=_generate_payment_code(db),
         customer_id=obj_in.customer_id,
         amount=amount,

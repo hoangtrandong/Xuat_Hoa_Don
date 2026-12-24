@@ -494,12 +494,19 @@ function formatRemoteColumnValue(title: string, value: unknown, row?: RemoteOrde
     if (normalized === "GAUDO") return "Gấu Đỏ";
     if (normalized === "NAZZY") return "Nazzy";
     if (normalized === "FRIESLANDCAMPINA" || normalized === "FC") return "FrieslandCampina";
+    if (normalized === "RETURNCOMPENSATION") return "Đơn bù trả hàng";
     return source.replaceAll("_", " ");
   }
   if (title === "Mã KH") {
     const code = displayRemoteValue(value).trim();
     const rowSource = row ? displayRemoteValue(row["Nguồn đồng bộ"] ?? row["Nhà cung cấp"]).trim() : "";
-    return /^(NVBH|NVGH)-/i.test(code) || code.toUpperCase() === "NVBH"
+    const normSource = rowSource.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const rowStatus = row
+      ? displayRemoteValue(row["_processing_status"] ?? row["Tình trạng xử lý đơn hàng"] ?? row["Trạng thái"]).trim()
+      : "";
+    const isEmployeeCompOrder =
+      normSource === "RETURNCOMPENSATION" || rowStatus === "Đơn bù/Đã giao";
+    return isEmployeeCompOrder || /^(NVBH|NVGH)-/i.test(code) || code.toUpperCase() === "NVBH"
       ? code
       : formatCustomerCode(code, rowSource);
   }
@@ -4385,7 +4392,9 @@ return Array.from(map.values());
                     <div>
                       <span className="block text-[11px] font-semibold text-slate-500">Khách hàng</span>
                       <span className="font-semibold text-slate-800">
-                        {customerCode ? `${formatCustomerCode(customerCode)} · ` : ""}
+                        {customerCode
+                          ? `${orderStatus === "Đơn bù/Đã giao" ? customerCode : formatCustomerCode(customerCode)} · `
+                          : ""}
                         {customerName || "—"}
                       </span>
                     </div>

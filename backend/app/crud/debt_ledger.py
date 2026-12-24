@@ -1117,6 +1117,7 @@ def receive_delivery_return(
     received_by: str,
     items_payload: list | None = None,
     restore_stock: bool = True,
+    create_compensation_order: bool = False,
     note: str | None = None,
 ) -> DeliveryReturn:
     """Step 2 of 2-step Return: Warehouse verifies physical goods, restores InventoryLot (FEFO), credits GOOD debt."""
@@ -1153,6 +1154,7 @@ def receive_delivery_return(
 
     good_credit_amount = 0.0
     total_actual_amount = 0.0
+    shortage_comp_items: list[dict] = []
 
     for item in ret.items:
         ov = override_map.get(item.id)
@@ -1162,6 +1164,7 @@ def receive_delivery_return(
         lot_number: str | None = None
         loc_id = item.location_id
         exp_date = item.expiry_date
+        comp_unit_price_override: float | None = None
 
         if ov is not None:
             actual_qty = ov.actual_received_qty if hasattr(ov, "actual_received_qty") else ov.get("actual_received_qty", item.quantity)
@@ -1170,6 +1173,13 @@ def receive_delivery_return(
             ov_lot_num = ov.lot_number if hasattr(ov, "lot_number") else ov.get("lot_number")
             ov_loc = ov.location_id if hasattr(ov, "location_id") else ov.get("location_id")
             ov_exp = ov.expiry_date if hasattr(ov, "expiry_date") else ov.get("expiry_date")
+            ov_comp_price = (
+                ov.compensation_unit_price
+                if hasattr(ov, "compensation_unit_price")
+                else ov.get("compensation_unit_price")
+            )
+            if ov_comp_price is not None:
+                comp_unit_price_override = float(ov_comp_price)
             if ov_lot is not None:
                 lot_id = ov_lot
             if ov_lot_num is not None and str(ov_lot_num).strip():
@@ -1197,6 +1207,40 @@ def receive_delivery_return(
             unit_price = float(item.amount or 0) / item.quantity
         actual_amt = round(actual_qty * unit_price, 2)
         total_actual_amount += actual_amt
+
+        shortage_qty = max(0, int(item.quantity) - int(actual_qty))
+        if create_compensation_order and shortage_qty > 0:
+            orig_shortage_amt = round(shortage_qty * unit_price, 2)
+            comp_price = (
+                comp_unit_price_override
+                if (comp_unit_price_override is not None and comp_unit_price_override >= 0)
+                else unit_price
+            )
+            comp_amt = round(shortage_qty * comp_price, 2)
+            shortage_comp_items.append({
+                "item": item,
+                "product_id": item.product_id,
+                "shortage_qty": shortage_qty,
+                "orig_unit_price": unit_price,
+                "orig_amount": orig_shortage_amt,
+                "comp_unit_price": comp_price,
+                "comp_amount": comp_amt,
+            })
+            # Khép đủ công nợ gốc & số lượng trả cho đơn hủy vì phần thiếu đã chuyển sang Đơn bù mới
+            good_credit_amount += orig_shortage_amt
+            total_actual_amount += orig_shortage_amt
+            canon_item_pid = canonical_product_id(db, item.product_id)
+            if canon_item_pid in order_items_by_prod:
+                rem_short = int(shortage_qty)
+                for oi in order_items_by_prod[canon_item_pid]:
+                    if rem_short <= 0:
+                        break
+                    avail = max(0, oi.ordered_qty - int(oi.returned_qty or 0))
+                    take = min(rem_short, avail)
+                    if take > 0:
+                        oi.returned_qty = int(oi.returned_qty or 0) + take
+                        oi.delivered_qty = max(0, oi.ordered_qty - oi.returned_qty)
+                        rem_short -= take
 
         if actual_qty > 0:
             canon_item_pid = canonical_product_id(db, item.product_id)
@@ -1261,6 +1305,102 @@ def receive_delivery_return(
         acted_by=received_by,
         now=now,
     )
+
+    # Nếu thủ kho nhận thiếu & bật tạo Đơn bù ("Đơn bù/Đã giao"):
+    # 1. Sinh đơn bù trong vinamilk_order_snapshots (không tạo DO, không trừ kho lần 2, sẵn sàng xuất HĐĐT)
+    # 2. Ghi phát sinh công nợ (+total_comp_amount) thẳng vào công nợ NVGH trong cùng 1 transaction
+    if create_compensation_order and shortage_comp_items and emp is not None:
+        from app.models.multi_tenant_invoice import Distributor
+        from app.models.product import DistributorProduct
+        from app.models.vinamilk import VinamilkOrderSnapshot
+
+        eff_dist_id = ret.distributor_id or (dr.distributor_id if dr else None) or emp.distributor_id
+        dist_code = None
+        if eff_dist_id is not None:
+            dist_obj = db.get(Distributor, eff_dist_id)
+            if dist_obj and dist_obj.code:
+                dist_code = dist_obj.code.strip().upper()
+
+        comp_order_number = f"BU-{now:%y%m%d%H%M%S}-{uuid4().hex[:4].upper()}"
+        total_comp_amount = round(sum(x["comp_amount"] for x in shortage_comp_items), 2)
+        emp_code_clean = (emp.code or "").strip().upper()
+        emp_name_clean = (emp.name or emp_code_clean).strip()
+        today_dt = now.date()
+
+        for idx_c, sc in enumerate(shortage_comp_items, start=1):
+            dp_obj = db.get(DistributorProduct, sc["product_id"])
+            sku_code = (
+                (dp_obj.distributor_sku if dp_obj else None)
+                or str(sc["product_id"])
+            )
+            prod_name = (
+                (dp_obj.distributor_product_name if dp_obj else None)
+                or sku_code
+            )
+            unit_name = (dp_obj.unit if dp_obj and dp_obj.unit else "Hộp")
+            db.add(
+                VinamilkOrderSnapshot(
+                    remote_key=f"COMP:{comp_order_number}:{idx_c}:{sku_code}",
+                    order_number=comp_order_number,
+                    original_order_number=target_order.order_number if target_order else None,
+                    customer_code=emp_code_clean,
+                    customer_name=f"NVGH {emp_code_clean} - {emp_name_clean}",
+                    product_code=sku_code,
+                    product_name=prod_name,
+                    status="Đơn bù/Đã giao",
+                    processing_status="Đơn bù/Đã giao",
+                    performed_by=received_by,
+                    distributor_code=dist_code,
+                    sync_source="RETURN_COMPENSATION",
+                    is_synthetic=True,
+                    warehouse_updated=True,
+                    returned=False,
+                    order_created_date=today_dt,
+                    delivery_date=today_dt,
+                    synced_from=today_dt,
+                    synced_to=today_dt,
+                    synced_at=now,
+                    raw_payload={
+                        "Mã đơn hàng": comp_order_number,
+                        "Mã đơn gốc": target_order.order_number if target_order else "",
+                        "Phiếu trả hàng": ret.code,
+                        "Mã KH": emp_code_clean,
+                        "Tên KH": f"NVGH {emp_code_clean} - {emp_name_clean}",
+                        "Mã SP": sku_code,
+                        "Tên SP": prod_name,
+                        "ĐVT": unit_name,
+                        "quantity": sc["shortage_qty"],
+                        "unit_price": sc["comp_unit_price"],
+                        "amount": sc["comp_amount"],
+                        "Mã NVGH": emp_code_clean,
+                        "Tên NVGH": emp_name_clean,
+                        "Mã NPP": dist_code or "",
+                        "Trạng thái tạo đơn": "Đơn bù/Đã giao",
+                        "Ghi chú": f"Đơn bù thiếu hàng trả từ phiếu {ret.code}",
+                    },
+                )
+            )
+
+        if total_comp_amount > 0:
+            db.add(
+                DebtLedgerEntry(
+                    distributor_id=eff_dist_id,
+                    party_type="EMPLOYEE",
+                    party_id=emp.id,
+                    entry_type="ADJUSTMENT",
+                    amount=total_comp_amount,
+                    source_type="RETURN_COMPENSATION",
+                    source_id=ret.id,
+                    source_code=comp_order_number,
+                    document_date=now,
+                    note=f"Đơn bù/Đã giao {comp_order_number} (nhận thiếu hàng trả phiếu {ret.code})"[:255],
+                    created_by=received_by,
+                    created_at=now,
+                )
+            )
+
+        comp_note = f"Đã tạo Đơn bù/Đã giao {comp_order_number} ({total_comp_amount:,.0f}đ) ghi nợ NV {emp_code_clean}"
+        ret.note = f"{ret.note} | {comp_note}" if ret.note else comp_note
 
     # Nếu phiếu trả phát sinh từ nghiệp vụ thay thế đơn DMS, đánh dấu đơn cũ là đã trả trên snapshot
     # để báo cáo tổng hợp doanh số không tính trùng giữa đơn cũ và đơn mới.

@@ -107,6 +107,7 @@ export default function WarehouseReceiveReturnModal({
   const [rows, setRows] = useState<Record<number, ReceiveEditRow>>({});
   const [locations, setLocations] = useState<WarehouseLocationOption[]>([]);
   const [warehouseNote, setWarehouseNote] = useState("");
+  const [createCompensationOrder, setCreateCompensationOrder] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [resolvingItemId, setResolvingItemId] = useState<number | null>(null);
   const [error, setError] = useState("");
@@ -131,6 +132,7 @@ export default function WarehouseReceiveReturnModal({
       }
       setRows(init);
       setWarehouseNote("");
+      setCreateCompensationOrder(true);
       setError("");
     }
   }
@@ -175,6 +177,23 @@ export default function WarehouseReceiveReturnModal({
     });
   }
 
+  const shortageSummary = isPending && record.items.length > 0
+    ? record.items.reduce(
+        (acc, it) => {
+          const edit = rows[it.id];
+          const actualQty = edit?.actual_received_qty ?? it.quantity;
+          const shortage = Math.max(0, it.quantity - actualQty);
+          const unitPrice =
+            it.unit_price > 0 ? it.unit_price : it.quantity > 0 ? it.amount / it.quantity : 0;
+          return {
+            qty: acc.qty + shortage,
+            amount: acc.amount + shortage * unitPrice,
+          };
+        },
+        { qty: 0, amount: 0 }
+      )
+    : { qty: 0, amount: 0 };
+
   const previewGoodCredit = record.items.length
     ? record.items.reduce((sum, it) => {
         const edit = rows[it.id];
@@ -184,7 +203,9 @@ export default function WarehouseReceiveReturnModal({
         const cond = isPending ? (edit?.item_condition ?? "GOOD") : it.item_condition;
         const unitPrice =
           it.unit_price > 0 ? it.unit_price : it.quantity > 0 ? it.amount / it.quantity : 0;
-        return cond === "GOOD" ? sum + qty * unitPrice : sum;
+        const shortage = isPending && createCompensationOrder ? Math.max(0, it.quantity - qty) : 0;
+        const creditedQty = (cond === "GOOD" ? qty : 0) + shortage;
+        return sum + creditedQty * unitPrice;
       }, 0)
     : record.amount;
 
@@ -213,6 +234,7 @@ export default function WarehouseReceiveReturnModal({
         body: JSON.stringify({
           items: itemsPayload,
           restore_stock: true,
+          create_compensation_order: shortageSummary.qty > 0 && createCompensationOrder,
           note: warehouseNote.trim() || undefined,
         }),
       });
@@ -562,17 +584,40 @@ export default function WarehouseReceiveReturnModal({
 
             {/* Warehouse Confirmation Options */}
             {isPending ? (
-              <div className="mt-3 border-t border-slate-200 pt-2.5 dark:border-slate-700">
-                <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
-                  Ghi chú của thủ kho khi nhận hàng
-                </label>
-                <input
-                  type="text"
-                  value={warehouseNote}
-                  onChange={(e) => setWarehouseNote(e.target.value)}
-                  placeholder="VD: Đã kiểm đếm đủ hàng, nhập vào vị trí A1..."
-                  className={inputCls}
-                />
+              <div className="mt-3 space-y-2 border-t border-slate-200 pt-2.5 dark:border-slate-700">
+                {shortageSummary.qty > 0 && (
+                  <div className="rounded border border-amber-300 bg-amber-50/90 px-2.5 py-2 text-[11px] text-amber-950 dark:border-amber-600/50 dark:bg-amber-950/30 dark:text-amber-200">
+                    <label className="flex cursor-pointer items-start gap-2">
+                      <input
+                        type="checkbox"
+                        checked={createCompensationOrder}
+                        onChange={(e) => setCreateCompensationOrder(e.target.checked)}
+                        className="mt-0.5 h-3.5 w-3.5 rounded border-amber-400 text-sky-600 focus:ring-sky-500"
+                      />
+                      <div>
+                        <div className="font-bold">
+                          Tạo &ldquo;Đơn bù/Đã giao&rdquo; cho NVGH {record.employee_code} cho phần hàng thiếu ({shortageSummary.qty} đvt · {formatVNDFull(shortageSummary.amount)})
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-amber-800 dark:text-amber-300">
+                          • Khép đủ số lượng đơn hủy &amp; giảm trừ công nợ đơn hủy gốc ({formatVNDFull(previewGoodCredit)})
+                          <br />• Tự động ghi nợ Đơn bù mới (+{formatVNDFull(shortageSummary.amount)}) cho NVGH · Sẵn sàng xuất HĐĐT · Không tạo DO và không trừ tồn kho lần 2.
+                        </div>
+                      </div>
+                    </label>
+                  </div>
+                )}
+                <div>
+                  <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                    Ghi chú của thủ kho khi nhận hàng
+                  </label>
+                  <input
+                    type="text"
+                    value={warehouseNote}
+                    onChange={(e) => setWarehouseNote(e.target.value)}
+                    placeholder="VD: Đã kiểm đếm đủ hàng, nhập vào vị trí A1..."
+                    className={inputCls}
+                  />
+                </div>
               </div>
             ) : (
               <div className="mt-3 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300">

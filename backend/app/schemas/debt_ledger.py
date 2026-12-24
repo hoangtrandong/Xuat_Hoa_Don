@@ -188,11 +188,13 @@ class DeliveryReturnReceiveItem(BaseModel):
     lot_number: Optional[str] = None
     location_id: Optional[int] = None
     expiry_date: Optional[datetime] = None
+    compensation_unit_price: Optional[float] = Field(default=None, ge=0)
 
 
 class DeliveryReturnReceiveRequest(BaseModel):
     items: Optional[List[DeliveryReturnReceiveItem]] = None
     restore_stock: bool = True
+    create_compensation_order: bool = False
     note: Optional[str] = None
 
 

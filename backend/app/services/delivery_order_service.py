@@ -420,8 +420,9 @@ def list_pending_orders_for_do(
         .where(
             VinamilkOrderSnapshot.order_number.is_not(None),
             or_(VinamilkOrderSnapshot.returned.is_(None), VinamilkOrderSnapshot.returned.is_(False)),
-            or_(VinamilkOrderSnapshot.status.is_(None), VinamilkOrderSnapshot.status != "Đơn Âm_Dương"),
-            or_(VinamilkOrderSnapshot.processing_status.is_(None), VinamilkOrderSnapshot.processing_status != "Đơn Âm_Dương"),
+            or_(VinamilkOrderSnapshot.status.is_(None), VinamilkOrderSnapshot.status.notin_(("Đơn Âm_Dương", "Đơn bù/Đã giao"))),
+            or_(VinamilkOrderSnapshot.processing_status.is_(None), VinamilkOrderSnapshot.processing_status.notin_(("Đơn Âm_Dương", "Đơn bù/Đã giao"))),
+            or_(VinamilkOrderSnapshot.sync_source.is_(None), VinamilkOrderSnapshot.sync_source != "RETURN_COMPENSATION"),
         )
         .order_by(VinamilkOrderSnapshot.order_created_date.desc(), VinamilkOrderSnapshot.id.desc())
     )
@@ -535,9 +536,11 @@ def list_unregistered_dms_products(
         if snap.returned is True:
             continue
         st = (snap.status or "").strip().lower()
-        if st in ("đã hủy", "hủy", "cancelled", "canceled") or st == "đơn âm_dương":
+        if st in ("đã hủy", "hủy", "cancelled", "canceled", "đơn âm_dương", "đơn bù/đã giao"):
             continue
-        if (snap.processing_status or "").strip() == "Đơn Âm_Dương":
+        if (snap.processing_status or "").strip() in ("Đơn Âm_Dương", "Đơn bù/Đã giao"):
+            continue
+        if (snap.sync_source or "").strip().upper() == "RETURN_COMPENSATION":
             continue
 
         code = (snap.product_code or "").strip().upper()
@@ -653,6 +656,21 @@ def create_dos_from_orders(
     missing = [n for n in clean_nums if n.upper() not in snaps_by_order]
     if missing:
         raise ValueError(f"Không tìm thấy dữ liệu đơn hàng: {', '.join(missing)}.")
+
+    comp_orders = [
+        n
+        for n in clean_nums
+        if any(
+            (s.sync_source or "").strip().upper() == "RETURN_COMPENSATION"
+            or (s.processing_status or "").strip() == "Đơn bù/Đã giao"
+            or (s.status or "").strip() == "Đơn bù/Đã giao"
+            for s in snaps_by_order.get(n.upper(), [])
+        )
+    ]
+    if comp_orders:
+        raise ValueError(
+            f"Các đơn sau là 'Đơn bù/Đã giao' (đã xuất kho từ đơn gốc), không được tạo Lệnh Giao Hàng (DO) để tránh trừ tồn kho lần 2: {', '.join(comp_orders)}."
+        )
 
     variance_orders = [
         n

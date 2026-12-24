@@ -6865,6 +6865,25 @@ def _bulk_delete_orders(db: Session, payload: BulkDeleteOrdersRequest) -> dict[s
     if not delete_ids:
         raise HTTPException(status_code=404, detail="Không tìm thấy đơn hàng nào khớp để xóa.")
 
+    protected_comp_orders = sorted({
+        snap.order_number
+        for snap in candidates
+        if snap.id in delete_ids
+        and snap.order_number
+        and (
+            (snap.sync_source or "").strip().upper() == "RETURN_COMPENSATION"
+            or (snap.processing_status or "").strip() == "Đơn bù/Đã giao"
+        )
+    })
+    if protected_comp_orders:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Không thể xóa tự do Đơn bù/Đã giao ({', '.join(protected_comp_orders)}) "
+                "vì đã hạch toán công nợ NVGH."
+            ),
+        )
+
     from app.services.accounting_period_service import ensure_period_not_locked
     for snap in candidates:
         if snap.id in delete_ids and snap.order_created_date is not None:

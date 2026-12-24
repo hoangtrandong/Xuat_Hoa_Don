@@ -223,6 +223,7 @@ def receive_delivery_return(
             received_by=current_user.username,
             items_payload=payload.items,
             restore_stock=payload.restore_stock,
+            create_compensation_order=payload.create_compensation_order,
             note=payload.note,
         )
     except ValueError as exc:

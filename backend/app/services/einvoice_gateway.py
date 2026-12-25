@@ -634,13 +634,14 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
         )
 
         # Gom tổng tiền hàng / tiền thuế / tiền sau thuế theo từng mức VAT
-        vat_buckets: dict[str, dict[str, float]] = {
-            "0": {"prod": 0.0, "vat": 0.0, "after": 0.0},
-            "5": {"prod": 0.0, "vat": 0.0, "after": 0.0},
-            "8": {"prod": 0.0, "vat": 0.0, "after": 0.0},
-            "10": {"prod": 0.0, "vat": 0.0, "after": 0.0},
-            "x": {"prod": 0.0, "vat": 0.0, "after": 0.0},
-            "kkknt": {"prod": 0.0, "vat": 0.0, "after": 0.0},
+        # Chỉ gửi giá trị cho mức VAT có phát sinh; mức không phát sinh để None (đúng mẫu Postman IntrustDSS)
+        vat_buckets: dict[str, dict[str, Any]] = {
+            "0": {"prod": 0.0, "vat": 0.0, "after": 0.0, "used": False},
+            "5": {"prod": 0.0, "vat": 0.0, "after": 0.0, "used": False},
+            "8": {"prod": 0.0, "vat": 0.0, "after": 0.0, "used": False},
+            "10": {"prod": 0.0, "vat": 0.0, "after": 0.0, "used": False},
+            "x": {"prod": 0.0, "vat": 0.0, "after": 0.0, "used": False},
+            "kkknt": {"prod": 0.0, "vat": 0.0, "after": 0.0, "used": False},
         }
 
         invoice_products: list[dict[str, Any]] = []
@@ -672,10 +673,13 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
 
                 if bucket_key is not None:
                     sign = -1.0 if nature == 3 and amount_before > 0 else 1.0
+                    vat_buckets[bucket_key]["used"] = True
                     vat_buckets[bucket_key]["prod"] = round(vat_buckets[bucket_key]["prod"] + sign * amount_before, 2)
                     vat_buckets[bucket_key]["vat"] = round(vat_buckets[bucket_key]["vat"] + sign * amount_vat, 2)
                     vat_buckets[bucket_key]["after"] = round(vat_buckets[bucket_key]["after"] + sign * amount_after, 2)
 
+            disc_rate = float(item.discount_rate or 0.0)
+            disc_amt = round(float(item.discount_amount or 0.0), 2)
             line_dict: dict[str, Any] = {
                 "product_code": (item.product_code or "")[:100],
                 "product_name": (item.product_name or "Hàng hóa")[:1000],
@@ -683,9 +687,9 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
                 "unit_name": (item.unit_name or "")[:300],
                 "quantity": float(item.quantity or 0.0),
                 "price": round(float(item.unit_price or 0.0), 2),
-                "vat": vat_int,
-                "discount": float(item.discount_rate or 0.0),
-                "amount_discount": round(float(item.discount_amount or 0.0), 2),
+                "vat": str(vat_int),
+                "discount": disc_rate if disc_rate else None,
+                "amount_discount": disc_amt if disc_amt else None,
                 "amount": amount_before,
                 "amount_vat": amount_vat,
                 "amount_after_vat": amount_after,
@@ -696,13 +700,16 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
 
         # Đồng bộ tổng hóa đơn khớp tuyệt đối với tổng các vat_buckets (chống lỗi IWE129 XSD do lệch làm tròn)
         if has_priced_lines:
-            total_amount_before = round(sum(b["prod"] for b in vat_buckets.values()), 2)
-            total_amount_vat = round(sum(b["vat"] for b in vat_buckets.values()), 2)
-            total_amount_after = round(sum(b["after"] for b in vat_buckets.values()), 2)
+            total_amount_before = round(sum(b["prod"] for b in vat_buckets.values() if b["used"]), 2)
+            total_amount_vat = round(sum(b["vat"] for b in vat_buckets.values() if b["used"]), 2)
+            total_amount_after = round(sum(b["after"] for b in vat_buckets.values() if b["used"]), 2)
         else:
             total_amount_before = round(float(doc.subtotal_before_tax or 0.0), 2)
             total_amount_vat = round(float(doc.vat_amount or 0.0), 2)
             total_amount_after = round(float(doc.total_payment or 0.0), 2)
+
+        def _bval(key: str, field: str) -> float | None:
+            return vat_buckets[key][field] if vat_buckets[key]["used"] else None
 
         raw_addr = (doc.buyer_address or "").strip()
         buyer_addr = (raw_addr or ("Việt Nam" if customer_object_code == "DOANH_NGHIEP" else ""))[:400]
@@ -721,32 +728,32 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
             "buyer_address": buyer_addr,
             "payment_method_name": pm_code,
             "payment_method_view_name": pm_view,
-            "note": (doc.note or "")[:4000],
+            "note": (doc.note or "").strip()[:4000] or None,
             "amount": total_amount_before,
             "amount_discount": round(float(doc.discount_amount or 0.0), 2),
-            "amount_vat0": vat_buckets["0"]["vat"],
-            "amount_vat5": vat_buckets["5"]["vat"],
-            "amount_vat8": vat_buckets["8"]["vat"],
-            "amount_vat10": vat_buckets["10"]["vat"],
-            "amount_vatx": vat_buckets["x"]["vat"],
-            "total_amount_product_vat0": vat_buckets["0"]["prod"],
-            "total_amount_product_vat5": vat_buckets["5"]["prod"],
-            "total_amount_product_vat8": vat_buckets["8"]["prod"],
-            "total_amount_product_vat10": vat_buckets["10"]["prod"],
-            "total_amount_product_vatx": vat_buckets["x"]["prod"],
-            "total_amount_product_vat_kkknt": vat_buckets["kkknt"]["prod"],
-            "amount_after_vat0": vat_buckets["0"]["after"],
-            "amount_after_vat5": vat_buckets["5"]["after"],
-            "amount_after_vat8": vat_buckets["8"]["after"],
-            "amount_after_vat10": vat_buckets["10"]["after"],
-            "amount_after_vatx": vat_buckets["x"]["after"],
-            "amount_after_vat_kkknt": vat_buckets["kkknt"]["after"],
+            "amount_vat0": _bval("0", "vat"),
+            "amount_vat5": _bval("5", "vat"),
+            "amount_vat8": _bval("8", "vat"),
+            "amount_vat10": _bval("10", "vat"),
+            "amount_vatx": _bval("x", "vat"),
+            "total_amount_product_vat0": _bval("0", "prod"),
+            "total_amount_product_vat5": _bval("5", "prod"),
+            "total_amount_product_vat8": _bval("8", "prod"),
+            "total_amount_product_vat10": _bval("10", "prod"),
+            "total_amount_product_vatx": _bval("x", "prod"),
+            "total_amount_product_vat_kkknt": _bval("kkknt", "prod"),
+            "amount_after_vat0": _bval("0", "after"),
+            "amount_after_vat5": _bval("5", "after"),
+            "amount_after_vat8": _bval("8", "after"),
+            "amount_after_vat10": _bval("10", "after"),
+            "amount_after_vatx": _bval("x", "after"),
+            "amount_after_vat_kkknt": _bval("kkknt", "after"),
             "total_amount_vat": total_amount_vat,
             "amount_after_vat": total_amount_after,
             "total_payment": total_amount_after,
             "currency_code": "VND",
-            "currency_rate": 1,
-            "the_order": ", ".join(doc.source_order_numbers)[:100],
+            "currency_rate": None,
+            "the_order": ", ".join(doc.source_order_numbers)[:100] or None,
             "invoice_products": invoice_products,
         }
         if raw_cccd:

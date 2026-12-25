@@ -89,6 +89,8 @@ class IntrustEInvoiceClient:
 
         url = f"{self.base_url}/v1/login"
         body = {
+            # Server dev thực tế đọc "tax_code" (tài liệu ghi "taxcode") -> gửi cả hai.
+            "tax_code": self.taxcode,
             "taxcode": self.taxcode,
             "username": self.username,
             "password": self.password,

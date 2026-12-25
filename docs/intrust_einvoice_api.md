@@ -66,7 +66,7 @@ Các phương thức HTTP được sử dụng: `POST`, `GET`…
 #### Request
 ```json
 {
-  "taxcode": "9999999999",
+  "tax_code": "9999999999",
   "username": "",
   "password": ""
 }

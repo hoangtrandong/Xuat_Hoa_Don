@@ -5473,6 +5473,7 @@ class IntrustWebhookResultPayload(BaseModel):
 @router.post("/configs/{config_id}/intrust/templates")
 def fetch_intrust_templates(
     config_id: int,
+    taxcode: str | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -5485,7 +5486,7 @@ def fetch_intrust_templates(
         raise HTTPException(status_code=403, detail="Bạn không có quyền truy cập cấu hình của NPP này.")
 
     dist = db.get(Distributor, cfg.distributor_id)
-    taxcode = (dist.tax_code if dist else "") or ""
+    taxcode = (taxcode or "").strip() or (dist.tax_code if dist else "") or ""
     password = decrypt_supplier_secret(cfg.encrypted_secret) or ""
 
     try:

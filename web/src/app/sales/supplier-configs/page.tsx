@@ -1725,9 +1725,11 @@ export default function MultiTenantSupplierConfigsPage() {
                     <button
                       type="button"
                       onClick={async () => {
+                        const mst = window.prompt("Nhập MST bên bán (header taxcode) để lấy mẫu HĐ. Để trống = MST của NPP:", "");
+                        if (mst === null) return;
                         try {
                           const res = await apiFetch(
-                            `${API_URL}/einvoice/configs/${ic.id}/intrust/templates`,
+                            `${API_URL}/einvoice/configs/${ic.id}/intrust/templates${mst.trim() ? `?taxcode=${encodeURIComponent(mst.trim())}` : ""}`,
                             { method: "POST" }
                           );
                           const data = await res.json().catch(() => ({}));

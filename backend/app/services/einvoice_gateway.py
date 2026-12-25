@@ -148,6 +148,12 @@ class PreviewInvoiceDocument(BaseModel):
     vat_breakdown: list[dict[str, Any]] = Field(default_factory=list)
     amount_in_words: str = ""
     note: str = ""
+    adjustment_type: int = 1  # 1: Gốc, 3: Thay thế, 5: Điều chỉnh, 11/13/15
+    origin_id: str | None = None
+    adjustment_reason_code: str | None = None
+    destroy_reason: str | None = None
+    doc_relate_symbol: str | None = None
+    doc_relate_date: str | None = None
     form_layout_config: dict[str, Any] = Field(default_factory=dict)
     items: list[PreviewInvoiceLine] = Field(default_factory=list)
     provider_payload_preview: dict[str, Any] = Field(default_factory=dict)
@@ -714,11 +720,15 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
         raw_addr = (doc.buyer_address or "").strip()
         buyer_addr = (raw_addr or ("Việt Nam" if customer_object_code == "DOANH_NGHIEP" else ""))[:400]
 
+        adj_type = int(doc.adjustment_type or 1)
         invoice_obj: dict[str, Any] = {
             "other_id": other_id,
             "template_code": tpl_code,
             "invoice_series": inv_series,
-            "adjustment_type": 1,
+            "origin_id": (doc.origin_id or "").strip() or None,
+            "doc_relate_symbol": (doc.doc_relate_symbol or "").strip() or None,
+            "doc_relate_date": (doc.doc_relate_date or "").strip() or None,
+            "adjustment_type": adj_type,
             "customer_object_code": customer_object_code,
             "customer_name": (doc.buyer_legal_name or doc.buyer_name or "")[:500] if raw_tax else "",
             "buyer_tax_code": raw_tax[:50],
@@ -756,6 +766,10 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
             "the_order": ", ".join(doc.source_order_numbers)[:100] or None,
             "invoice_products": invoice_products,
         }
+        if adj_type in {3, 5, 13, 15}:
+            invoice_obj["destroy_reason"] = (doc.destroy_reason or doc.note or "").strip()[:1000] or None
+            if doc.adjustment_reason_code is not None and str(doc.adjustment_reason_code).strip():
+                invoice_obj["adjustment_reason_code"] = str(doc.adjustment_reason_code).strip()
         if raw_cccd:
             invoice_obj["id_card"] = raw_cccd[:12]
         return {"invoice": invoice_obj}

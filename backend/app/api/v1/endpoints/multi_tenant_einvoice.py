@@ -2883,6 +2883,11 @@ class AdjustOrReplaceInvoiceRequest(BaseModel):
     reason: str
     return_reference: str | None = None
     items: list[AdjustOrReplaceItemIn]
+    adjustment_reason_code: str | None = None
+    doc_relate_symbol: str | None = None
+    doc_relate_date: str | None = None
+    push_to_intrust: bool = False
+    publish_immediately: bool = False
 
 
 @router.get("/tax-inventory")
@@ -3313,12 +3318,156 @@ def adjust_or_replace_issued_invoice(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    intrust_pushed = False
+    intrust_error: str | None = None
+    if payload.push_to_intrust:
+        if (parent.provider or "").upper() != "INTRUST":
+            raise HTTPException(
+                status_code=400,
+                detail="Hóa đơn gốc không thuộc nhà cung cấp IntrustDSS nên không thể đẩy điều chỉnh/thay thế sang IntrustDSS.",
+            )
+        origin_id = (parent.external_invoice_id or "").strip()
+        if not origin_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Hóa đơn gốc chưa có ID hóa đơn trên IntrustDSS (origin_id). Vui lòng đồng bộ trạng thái IntrustDSS trước.",
+            )
+        reason_code = (payload.adjustment_reason_code or "").strip()
+        if not reason_code:
+            raise HTTPException(
+                status_code=400,
+                detail="Bắt buộc chọn Mã lý do điều chỉnh/thay thế (Phụ lục XVII QĐ 1233) khi đẩy sang IntrustDSS.",
+            )
+
+        cfg = db.get(DistributorInvoiceConfig, parent.invoice_config_id) if parent.invoice_config_id else None
+        if cfg is None or (cfg.provider or "").upper() != "INTRUST":
+            cfg = db.scalar(
+                select(DistributorInvoiceConfig)
+                .where(
+                    DistributorInvoiceConfig.distributor_id == parent.distributor_id,
+                    func.upper(DistributorInvoiceConfig.provider) == "INTRUST",
+                    DistributorInvoiceConfig.status == "active",
+                )
+                .order_by(DistributorInvoiceConfig.is_default.desc(), DistributorInvoiceConfig.id.desc())
+            )
+        if cfg is None:
+            raise HTTPException(status_code=400, detail="Không tìm thấy cấu hình cổng IntrustDSS cho NPP này.")
+
+        dist = db.get(Distributor, parent.distributor_id)
+        from app.services.einvoice_gateway import (
+            IntrustEInvoiceProvider,
+            PreviewInvoiceDocument,
+            PreviewInvoiceLine,
+            number_to_vietnamese_words,
+        )
+
+        new_inv_items = list(
+            db.scalars(
+                select(IssuedInvoiceItem)
+                .where(IssuedInvoiceItem.issued_invoice_id == new_inv.id)
+                .order_by(IssuedInvoiceItem.line_number.asc(), IssuedInvoiceItem.id.asc())
+            ).all()
+        )
+        preview_lines = [
+            PreviewInvoiceLine(
+                line_number=it.line_number or idx,
+                item_type="NORMAL",
+                product_code=it.product_code or "",
+                product_name=it.product_name or "Hàng hóa",
+                unit_name=it.unit_name or "Đơn vị",
+                quantity=float(it.quantity or 0.0),
+                unit_price=float(it.unit_price or 0.0),
+                discount_rate=0.0,
+                discount_amount=0.0,
+                amount_before_tax=float(it.amount_before_tax or 0.0),
+                vat_rate=float(it.vat_rate if it.vat_rate is not None else (cfg.default_vat_rate or 8.0)),
+                vat_amount=float(it.vat_amount or 0.0),
+                total_amount=float(it.total_amount or 0.0),
+            )
+            for idx, it in enumerate(new_inv_items, start=1)
+        ]
+
+        adj_type = 5 if (payload.mode or "").upper() == "ADJUSTMENT" else 3
+        total_pay = float(new_inv.total_payment or 0.0)
+        doc = PreviewInvoiceDocument(
+            distributor_id=parent.distributor_id,
+            distributor_code=dist.code if dist else "",
+            distributor_name=dist.name if dist else "",
+            seller_company_id=parent.seller_company_id,
+            seller_tax_code=(parent.seller_tax_code or (dist.tax_code if dist else "") or "").strip(),
+            seller_address=(dist.address if dist else "") or "",
+            seller_phone=(dist.phone if dist else "") or "",
+            seller_bank_account=cfg.seller_bank_account or "",
+            seller_bank_name=cfg.seller_bank_name or "",
+            invoice_config_id=cfg.id,
+            provider="INTRUST",
+            invoice_template_code=parent.invoice_template_code or cfg.invoice_template_code,
+            invoice_series=parent.invoice_series or cfg.invoice_series,
+            supplier_code=parent.supplier_code or "DMS",
+            source_order_numbers=list(parent.source_order_numbers or []),
+            buyer_code=parent.buyer_code or "",
+            buyer_name=parent.buyer_name or "Khách lẻ",
+            buyer_legal_name=parent.buyer_legal_name or parent.buyer_name or "",
+            buyer_tax_code=parent.buyer_tax_code or "",
+            buyer_address=parent.buyer_address or "Việt Nam",
+            buyer_email=parent.buyer_email or "",
+            payment_method=parent.payment_method or cfg.default_payment_method or "TM/CK",
+            subtotal_before_tax=float(new_inv.subtotal_before_tax or 0.0),
+            discount_amount=0.0,
+            vat_rate=float(parent.vat_rate or cfg.default_vat_rate or 8.0),
+            vat_amount=float(new_inv.vat_amount or 0.0),
+            total_payment=total_pay,
+            amount_in_words=number_to_vietnamese_words(abs(total_pay)),
+            note=new_inv.note or payload.reason,
+            adjustment_type=adj_type,
+            origin_id=origin_id,
+            adjustment_reason_code=reason_code,
+            destroy_reason=payload.reason.strip(),
+            doc_relate_symbol=payload.doc_relate_symbol,
+            doc_relate_date=payload.doc_relate_date,
+            items=preview_lines,
+        )
+
+        try:
+            issue_res = IntrustEInvoiceProvider().issue_invoice(
+                doc=doc,
+                config=cfg,
+                publish_immediately=payload.publish_immediately,
+            )
+            new_inv.provider = "INTRUST"
+            new_inv.invoice_config_id = cfg.id
+            new_inv.invoice_template_code = issue_res.get("invoice_template_code") or new_inv.invoice_template_code
+            new_inv.invoice_series = issue_res.get("invoice_series") or new_inv.invoice_series
+            new_inv.invoice_number = issue_res.get("invoice_number") or new_inv.invoice_number
+            new_inv.tax_authority_code = issue_res.get("tax_authority_code")
+            new_inv.transaction_id = issue_res.get("transaction_id")
+            new_inv.other_id = issue_res.get("other_id")
+            new_inv.external_invoice_id = issue_res.get("external_invoice_id")
+            new_inv.verify_code = issue_res.get("verify_code")
+            new_inv.link_pdf_file = issue_res.get("link_pdf_file")
+            new_inv.provider_status = issue_res.get("provider_status")
+            new_inv.status = issue_res.get("status", "ISSUED" if payload.publish_immediately else "DRAFT")
+            new_inv.provider_payload = issue_res.get("provider_payload", {})
+            new_inv.provider_response = issue_res
+            if payload.publish_immediately:
+                new_inv.issued_at = datetime.utcnow()
+            db.add(new_inv)
+            db.commit()
+            intrust_pushed = True
+        except IntrustEInvoiceError as exc:
+            intrust_error = str(exc)
+            raise HTTPException(status_code=502, detail=f"Đã lưu nháp nội bộ #{new_inv.id}, nhưng đẩy sang IntrustDSS thất bại: {intrust_error}") from exc
+
     return {
         "ok": True,
         "id": new_inv.id,
         "invoice_type": new_inv.invoice_type,
         "parent_invoice_id": new_inv.parent_invoice_id,
         "parent_status": parent.status,
+        "status": new_inv.status,
+        "invoice_number": new_inv.invoice_number,
+        "provider_status": new_inv.provider_status,
+        "intrust_pushed": intrust_pushed,
         "subtotal_before_tax": float(new_inv.subtotal_before_tax or 0),
         "vat_amount": float(new_inv.vat_amount or 0),
         "total_payment": float(new_inv.total_payment or 0),

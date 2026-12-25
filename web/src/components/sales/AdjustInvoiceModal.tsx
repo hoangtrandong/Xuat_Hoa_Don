@@ -23,8 +23,31 @@ export interface AdjustableInvoice {
   invoice_number: string;
   buyer_name: string;
   buyer_tax_code: string;
+  provider?: string;
+  external_invoice_id?: string | null;
   items: AdjustableInvoiceItem[];
 }
+
+const ADJUSTMENT_REASON_OPTIONS: { code: string; label: string }[] = [
+  { code: "7", label: "7 — Sai số lượng / đơn giá / tổng tiền" },
+  { code: "4", label: "4 — Điều chỉnh HĐ (nhận cho cả HĐ MTT)" },
+  { code: "5", label: "5 — Điều chỉnh giá trị / trả hàng (nhận cho cả HĐ MTT)" },
+  { code: "1", label: "1 — Điều chỉnh tên / địa chỉ người mua" },
+  { code: "2", label: "2 — Điều chỉnh MST người mua" },
+  { code: "3", label: "3 — Điều chỉnh tên hàng hóa / ĐVT" },
+  { code: "8", label: "8 — Điều chỉnh thuế suất / tiền thuế GTGT" },
+  { code: "9", label: "9 — Điều chỉnh chiết khấu thương mại" },
+  { code: "10", label: "10 — Điều chỉnh hình thức thanh toán" },
+  { code: "11", label: "11 — Điều chỉnh thông tin khác (không thay đổi tiền)" },
+  { code: "12", label: "12 — Điều chỉnh theo biên bản thanh tra / kiểm tra" },
+  { code: "13", label: "13 — Lý do điều chỉnh khác theo QĐ 1233" },
+];
+
+const REPLACEMENT_REASON_OPTIONS: { code: string; label: string }[] = [
+  { code: "6", label: "6 — Thay thế hóa đơn lập sai theo NĐ 123" },
+  { code: "13", label: "13 — Thay thế theo thỏa thuận 2 bên" },
+  { code: "14", label: "14 — Lý do thay thế khác theo QĐ 1233" },
+];
 
 const inputCls =
   "w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500";
@@ -41,6 +64,10 @@ export default function AdjustInvoiceModal({
   const [mode, setMode] = useState<"ADJUSTMENT" | "REPLACEMENT">("ADJUSTMENT");
   const [reason, setReason] = useState("Khách hàng trả lại hàng theo phiếu trả hàng");
   const [returnRef, setReturnRef] = useState("");
+  const [adjustmentReasonCode, setAdjustmentReasonCode] = useState("7");
+  const [docRelateSymbol, setDocRelateSymbol] = useState("");
+  const [docRelateDate, setDocRelateDate] = useState("");
+  const [intrustAction, setIntrustAction] = useState<"LOCAL_ONLY" | "INTRUST_DRAFT" | "INTRUST_PUBLISH">("LOCAL_ONLY");
   const [qtys, setQtys] = useState<Record<number, string>>(() => {
     const init: Record<number, string> = {};
     invoice.items.forEach((it) => {
@@ -53,6 +80,7 @@ export default function AdjustInvoiceModal({
 
   function switchMode(nextMode: "ADJUSTMENT" | "REPLACEMENT") {
     setMode(nextMode);
+    setAdjustmentReasonCode(nextMode === "ADJUSTMENT" ? "7" : "6");
     const next: Record<number, string> = {};
     invoice.items.forEach((it) => {
       next[it.line_number] = nextMode === "REPLACEMENT" ? String(it.quantity) : "0";
@@ -93,6 +121,11 @@ export default function AdjustInvoiceModal({
           mode,
           reason: reason.trim(),
           return_reference: returnRef.trim() || null,
+          adjustment_reason_code: adjustmentReasonCode || null,
+          doc_relate_symbol: docRelateSymbol.trim() || null,
+          doc_relate_date: docRelateDate.trim() || null,
+          push_to_intrust: intrustAction !== "LOCAL_ONLY",
+          publish_immediately: intrustAction === "INTRUST_PUBLISH",
           items: previewLines.map((x) => ({
             parent_item_id: x.it.id ?? null,
             product_code: x.it.product_code,
@@ -104,12 +137,20 @@ export default function AdjustInvoiceModal({
           })),
         }),
       });
-      const data = (await resp.json().catch(() => ({}))) as { detail?: string; id?: number };
+      const data = (await resp.json().catch(() => ({}))) as {
+        detail?: string;
+        id?: number;
+        intrust_pushed?: boolean;
+        invoice_number?: string;
+      };
       if (!resp.ok) throw new Error(data.detail || "Không thể lập hóa đơn điều chỉnh/thay thế.");
+      const intrustNote = data.intrust_pushed
+        ? ` & đã đẩy sang IntrustDSS${data.invoice_number ? ` (Số HĐ: ${data.invoice_number})` : " (Ghi tạm)"}`
+        : "";
       onSuccess(
         mode === "ADJUSTMENT"
-          ? `Đã lập Hóa đơn Điều chỉnh giảm #${data.id} cho HĐ ${invoice.invoice_number} và hoàn tồn kho thuế.`
-          : `Đã lập Hóa đơn Thay thế #${data.id} cho HĐ ${invoice.invoice_number}.`,
+          ? `Đã lập Hóa đơn Điều chỉnh giảm #${data.id} cho HĐ ${invoice.invoice_number}${intrustNote} và hoàn tồn kho thuế.`
+          : `Đã lập Hóa đơn Thay thế #${data.id} cho HĐ ${invoice.invoice_number}${intrustNote}.`,
       );
       onClose();
     } catch (e) {
@@ -188,7 +229,7 @@ export default function AdjustInvoiceModal({
               <input disabled value={invoice.buyer_name} className={inputCls} />
             </div>
 
-            <div className="sm:col-span-2 xl:col-span-4">
+            <div className="sm:col-span-2">
               <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
                 Lý do điều chỉnh / thay thế <span className="text-red-600">*</span>
               </label>
@@ -199,6 +240,64 @@ export default function AdjustInvoiceModal({
                 placeholder="Nhập lý do rõ ràng theo quy định NĐ 123..."
                 className={inputCls}
               />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+                Mã lý do (Phụ lục XVII QĐ 1233 — IntrustDSS)
+              </label>
+              <select
+                value={adjustmentReasonCode}
+                onChange={(e) => setAdjustmentReasonCode(e.target.value)}
+                className={inputCls}
+              >
+                {(mode === "ADJUSTMENT" ? ADJUSTMENT_REASON_OPTIONS : REPLACEMENT_REASON_OPTIONS).map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+                Số văn bản thỏa thuận 2 bên
+              </label>
+              <input
+                value={docRelateSymbol}
+                onChange={(e) => setDocRelateSymbol(e.target.value)}
+                placeholder="VD: BBTT-01/2026 (nếu có)"
+                className={inputCls}
+              />
+            </div>
+
+            <div>
+              <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+                Ngày văn bản thỏa thuận
+              </label>
+              <input
+                type="date"
+                value={docRelateDate}
+                onChange={(e) => setDocRelateDate(e.target.value)}
+                className={inputCls}
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+                Đẩy sang cổng IntrustDSS
+              </label>
+              <select
+                value={intrustAction}
+                onChange={(e) =>
+                  setIntrustAction(e.target.value as "LOCAL_ONLY" | "INTRUST_DRAFT" | "INTRUST_PUBLISH")
+                }
+                className={inputCls}
+              >
+                <option value="LOCAL_ONLY">Chỉ lưu nháp nội bộ DMS (không gọi IntrustDSS)</option>
+                <option value="INTRUST_DRAFT">Lưu &amp; Gửi nháp sang IntrustDSS (export-draft)</option>
+                <option value="INTRUST_PUBLISH">Lưu &amp; Phát hành trực tiếp IntrustDSS (export)</option>
+              </select>
             </div>
           </div>
 

@@ -11,7 +11,34 @@ from typing import Any
 
 import httpx
 
-DEFAULT_INTRUST_API_URL = "https://api-deveinvoice.intrustdss.xyz/public"
+DEFAULT_INTRUST_API_URL = "https://api-deveinvoice.intrustdss.xyz/integrate/partner"
+LEGACY_INTRUST_API_PATH = "/public"
+PARTNER_INTRUST_API_PATH = "/integrate/partner"
+
+# Đường dẫn endpoint theo bộ API: partner (/integrate/partner) hoặc legacy (/public/v1)
+_PARTNER_PATHS = {
+    "login": "/login",
+    "templates": "/templates",
+    "export": "/invoices/export",
+    "export_draft": "/invoices/export-draft",
+    "by_other_ids": "/invoices/get-by-other-ids",
+}
+_LEGACY_PATHS = {
+    "login": "/v1/login",
+    "templates": "/v1/getTemplate",
+    "export": "/v1/exportInvoice",
+    "export_draft": "/v1/exportInvoiceDraft",
+    "by_other_ids": "/v1/getInvoiceByOtherIds",
+}
+
+
+def _normalize_base_url(raw: str | None) -> str:
+    """URL chỉ có host (không path) được hiểu là bộ API partner."""
+    url = ((raw or "").strip() or DEFAULT_INTRUST_API_URL).rstrip("/")
+    scheme_end = url.find("://")
+    if scheme_end != -1 and "/" not in url[scheme_end + 3 :]:
+        url += PARTNER_INTRUST_API_PATH
+    return url
 
 # Cache access_token theo (base_url, taxcode, username) -> (access_token, expires_at_monotonic)
 _TOKEN_CACHE: dict[tuple[str, str, str], tuple[str, float]] = {}
@@ -63,7 +90,9 @@ class IntrustEInvoiceClient:
         self.taxcode = (taxcode or "").strip()
         self.username = (username or "").strip()
         self.password = password or ""
-        self.base_url = ((base_url or "").strip() or DEFAULT_INTRUST_API_URL).rstrip("/")
+        self.base_url = _normalize_base_url(base_url)
+        self.is_legacy = LEGACY_INTRUST_API_PATH in self.base_url and "/integrate" not in self.base_url
+        self._paths = _LEGACY_PATHS if self.is_legacy else _PARTNER_PATHS
         self.timeout = timeout
 
         if not self.taxcode:
@@ -80,21 +109,19 @@ class IntrustEInvoiceClient:
             _TOKEN_CACHE.pop(self._cache_key, None)
 
     def login(self, force_refresh: bool = False) -> str:
-        """Gọi POST /v1/login lấy access_token (có cache theo expires_in)."""
+        """Đăng nhập lấy access_token (có cache theo expires_in)."""
         if not force_refresh:
             with _TOKEN_LOCK:
                 cached = _TOKEN_CACHE.get(self._cache_key)
                 if cached and cached[1] > time.monotonic():
                     return cached[0]
 
-        url = f"{self.base_url}/v1/login"
-        body = {
-            # Server dev thực tế đọc "tax_code" (tài liệu ghi "taxcode") -> gửi cả hai.
-            "tax_code": self.taxcode,
-            "taxcode": self.taxcode,
-            "username": self.username,
-            "password": self.password,
-        }
+        url = f"{self.base_url}{self._paths['login']}"
+        body: dict[str, Any] = {"username": self.username, "password": self.password}
+        if self.is_legacy:
+            # Server legacy đọc "tax_code" (tài liệu ghi "taxcode") -> gửi cả hai.
+            body["tax_code"] = self.taxcode
+            body["taxcode"] = self.taxcode
         headers = {"Content-Type": "application/json; charset=UTF-8"}
 
         try:
@@ -165,8 +192,8 @@ class IntrustEInvoiceClient:
         raise IntrustEInvoiceError(f"Không thể xác thực lại với IntrustDSS cho {path}.")
 
     def get_templates(self) -> list[dict[str, Any]]:
-        """Gọi POST /v1/getTemplate lấy danh sách mẫu số & ký hiệu hóa đơn."""
-        payload = self._post_authed("/v1/getTemplate", body={})
+        """Gọi API lấy danh sách mẫu (getTemplate/templates) mẫu số & ký hiệu hóa đơn."""
+        payload = self._post_authed(self._paths["templates"], body={})
         data = payload.get("data")
         if isinstance(data, list):
             return data
@@ -174,11 +201,11 @@ class IntrustEInvoiceClient:
 
     def export_invoice(self, invoice_payload: dict[str, Any]) -> dict[str, Any]:
         """Gọi POST /v1/exportInvoice để phát hành hóa đơn trực tiếp."""
-        return self._post_authed("/v1/exportInvoice", body=invoice_payload)
+        return self._post_authed(self._paths["export"], body=invoice_payload)
 
     def export_invoice_draft(self, invoice_payload: dict[str, Any]) -> dict[str, Any]:
         """Gọi POST /v1/exportInvoiceDraft để tạo hóa đơn ghi tạm (nháp)."""
-        return self._post_authed("/v1/exportInvoiceDraft", body=invoice_payload)
+        return self._post_authed(self._paths["export_draft"], body=invoice_payload)
 
     def get_invoices_by_other_ids(
         self,
@@ -194,7 +221,7 @@ class IntrustEInvoiceClient:
         if xml_type is not None:
             invoice_body["xml_type"] = xml_type
 
-        payload = self._post_authed("/v1/getInvoiceByOtherIds", body={"invoice": invoice_body})
+        payload = self._post_authed(self._paths["by_other_ids"], body={"invoice": invoice_body})
         data = payload.get("data") or {}
         invoices = data.get("invoices")
         if isinstance(invoices, list):

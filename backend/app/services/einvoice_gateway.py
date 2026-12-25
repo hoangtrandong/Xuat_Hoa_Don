@@ -652,6 +652,7 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
 
         invoice_products: list[dict[str, Any]] = []
         has_priced_lines = False
+        line_item_discounts_total = 0.0
         discount_lines_total = 0.0
         for idx, item in enumerate(doc.items, start=1):
             nature = self._map_item_nature(item.item_type)
@@ -702,6 +703,8 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
 
             disc_rate = float(item.discount_rate or 0.0)
             disc_amt = round(float(item.discount_amount or 0.0), 2)
+            if nature != 3 and disc_amt > 0:
+                line_item_discounts_total = round(line_item_discounts_total + disc_amt, 2)
             if nature == 3:
                 line_dict: dict[str, Any] = {
                     "product_code": None,
@@ -748,8 +751,9 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
             total_amount_vat = round(float(doc.vat_amount or 0.0), 2)
             total_amount_after = round(float(doc.total_payment or 0.0), 2)
 
+        computed_total_discount = round(line_item_discounts_total + discount_lines_total, 2)
         total_discount_amount = round(
-            max(float(doc.discount_amount or 0.0), discount_lines_total),
+            max(float(doc.discount_amount or 0.0), computed_total_discount),
             2,
         )
 

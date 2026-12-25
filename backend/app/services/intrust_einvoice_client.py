@@ -22,6 +22,8 @@ _PARTNER_PATHS = {
     "export": "/invoices/export",
     "export_draft": "/invoices/export-draft",
     "by_other_ids": "/invoices/get-by-other-ids",
+    "business_info": "/customers/business-info",
+    "preview": "/invoices/preview",
 }
 _LEGACY_PATHS = {
     "login": "/v1/login",
@@ -29,6 +31,8 @@ _LEGACY_PATHS = {
     "export": "/v1/exportInvoice",
     "export_draft": "/v1/exportInvoiceDraft",
     "by_other_ids": "/v1/getInvoiceByOtherIds",
+    "business_info": "/v1/getBusinessInfo",
+    "preview": "/v1/previewInvoice",
 }
 
 
@@ -43,6 +47,20 @@ def _normalize_base_url(raw: str | None) -> str:
 # Cache access_token theo (base_url, taxcode, username) -> (access_token, expires_at_monotonic)
 _TOKEN_CACHE: dict[tuple[str, str, str], tuple[str, float]] = {}
 _TOKEN_LOCK = threading.Lock()
+
+# Phụ lục 8: Danh mục trạng thái người nộp thuế (IntrustDSS v1.2)
+TAXPAYER_STATUS_LABELS: dict[str, str] = {
+    "00": "NNT đã được cấp MST",
+    "01": "NNT ngừng hoạt động và đã hoàn thành thủ tục chấm dứt hiệu lực MST",
+    "02": "NNT đã chuyển cơ quan thuế quản lý",
+    "03": "NNT ngừng hoạt động nhưng chưa hoàn thành thủ tục chấm dứt hiệu lực MST",
+    "04": "NNT đang hoạt động (HKD/CNKD chưa đủ thông tin đăng ký thuế)",
+    "05": "NNT tạm ngừng hoạt động, kinh doanh",
+    "06": "NNT không hoạt động tại địa chỉ đã đăng ký",
+    "07": "NNT chờ làm thủ tục phá sản",
+    "09": "NNT chờ xác minh tình trạng hoạt động tại địa chỉ đã đăng ký",
+    "10": "MST chờ cập nhật thông tin số định danh cá nhân",
+}
 
 
 class IntrustEInvoiceError(RuntimeError):
@@ -227,3 +245,67 @@ class IntrustEInvoiceClient:
         if isinstance(invoices, list):
             return invoices
         return []
+
+    def lookup_business_info(self, buyer_tax_code: str) -> dict[str, Any]:
+        """Gọi POST /integrate/partner/customers/business-info để tra cứu thông tin người nộp thuế theo MST."""
+        clean_code = (buyer_tax_code or "").strip()
+        if not clean_code:
+            raise IntrustEInvoiceError("Vui lòng nhập mã số thuế cần tra cứu.")
+
+        payload = self._post_authed(
+            self._paths["business_info"],
+            body={"tax_code": clean_code, "taxcode": clean_code},
+        )
+        raw_data = payload.get("data")
+        info: dict[str, Any] = {}
+        if isinstance(raw_data, list) and raw_data and isinstance(raw_data[0], dict):
+            info = raw_data[0]
+        elif isinstance(raw_data, dict):
+            info = raw_data
+
+        def _pick(*keys: str) -> str:
+            for k in keys:
+                val = info.get(k)
+                if val is not None and str(val).strip():
+                    return str(val).strip()
+            return ""
+
+        status_code = _pick("status", "trang_thai")
+        return {
+            "tax_code": _pick("tax_code", "taxcode", "mst", "code") or clean_code,
+            "company_name": _pick("company_name", "name", "customer_name", "ten_nnt", "title"),
+            "address": _pick("address", "buyer_address", "dia_chi"),
+            "status": status_code,
+            "status_label": TAXPAYER_STATUS_LABELS.get(status_code, status_code),
+            "raw_data": info,
+        }
+
+    def preview_invoice(self, invoice_payload: dict[str, Any]) -> dict[str, Any]:
+        """Gọi POST /integrate/partner/invoices/preview để xem trước hóa đơn dạng PDF (base64)."""
+        payload = self._post_authed(self._paths["preview"], body=invoice_payload)
+        raw_data = payload.get("data")
+
+        pdf_obj: dict[str, Any] = {}
+        if isinstance(raw_data, list) and raw_data:
+            first = raw_data[0] if isinstance(raw_data[0], dict) else {}
+            inv = first.get("invoice") if isinstance(first.get("invoice"), dict) else first
+            if isinstance(inv, dict) and isinstance(inv.get("pdf_file"), dict):
+                pdf_obj = inv["pdf_file"]
+        elif isinstance(raw_data, dict):
+            inv = raw_data.get("invoice") if isinstance(raw_data.get("invoice"), dict) else raw_data
+            if isinstance(inv, dict) and isinstance(inv.get("pdf_file"), dict):
+                pdf_obj = inv["pdf_file"]
+
+        file_content = str(pdf_obj.get("file_content") or "").strip()
+        file_name = str(pdf_obj.get("file_name") or "invoice_preview.pdf").strip()
+        if not file_content:
+            raise IntrustEInvoiceError(
+                "IntrustDSS không trả về nội dung file PDF xem trước (file_content rỗng).",
+                raw_response=payload,
+            )
+
+        return {
+            "file_name": file_name,
+            "file_content": file_content,
+            "raw_response": payload,
+        }

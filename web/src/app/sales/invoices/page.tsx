@@ -10,6 +10,7 @@ import {
   Send,
   FileCheck2,
   Eye,
+  Search,
   Sparkles,
   Layers,
   ShieldCheck,
@@ -202,6 +203,8 @@ export default function EInvoiceGatewayPage() {
     buyer_address: "",
     payment_method: "",
   });
+  const [lookingUpMst, setLookingUpMst] = useState(false);
+  const [previewingIntrustPdf, setPreviewingIntrustPdf] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [issuing, setIssuing] = useState(false);
@@ -404,6 +407,85 @@ export default function EInvoiceGatewayPage() {
   }
 
   const currentConfig = invoiceConfigs.find((c) => c.id === selectedConfigId) ?? null;
+
+  async function handleLookupIntrustMst() {
+    const mst = buyerOverride.buyer_tax_code.trim();
+    if (!mst) {
+      setError("Vui lòng nhập Mã số thuế bên mua trước khi tra cứu.");
+      return;
+    }
+    setLookingUpMst(true);
+    setError("");
+    setMessage("");
+    try {
+      const res = await apiFetch(`${API_URL}/einvoice/intrust/business-info`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tax_code: mst,
+          distributor_id: selectedDistId || undefined,
+          invoice_config_id: selectedConfigId || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Không thể tra cứu MST trên IntrustDSS.");
+      setBuyerOverride((prev) => ({
+        ...prev,
+        buyer_name: data.company_name || prev.buyer_name,
+        buyer_address: data.address || prev.buyer_address,
+      }));
+      const statusSuffix = data.status_label
+        ? ` — Trạng thái: ${data.status ? `[${data.status}] ` : ""}${data.status_label}`
+        : "";
+      setMessage(
+        `Tra cứu MST ${data.tax_code || mst} thành công${data.company_name ? `: ${data.company_name}` : ""}${statusSuffix}`
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Lỗi tra cứu MST qua IntrustDSS.");
+    } finally {
+      setLookingUpMst(false);
+    }
+  }
+
+  async function handleIntrustPdfPreview() {
+    if (!selectedDistId || selectedOrders.length === 0) return;
+    setPreviewingIntrustPdf(true);
+    setError("");
+    setMessage("");
+    try {
+      const cleanOverride: Record<string, string> = {};
+      if (buyerOverride.buyer_name.trim()) cleanOverride.buyer_name = buyerOverride.buyer_name.trim();
+      if (buyerOverride.buyer_tax_code.trim()) cleanOverride.buyer_tax_code = buyerOverride.buyer_tax_code.trim();
+      if (buyerOverride.buyer_address.trim()) cleanOverride.buyer_address = buyerOverride.buyer_address.trim();
+      if (buyerOverride.payment_method.trim()) cleanOverride.payment_method = buyerOverride.payment_method.trim();
+
+      const res = await apiFetch(`${API_URL}/einvoice/intrust/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          distributor_id: selectedDistId,
+          invoice_config_id: selectedConfigId,
+          order_numbers: selectedOrders,
+          buyer_override: Object.keys(cleanOverride).length > 0 ? cleanOverride : undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Không thể xem trước PDF từ IntrustDSS.");
+      const b64 = String(data.file_content || "").replace(/^data:application\/pdf;base64,/, "");
+      const binary = window.atob(b64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: "application/pdf" });
+      window.open(URL.createObjectURL(blob), "_blank", "noopener,noreferrer");
+      setMessage(`Đã mở bản xem trước PDF IntrustDSS (${data.file_name || "invoice_preview.pdf"}).`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Lỗi xem trước PDF IntrustDSS.");
+    } finally {
+      setPreviewingIntrustPdf(false);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -720,13 +802,26 @@ export default function EInvoiceGatewayPage() {
                     <span className="text-[10px] font-bold uppercase text-sky-800">
                       Thông tin người mua
                     </span>
-                    <button
-                      onClick={() => setShowPayloadJson(!showPayloadJson)}
-                      className="flex items-center gap-1.5 text-xs font-semibold text-sky-600 hover:text-sky-700"
-                    >
-                      <FileCode2 size={14} />{" "}
-                      {showPayloadJson ? "Ẩn Payload API" : `Xem Payload chuẩn ${currentConfig?.provider}`}
-                    </button>
+                    <div className="flex items-center gap-3">
+                      {currentConfig?.provider === "INTRUST" && (
+                        <button
+                          type="button"
+                          disabled={previewingIntrustPdf || selectedOrders.length === 0}
+                          onClick={() => void handleIntrustPdfPreview()}
+                          className="flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 disabled:opacity-50"
+                        >
+                          <Eye size={14} />{" "}
+                          {previewingIntrustPdf ? "Đang tải PDF..." : "Xem trước PDF Intrust"}
+                        </button>
+                      )}
+                      <button
+                        onClick={() => setShowPayloadJson(!showPayloadJson)}
+                        className="flex items-center gap-1.5 text-xs font-semibold text-sky-600 hover:text-sky-700"
+                      >
+                        <FileCode2 size={14} />{" "}
+                        {showPayloadJson ? "Ẩn Payload API" : `Xem Payload chuẩn ${currentConfig?.provider}`}
+                      </button>
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
                     <input
@@ -737,14 +832,27 @@ export default function EInvoiceGatewayPage() {
                       placeholder="Đổi tên người mua..."
                       className="rounded border border-slate-300 px-2 py-1 text-xs focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
                     />
-                    <input
-                      value={buyerOverride.buyer_tax_code}
-                      onChange={(e) =>
-                        setBuyerOverride({ ...buyerOverride, buyer_tax_code: e.target.value })
-                      }
-                      placeholder="Đổi Mã số thuế..."
-                      className="rounded border border-slate-300 px-2 py-1 text-xs font-mono focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
-                    />
+                    <div className="flex items-center gap-1">
+                      <input
+                        value={buyerOverride.buyer_tax_code}
+                        onChange={(e) =>
+                          setBuyerOverride({ ...buyerOverride, buyer_tax_code: e.target.value })
+                        }
+                        placeholder="Đổi Mã số thuế..."
+                        className="w-full min-w-0 rounded border border-slate-300 px-2 py-1 text-xs font-mono focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                      />
+                      {currentConfig?.provider === "INTRUST" && (
+                        <button
+                          type="button"
+                          disabled={lookingUpMst || !buyerOverride.buyer_tax_code.trim()}
+                          onClick={() => void handleLookupIntrustMst()}
+                          className="shrink-0 inline-flex items-center gap-1 rounded bg-sky-600 hover:bg-sky-700 px-2 py-1 text-[11px] font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-300"
+                          title="Tra cứu tên công ty & địa chỉ theo MST từ IntrustDSS"
+                        >
+                          <Search size={12} /> {lookingUpMst ? "..." : "Tra MST"}
+                        </button>
+                      )}
+                    </div>
                     <input
                       value={buyerOverride.buyer_address}
                       onChange={(e) =>

@@ -134,8 +134,11 @@ class PreviewInvoiceDocument(BaseModel):
     buyer_name: str
     buyer_legal_name: str
     buyer_tax_code: str
+    buyer_cccd: str = ""
+    buyer_phone: str = ""
     buyer_address: str
     buyer_email: str = ""
+    use_retail_m_template: bool = False
     payment_method: str = "TM/CK"
     subtotal_before_tax: float = 0.0
     discount_amount: float = 0.0
@@ -574,6 +577,23 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
             return 4
         return 1
 
+    @staticmethod
+    def _normalize_template_and_series(template_code: str | None, invoice_series: str | None) -> tuple[str, str]:
+        """Chuẩn hóa cặp (template_code, invoice_series) theo chuẩn IntrustDSS (VD: '1' + 'C26TNT')."""
+        import re
+
+        tpl = (template_code or "").strip()
+        ser = (invoice_series or "").strip()
+        if not ser:
+            return tpl, ser
+        # Trường hợp user nhập gộp dạng '1C26TNT' hoặc '1C26MGB' vào invoice_series
+        m = re.match(r"^([1-6])([CK]\d{2}[A-Z]{2,3})$", ser, re.IGNORECASE)
+        if m:
+            prefix_digit, short_series = m.group(1), m.group(2).upper()
+            if not tpl or tpl == prefix_digit or tpl.startswith(f"{prefix_digit}/"):
+                return prefix_digit, short_series
+        return tpl, ser
+
     def build_provider_payload(
         self,
         doc: PreviewInvoiceDocument,
@@ -584,8 +604,34 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
         other_id = f"DMS-{doc.distributor_id}-{digest[:16]}"[:50]
 
         pm_code, pm_view = self._map_payment_method(doc.payment_method)
-        has_tax_code = bool((doc.buyer_tax_code or "").strip())
-        customer_object_code = "DOANH_NGHIEP" if has_tax_code else "CA_NHAN"
+        raw_tax = (doc.buyer_tax_code or "").strip()
+        raw_cccd = (doc.buyer_cccd or "").strip()
+        # Nếu CCCD 12 số bị điền nhầm vào buyer_tax_code thì tự chuyển sang id_card
+        if not raw_cccd and raw_tax.isdigit() and len(raw_tax) == 12:
+            raw_cccd = raw_tax
+            raw_tax = ""
+
+        buyer_name_clean = (doc.buyer_name or doc.buyer_legal_name or "").strip()
+        is_generic_retail = buyer_name_clean.lower() in {
+            "",
+            "khách lẻ",
+            "khach le",
+            "người tiêu dùng",
+            "nguoi tieu dung",
+            "người mua không lấy hóa đơn",
+            "nguoi mua khong lay hoa don",
+        }
+        if raw_tax:
+            customer_object_code = "DOANH_NGHIEP"
+        elif doc.use_retail_m_template and not raw_cccd and is_generic_retail:
+            customer_object_code = "NGUOI_TIEU_DUNG"
+        else:
+            customer_object_code = "CA_NHAN"
+
+        tpl_code, inv_series = self._normalize_template_and_series(
+            doc.invoice_template_code or config.invoice_template_code,
+            doc.invoice_series or config.invoice_series,
+        )
 
         # Gom tổng tiền hàng / tiền thuế / tiền sau thuế theo từng mức VAT
         vat_buckets: dict[str, dict[str, float]] = {
@@ -598,14 +644,18 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
         }
 
         invoice_products: list[dict[str, Any]] = []
+        has_priced_lines = False
         for idx, item in enumerate(doc.items, start=1):
             nature = self._map_item_nature(item.item_type)
             vat_int = int(round(item.vat_rate)) if item.vat_rate is not None else 8
             amount_before = round(float(item.amount_before_tax or 0.0), 2)
             amount_vat = round(float(item.vat_amount or 0.0), 2)
-            amount_after = round(float(item.total_amount or (amount_before + amount_vat)), 2)
+            raw_after = round(float(item.total_amount or (amount_before + amount_vat)), 2)
+            expected_after = round(amount_before + amount_vat, 2)
+            amount_after = expected_after if abs(raw_after - expected_after) <= 0.02 else raw_after
 
             if nature != 4:
+                has_priced_lines = True
                 bucket_key = None
                 if vat_int == 0:
                     bucket_key = "0"
@@ -644,21 +694,35 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
             }
             invoice_products.append(line_dict)
 
+        # Đồng bộ tổng hóa đơn khớp tuyệt đối với tổng các vat_buckets (chống lỗi IWE129 XSD do lệch làm tròn)
+        if has_priced_lines:
+            total_amount_before = round(sum(b["prod"] for b in vat_buckets.values()), 2)
+            total_amount_vat = round(sum(b["vat"] for b in vat_buckets.values()), 2)
+            total_amount_after = round(sum(b["after"] for b in vat_buckets.values()), 2)
+        else:
+            total_amount_before = round(float(doc.subtotal_before_tax or 0.0), 2)
+            total_amount_vat = round(float(doc.vat_amount or 0.0), 2)
+            total_amount_after = round(float(doc.total_payment or 0.0), 2)
+
+        raw_addr = (doc.buyer_address or "").strip()
+        buyer_addr = (raw_addr or ("Việt Nam" if customer_object_code == "DOANH_NGHIEP" else ""))[:400]
+
         invoice_obj: dict[str, Any] = {
             "other_id": other_id,
-            "template_code": doc.invoice_template_code or config.invoice_template_code,
-            "invoice_series": doc.invoice_series or config.invoice_series,
+            "template_code": tpl_code,
+            "invoice_series": inv_series,
             "adjustment_type": 1,
             "customer_object_code": customer_object_code,
-            "customer_name": (doc.buyer_legal_name or doc.buyer_name or "")[:500],
-            "buyer_tax_code": (doc.buyer_tax_code or "")[:50],
-            "buyer_name": (doc.buyer_name or doc.buyer_legal_name or "Khách lẻ")[:500],
+            "customer_name": (doc.buyer_legal_name or doc.buyer_name or "")[:500] if raw_tax else "",
+            "buyer_tax_code": raw_tax[:50],
+            "buyer_name": (buyer_name_clean or "Khách lẻ")[:500],
+            "buyer_mobile": (doc.buyer_phone or "").strip()[:50],
             "buyer_email": (doc.buyer_email or ""),
-            "buyer_address": ((doc.buyer_address or "").strip() or "Việt Nam")[:500],
+            "buyer_address": buyer_addr,
             "payment_method_name": pm_code,
             "payment_method_view_name": pm_view,
             "note": (doc.note or "")[:4000],
-            "amount": round(float(doc.subtotal_before_tax or 0.0), 2),
+            "amount": total_amount_before,
             "amount_discount": round(float(doc.discount_amount or 0.0), 2),
             "amount_vat0": vat_buckets["0"]["vat"],
             "amount_vat5": vat_buckets["5"]["vat"],
@@ -677,14 +741,16 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
             "amount_after_vat10": vat_buckets["10"]["after"],
             "amount_after_vatx": vat_buckets["x"]["after"],
             "amount_after_vat_kkknt": vat_buckets["kkknt"]["after"],
-            "total_amount_vat": round(float(doc.vat_amount or 0.0), 2),
-            "amount_after_vat": round(float(doc.total_payment or 0.0), 2),
-            "total_payment": round(float(doc.total_payment or 0.0), 2),
+            "total_amount_vat": total_amount_vat,
+            "amount_after_vat": total_amount_after,
+            "total_payment": total_amount_after,
             "currency_code": "VND",
             "currency_rate": 1,
             "the_order": ", ".join(doc.source_order_numbers)[:100],
             "invoice_products": invoice_products,
         }
+        if raw_cccd:
+            invoice_obj["id_card"] = raw_cccd[:12]
         return {"invoice": invoice_obj}
 
     def issue_invoice(
@@ -736,6 +802,31 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
             "lookup_url": data.get("link_pdf_file"),
             "provider_payload": payload,
             "raw_response": raw_res,
+        }
+
+    def preview_invoice(
+        self,
+        doc: PreviewInvoiceDocument,
+        config: DistributorInvoiceConfig,
+    ) -> dict[str, Any]:
+        """Gọi POST /integrate/partner/invoices/preview lấy file PDF xem trước (base64) từ IntrustDSS."""
+        payload = self.build_provider_payload(doc, config)
+        password = decrypt_supplier_secret(config.encrypted_secret) or ""
+        taxcode = (doc.seller_tax_code or "").strip()
+        client = IntrustEInvoiceClient(
+            taxcode=taxcode,
+            username=(config.username or "").strip(),
+            password=password,
+            base_url=config.api_url,
+        )
+        res = client.preview_invoice(payload)
+        return {
+            "file_name": res["file_name"],
+            "file_content": res["file_content"],
+            "invoice_template_code": doc.invoice_template_code or config.invoice_template_code,
+            "invoice_series": doc.invoice_series or config.invoice_series,
+            "buyer_name": doc.buyer_name,
+            "seller_tax_code": taxcode,
         }
 
 

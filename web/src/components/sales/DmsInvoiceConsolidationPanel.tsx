@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Download,
   ExternalLink,
+  Eye,
   FileSpreadsheet,
   Filter,
   Layers,
@@ -687,6 +688,64 @@ export default function DmsInvoiceConsolidationPanel({
     }
   }
 
+  async function handleIntrustPreview() {
+    if (selectedGroups.length === 0) {
+      setError("Vui lòng chọn ít nhất 1 nhóm hóa đơn hợp lệ để xem trước PDF IntrustDSS.");
+      return;
+    }
+    setExporting(true);
+    setError("");
+    setMessage("");
+    try {
+      const targetGroup = selectedGroups[0];
+      const res = await apiFetch(`${API_URL}/einvoice/dms-consolidation/intrust-preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from_date: fromDate,
+          to_date: toDate,
+          date_field: dateField,
+          distributor_id: distributorId,
+          company_id: companyId !== "ALL" ? Number(companyId) : null,
+          supplier_code: supplierCode !== "ALL" ? supplierCode : null,
+          default_vat_rate: vatRate,
+          exclude_invoiced: excludeInvoiced,
+          allow_missing_tax_as_retail: allowMissingTaxAsRetail,
+          exclude_shortage_items: excludeShortageItems,
+          only_delivered:
+            deliveryFilterMode === "DELIVERED"
+              ? true
+              : deliveryFilterMode === "ALL"
+              ? false
+              : null,
+          group_keys: [targetGroup.group_key],
+          publish_immediately: false,
+          custom_note: customNote.trim(),
+        }),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(resData.detail || "Không thể xem trước PDF hóa đơn từ IntrustDSS.");
+      }
+      const b64 = String(resData.file_content || "").replace(/^data:application\/pdf;base64,/, "");
+      const binary = window.atob(b64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: "application/pdf" });
+      const blobUrl = URL.createObjectURL(blob);
+      window.open(blobUrl, "_blank", "noopener,noreferrer");
+      setMessage(
+        `Đã mở bản xem trước PDF IntrustDSS (${resData.file_name || "invoice_preview.pdf"}) cho "${targetGroup.buyer_name}".`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Lỗi khi xem trước PDF IntrustDSS.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   const providers: ProviderOption[] = data?.supported_providers?.length
     ? data.supported_providers
     : [
@@ -1197,6 +1256,15 @@ export default function DmsInvoiceConsolidationPanel({
             <span className="text-[11px] text-slate-600">
               Đã chọn: <strong>{selectedGroups.length}</strong> nhóm hợp lệ ({formatNumber(selectedTotalPayment)})
             </span>
+            <button
+              type="button"
+              disabled={selectedGroups.length === 0 || exporting}
+              onClick={() => void handleIntrustPreview()}
+              className="inline-flex items-center gap-1.5 rounded bg-slate-700 hover:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-400"
+              title="Xem trước bản PDF hóa đơn mẫu thật từ cổng IntrustDSS cho nhóm đầu tiên đang chọn"
+            >
+              <Eye size={13} /> Xem trước PDF Intrust
+            </button>
             <button
               type="button"
               disabled={selectedGroups.length === 0 || exporting}

@@ -5611,8 +5611,27 @@ def sync_intrust_invoice_statuses(
 def receive_intrust_webhook_result(
     payload: IntrustWebhookResultPayload,
     db: Session = Depends(get_db),
+    authorization: str | None = Header(default=None, alias="Authorization"),
 ):
     """Webhook nhận kết quả phản hồi của Tổng cục Thuế từ IntrustDSS (POST /getResult)."""
+    import base64
+    import os
+    import secrets
+
+    expected_user = (os.getenv("INTRUST_WEBHOOK_USERNAME") or "").strip()
+    expected_pass = (os.getenv("INTRUST_WEBHOOK_PASSWORD") or "").strip()
+    if expected_user and expected_pass:
+        auth_ok = False
+        if authorization and authorization.startswith("Basic "):
+            try:
+                decoded = base64.b64decode(authorization[6:].strip()).decode("utf-8")
+                u, _, p = decoded.partition(":")
+                auth_ok = secrets.compare_digest(u, expected_user) and secrets.compare_digest(p, expected_pass)
+            except Exception:
+                auth_ok = False
+        if not auth_ok:
+            raise HTTPException(status_code=401, detail="Unauthorized webhook credentials.")
+
     inv = db.scalar(
         select(IssuedInvoice).where(
             or_(
@@ -5843,8 +5862,11 @@ def issue_consolidated_groups_via_intrust(
             buyer_name=str(grp.get("buyer_name") or "Khách lẻ"),
             buyer_legal_name=str(grp.get("buyer_name") or ""),
             buyer_tax_code=str(grp.get("buyer_tax_code") or ""),
+            buyer_cccd=str(grp.get("buyer_citizen_id") or ""),
+            buyer_phone=str(grp.get("buyer_phone") or ""),
             buyer_address=str(grp.get("buyer_address") or "Việt Nam"),
             buyer_email=str(grp.get("buyer_email") or ""),
+            use_retail_m_template=bool(grp.get("use_retail_m_template")),
             payment_method=payment_method,
             subtotal_before_tax=float(grp.get("subtotal_before_tax") or 0.0),
             discount_amount=0.0,
@@ -5981,6 +6003,248 @@ def issue_consolidated_groups_via_intrust(
         user_id=getattr(current_user, "id", None),
     )
     return response_payload
+
+
+class IntrustBusinessInfoLookupRequest(BaseModel):
+    tax_code: str = Field(min_length=1, max_length=50)
+    distributor_id: int | None = None
+    invoice_config_id: int | None = None
+    seller_tax_code: str | None = None
+
+
+@router.post("/intrust/business-info")
+def lookup_intrust_business_info(
+    payload: IntrustBusinessInfoLookupRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Tra cứu thông tin người nộp thuế theo MST qua IntrustDSS (/integrate/partner/customers/business-info)."""
+    _ensure_default_distributors_seeded(db)
+    effective_dist_id = _enforce_user_distributor_scope(current_user, payload.distributor_id)
+
+    cfg: DistributorInvoiceConfig | None = None
+    if payload.invoice_config_id:
+        cfg = db.get(DistributorInvoiceConfig, payload.invoice_config_id)
+    else:
+        cfg_stmt = select(DistributorInvoiceConfig).where(
+            func.upper(DistributorInvoiceConfig.provider) == "INTRUST",
+            DistributorInvoiceConfig.status == "active",
+        )
+        if effective_dist_id is not None:
+            cfg_stmt = cfg_stmt.where(DistributorInvoiceConfig.distributor_id == effective_dist_id)
+        cfg = db.scalar(cfg_stmt.order_by(DistributorInvoiceConfig.is_default.desc(), DistributorInvoiceConfig.id.desc()))
+
+    if cfg is None or (cfg.provider or "").upper() != "INTRUST":
+        raise HTTPException(
+            status_code=400,
+            detail="Chưa có cấu hình cổng IntrustDSS (INTRUST) cho Nhà phân phối này.",
+        )
+    ensure_entity_in_distributor_scope(current_user, cfg.distributor_id)
+
+    dist = db.get(Distributor, cfg.distributor_id)
+    seller_tax = (payload.seller_tax_code or "").strip() or (dist.tax_code if dist else "") or ""
+    password = decrypt_supplier_secret(cfg.encrypted_secret) or ""
+
+    try:
+        client = IntrustEInvoiceClient(
+            taxcode=seller_tax,
+            username=(cfg.username or "").strip(),
+            password=password,
+            base_url=cfg.api_url,
+        )
+        info = client.lookup_business_info(payload.tax_code)
+    except IntrustEInvoiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return {
+        "status": "success",
+        "config_id": cfg.id,
+        "seller_tax_code": seller_tax,
+        **info,
+    }
+
+
+@router.post("/intrust/preview")
+def preview_einvoice_pdf_via_intrust(
+    payload: InvoicePreviewRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Xem trước bản PDF hóa đơn thật từ cổng IntrustDSS (/integrate/partner/invoices/preview) từ màn hình Phát hành HĐĐT."""
+    from app.services.einvoice_gateway import IntrustEInvoiceProvider
+
+    dist, cfg = _resolve_distributor_and_invoice_config(db, payload.distributor_id, payload.invoice_config_id)
+    ensure_entity_in_distributor_scope(current_user, dist.id)
+    if (cfg.provider or "").upper() != "INTRUST":
+        raise HTTPException(status_code=400, detail="Cấu hình đã chọn không phải cổng IntrustDSS (INTRUST).")
+
+    docs = InvoiceFormEngine.build_invoice_previews(
+        db=db,
+        distributor=dist,
+        config=cfg,
+        order_numbers=payload.order_numbers,
+        buyer_override=payload.buyer_override,
+    )
+    if not docs:
+        raise HTTPException(status_code=404, detail="Không tìm thấy dòng sản phẩm nào cho các đơn hàng đã chọn.")
+
+    provider_impl = IntrustEInvoiceProvider()
+    try:
+        res = provider_impl.preview_invoice(doc=docs[0], config=cfg)
+    except IntrustEInvoiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return {"status": "success", **res}
+
+
+@router.post("/dms-consolidation/intrust-preview")
+def preview_consolidated_group_via_intrust(
+    payload: DmsConsolidationIntrustIssueRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Xem trước bản PDF hóa đơn thật từ cổng IntrustDSS (/integrate/partner/invoices/preview) cho nhóm đã chọn ở Tab 1 Tổng hợp DMS."""
+    from app.services.einvoice_gateway import (
+        IntrustEInvoiceProvider,
+        PreviewInvoiceDocument,
+        PreviewInvoiceLine,
+        number_to_vietnamese_words,
+    )
+    from app.services.invoice_consolidation import (
+        consolidate_dms_orders_for_invoicing,
+        resolve_retail_m_invoice_config,
+    )
+
+    if payload.from_date > payload.to_date:
+        raise HTTPException(status_code=400, detail="Từ ngày không được lớn hơn Đến ngày.")
+
+    _ensure_default_distributors_seeded(db)
+    effective_dist_id = _enforce_user_distributor_scope(current_user, payload.distributor_id)
+
+    cfg: DistributorInvoiceConfig | None = None
+    if payload.invoice_config_id:
+        cfg = db.get(DistributorInvoiceConfig, payload.invoice_config_id)
+    else:
+        cfg_stmt = select(DistributorInvoiceConfig).where(
+            func.upper(DistributorInvoiceConfig.provider) == "INTRUST",
+            DistributorInvoiceConfig.status == "active",
+        )
+        if effective_dist_id is not None:
+            cfg_stmt = cfg_stmt.where(DistributorInvoiceConfig.distributor_id == effective_dist_id)
+        cfg = db.scalar(cfg_stmt.order_by(DistributorInvoiceConfig.is_default.desc(), DistributorInvoiceConfig.id.desc()))
+
+    if cfg is None or (cfg.provider or "").upper() != "INTRUST":
+        raise HTTPException(
+            status_code=400,
+            detail="Chưa có cấu hình cổng IntrustDSS (INTRUST) cho Nhà phân phối này.",
+        )
+    ensure_entity_in_distributor_scope(current_user, cfg.distributor_id)
+
+    dist = db.get(Distributor, cfg.distributor_id)
+    if dist is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy Nhà phân phối của cấu hình IntrustDSS.")
+
+    data = consolidate_dms_orders_for_invoicing(
+        db,
+        from_date=payload.from_date,
+        to_date=payload.to_date,
+        date_field=payload.date_field,
+        distributor_id=effective_dist_id or dist.id,
+        company_id=payload.company_id,
+        supplier_code=payload.supplier_code,
+        default_vat_rate=payload.default_vat_rate,
+        exclude_invoiced=payload.exclude_invoiced,
+        only_delivered=payload.only_delivered,
+        allow_missing_tax_as_retail=payload.allow_missing_tax_as_retail,
+        exclude_shortage_items=payload.exclude_shortage_items,
+    )
+    wanted_keys = set(payload.group_keys)
+    selected_groups = [g for g in data["groups"] if g["group_key"] in wanted_keys and g.get("is_valid")]
+    if not selected_groups:
+        raise HTTPException(status_code=400, detail="Không tìm thấy nhóm hóa đơn hợp lệ khớp với lựa chọn.")
+
+    grp = selected_groups[0]
+    retail_m_intrust_cfg = resolve_retail_m_invoice_config(db, dist.id, provider="INTRUST")
+    effective_cfg = (
+        retail_m_intrust_cfg
+        if (grp.get("use_retail_m_template") and retail_m_intrust_cfg is not None)
+        else cfg
+    )
+
+    grp_items = grp.get("items") or []
+    preview_lines: list[PreviewInvoiceLine] = []
+    for idx, it in enumerate(grp_items, start=1):
+        is_promo = bool(it.get("is_promotion") or str(it.get("item_nature") or "").upper() == "PROMOTION")
+        preview_lines.append(
+            PreviewInvoiceLine(
+                line_number=idx,
+                item_type="PROMOTION" if is_promo else "NORMAL",
+                product_code=str(it.get("product_code") or it.get("invoice_product_code") or ""),
+                product_name=str(it.get("product_name") or it.get("invoice_product_name") or "Hàng hóa"),
+                unit_name=str(it.get("unit_name") or "Đơn vị"),
+                quantity=float(it.get("quantity") or 0.0),
+                unit_price=float(it.get("unit_price") or 0.0),
+                discount_rate=0.0,
+                discount_amount=0.0,
+                amount_before_tax=float(it.get("amount_before_tax") or 0.0),
+                vat_rate=float(it.get("vat_rate") if it.get("vat_rate") is not None else payload.default_vat_rate),
+                vat_amount=float(it.get("vat_amount") or 0.0),
+                total_amount=float(it.get("total_amount") or 0.0),
+            )
+        )
+
+    seller_tax = str(grp.get("company_tax_code") or dist.tax_code or "").strip()
+    payment_method = "CK" if grp.get("require_bank_transfer") else (effective_cfg.default_payment_method or "TM/CK")
+    total_payment = float(grp.get("total_payment") or 0.0)
+    order_nums = [str(o) for o in (grp.get("order_numbers") or [])]
+    doc_note = payload.custom_note.strip()
+    if grp.get("use_retail_m_template"):
+        doc_note = f"[Mẫu M - Bán lẻ] {doc_note}".strip()
+
+    doc = PreviewInvoiceDocument(
+        distributor_id=dist.id,
+        distributor_code=dist.code,
+        distributor_name=dist.name,
+        seller_company_id=grp.get("company_id"),
+        seller_tax_code=seller_tax,
+        seller_address=dist.address or "",
+        seller_phone=dist.phone or "",
+        seller_bank_account=effective_cfg.seller_bank_account or "",
+        seller_bank_name=effective_cfg.seller_bank_name or "",
+        invoice_config_id=effective_cfg.id,
+        provider="INTRUST",
+        invoice_template_code=effective_cfg.invoice_template_code,
+        invoice_series=effective_cfg.invoice_series,
+        supplier_code=",".join(grp.get("suppliers") or []) or "DMS",
+        source_order_numbers=order_nums,
+        buyer_code=",".join(grp.get("customer_codes") or [])[:80],
+        buyer_name=str(grp.get("buyer_name") or "Khách lẻ"),
+        buyer_legal_name=str(grp.get("buyer_name") or ""),
+        buyer_tax_code=str(grp.get("buyer_tax_code") or ""),
+        buyer_address=str(grp.get("buyer_address") or "Việt Nam"),
+        buyer_email=str(grp.get("buyer_email") or ""),
+        payment_method=payment_method,
+        subtotal_before_tax=float(grp.get("subtotal_before_tax") or 0.0),
+        discount_amount=0.0,
+        vat_rate=payload.default_vat_rate,
+        vat_amount=float(grp.get("vat_amount") or 0.0),
+        total_payment=total_payment,
+        amount_in_words=number_to_vietnamese_words(total_payment),
+        note=doc_note,
+        items=preview_lines,
+    )
+
+    provider_impl = IntrustEInvoiceProvider()
+    try:
+        res = provider_impl.preview_invoice(doc=doc, config=effective_cfg)
+    except IntrustEInvoiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return {
+        "status": "success",
+        "group_key": grp["group_key"],
+        **res,
+    }
 
 
 @router.get("/reconciliation/stale")

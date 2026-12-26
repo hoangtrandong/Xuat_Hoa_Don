@@ -36,6 +36,7 @@ import DeliveryOrderDetailModal, {
 import UnregisteredDmsProductsAlert from "@/components/delivery-orders/UnregisteredDmsProductsAlert";
 import { API_URL, apiFetch } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
+import { useDistributorContext } from "@/lib/distributor-context";
 import { formatDateTime, formatNumber, formatVNDFull, splitCartons } from "@/lib/format";
 
 interface MergeSuggestionGroup {
@@ -424,6 +425,7 @@ export default function DeliveryOrdersPage() {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
 
   const session = useAuthSession();
+  const { effectiveDistributorId } = useDistributorContext();
   const [onlyMyOrders, setOnlyMyOrders] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showBulkAssignModal, setShowBulkAssignModal] = useState(false);
@@ -448,6 +450,9 @@ export default function DeliveryOrdersPage() {
     setError("");
     try {
       const params = new URLSearchParams({ limit: "500" });
+      if (effectiveDistributorId !== null) {
+        params.set("distributor_id", String(effectiveDistributorId));
+      }
       if (debouncedOrderNumber) {
         params.set("order_number", debouncedOrderNumber);
       } else {
@@ -459,6 +464,9 @@ export default function DeliveryOrdersPage() {
         }
       }
       const sugParams = new URLSearchParams();
+      if (effectiveDistributorId !== null) {
+        sugParams.set("distributor_id", String(effectiveDistributorId));
+      }
       if (dateFrom) sugParams.set("date_from", dateFrom);
       if (dateTo) sugParams.set("date_to", dateTo);
       if (dateFrom || dateTo) sugParams.set("date_field", dateField);
@@ -481,7 +489,7 @@ export default function DeliveryOrdersPage() {
     } finally {
       setLoading(false);
     }
-  }, [dateFrom, dateTo, dateField, includeBacklog, debouncedOrderNumber]);
+  }, [dateFrom, dateTo, dateField, includeBacklog, debouncedOrderNumber, effectiveDistributorId]);
 
   useEffect(() => {
     void loadData();

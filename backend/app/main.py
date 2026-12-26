@@ -457,6 +457,16 @@ async def lifespan(_: FastAPI):
             except Exception as cqt_exc:
                 logger.error("Startup cqt_product_mappings backfill error: %s", cqt_exc, exc_info=True)
             try:
+                from app.db.tenant_backfill import backfill_do_and_employee_distributors
+
+                with engine.begin() as backfill_conn:
+                    if engine.dialect.name == "postgresql":
+                        backfill_conn.execute(text("SET lock_timeout = '5s'"))
+                        backfill_conn.execute(text("SET statement_timeout = '30s'"))
+                    backfill_do_and_employee_distributors(backfill_conn)
+            except Exception as dist_exc:
+                logger.error("Startup tenant distributor_id backfill error: %s", dist_exc, exc_info=True)
+            try:
                 sync_default_roles()
                 admin_status = bootstrap_administrator_from_environment()
                 logger.info("Initial administrator bootstrap: %s.", admin_status)

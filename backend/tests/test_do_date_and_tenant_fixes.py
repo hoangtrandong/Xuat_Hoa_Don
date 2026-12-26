@@ -206,3 +206,46 @@ def test_upload_employees_assigns_distributor_id(db_session):
     visible = emp_crud.list_(session, distributor_id=dist.id)
     assert sorted(e.code for e in visible) == ["NV001", "NV002"]
     assert all(e.distributor_id == dist.id for e in visible)
+
+
+def test_backfill_do_and_employee_distributors_repairs_null_records(db_session):
+    from app.db.tenant_backfill import backfill_do_and_employee_distributors
+    from app.models.employee import Employee
+
+    session, dist = db_session
+    # Thêm 1 NPP thứ 2 để chắc chắn fallback vẫn chọn đúng NPP Trung Đông (dist)
+    dist2 = Distributor(code="NPP-KHAC", name="NPP Khac")
+    session.add(dist2)
+    session.flush()
+
+    orphan_emp = Employee(
+        code="NV-ORPHAN",
+        name="Nhan Vien Legacy",
+        position="Nhân viên giao hàng",
+        phone="0903333333",
+        distributor_id=None,
+    )
+    orphan_do = DeliveryOrder(
+        code="DO-ORPHAN-24",
+        distributor_id=None,
+        status="DRAFT",
+        planned_date=date(2026, 12, 24),
+        created_at=datetime(2026, 12, 24, 3, 0, 0),
+        updated_at=datetime(2026, 12, 24, 3, 0, 0),
+    )
+    session.add_all([orphan_emp, orphan_do])
+    session.commit()
+
+    fixed = backfill_do_and_employee_distributors(session.connection())
+    session.commit()
+    session.refresh(orphan_emp)
+    session.refresh(orphan_do)
+
+    assert fixed["employees"] == 1
+    assert fixed["delivery_orders"] == 1
+    assert orphan_emp.distributor_id == dist.id
+    assert orphan_do.distributor_id == dist.id
+
+    # Chạy lại lần 2 -> idempotent (0 thay đổi)
+    fixed_again = backfill_do_and_employee_distributors(session.connection())
+    assert fixed_again == {"employees": 0, "delivery_requests": 0, "delivery_orders": 0}

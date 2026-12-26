@@ -4973,9 +4973,21 @@ def confirm_partial_delivery_settle(
         if orig_do.status in ("DRAFT", "ASSIGNED", "IN_TRANSIT"):
             orig_do.status = "PARTIAL_DELIVERED"
 
+    settled_dist_id = ref_do.distributor_id if ref_do else None
+    if settled_dist_id is None and first_snap.distributor_code:
+        from app.models.multi_tenant_invoice import Distributor
+        settled_dist_id = db.scalar(
+            select(Distributor.id).where(
+                func.upper(func.trim(Distributor.code)) == first_snap.distributor_code.strip().upper()
+            )
+        )
+    if settled_dist_id is None:
+        settled_dist_id = getattr(current_user, "distributor_id", None)
+
     do_code = f"DO-TT-{datetime.utcnow().strftime('%y%m%d%H%M%S')}"
     settled_do = DeliveryOrder(
         code=do_code,
+        distributor_id=settled_dist_id,
         is_master=False,
         store_id=ref_do.store_id if ref_do else None,
         customer_code=first_snap.customer_code,
@@ -4994,7 +5006,7 @@ def confirm_partial_delivery_settle(
         total_amount=round(total_delivered_net, 2),
         total_qty=int(round(total_delivered_qty)),
         order_count=1,
-        planned_date=first_snap.delivery_date or date.today(),
+        planned_date=first_snap.delivery_date or (datetime.utcnow() + timedelta(hours=7)).date(),
         delivered_at=datetime.utcnow(),
         note=f"Đơn thực giao cắt từ {clean_num}" + (f" | {payload.note.strip()}" if (payload.note and payload.note.strip()) else ""),
         created_by=actor,

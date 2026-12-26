@@ -235,6 +235,20 @@ def _build_product_lookup(db: Session) -> dict[str, DistributorProduct]:
 VN_OFFSET = timedelta(hours=7)
 
 
+def _vn_today() -> date:
+    """Ngày hiện tại theo múi giờ Việt Nam (UTC+7), tránh lệch 1 ngày trong khung 00:00-06:59 trên container UTC."""
+    return (datetime.utcnow() + VN_OFFSET).date()
+
+
+def _build_distributor_id_by_code(db: Session) -> dict[str, int]:
+    from app.models.multi_tenant_invoice import Distributor
+    mapping: dict[str, int] = {}
+    for d in db.scalars(select(Distributor)).all():
+        if d.code:
+            mapping[d.code.strip().upper()] = d.id
+    return mapping
+
+
 def _store_group_key(store_id: int | None, customer_code: str | None) -> str:
     if store_id is not None:
         return f"STORE:{store_id}"
@@ -278,6 +292,9 @@ def list_delivery_orders(
         stmt = stmt.where(DeliveryOrder.distributor_id == distributor_id)
     if status:
         stmt = stmt.where(DeliveryOrder.status == status.strip().upper())
+    else:
+        # Không trả về DO đã hủy khi lọc mặc định để tránh chiếm chỗ limit=500
+        stmt = stmt.where(DeliveryOrder.status != "CANCELLED")
     if variance_type:
         stmt = stmt.where(DeliveryOrder.variance_type == variance_type.strip().upper())
     if approval_status:
@@ -333,7 +350,20 @@ def list_delivery_orders(
             in_range = and_(*date_conditions)
             if include_backlog:
                 backlog_statuses = ("DRAFT", "ASSIGNED", "IN_TRANSIT", "PARTIAL_DELIVERED", "FAILED")
-                stmt = stmt.where(or_(in_range, DeliveryOrder.status.in_(backlog_statuses)))
+                backlog_clause = DeliveryOrder.status.in_(backlog_statuses)
+                # Chỉ kéo DO tồn đọng từ ngày <= date_to (tuyệt đối không kéo DO của ngày tương lai vào "Hôm qua")
+                if date_to:
+                    if date_field == "created_at":
+                        backlog_clause = and_(
+                            backlog_clause,
+                            DeliveryOrder.created_at < datetime.combine(date_to + timedelta(days=1), datetime.min.time()) - timedelta(hours=7),
+                        )
+                    else:
+                        backlog_clause = and_(
+                            backlog_clause,
+                            or_(DeliveryOrder.planned_date.is_(None), DeliveryOrder.planned_date <= date_to),
+                        )
+                stmt = stmt.where(or_(in_range, backlog_clause))
             else:
                 stmt = stmt.where(in_range)
     needs_post_filter = bool(
@@ -625,6 +655,7 @@ def create_dos_from_orders(
     note: str | None = None,
     created_by: str | None = None,
     commit: bool = True,
+    distributor_id: int | None = None,
 ) -> list[DeliveryOrder]:
     """Tạo Lệnh Giao Hàng (DO) từ danh sách số đơn DMS (tùy chọn tự gộp thành DO Tổng theo Cửa hàng)."""
     clean_nums = list(dict.fromkeys(n.strip() for n in order_numbers if n and n.strip()))
@@ -688,6 +719,7 @@ def create_dos_from_orders(
 
     cust_store_map = _build_customer_store_map(db)
     product_lookup = _build_product_lookup(db)
+    dist_id_by_code = _build_distributor_id_by_code(db)
     directory = NppDirectory(db)
 
     # Kiểm tra đơn đã xuất kho chưa (để gắn sẵn delivery_request_id nếu có)
@@ -751,9 +783,17 @@ def create_dos_from_orders(
             raise ValueError(f"Đơn {canonical_num} không có dòng hàng hóa hợp lệ (số lượng > 0).")
 
         dro = dro_by_order.get(canonical_num.upper())
+        resolved_dist_id = (
+            (store_obj.distributor_id if store_obj else None)
+            or (cust_obj.distributor_id if cust_obj else None)
+            or (dro.request.distributor_id if (dro and dro.request) else None)
+            or dist_id_by_code.get((first.distributor_code or "").strip().upper())
+            or distributor_id
+        )
         prepared_orders.append({
             "order_number": canonical_num,
             "order_date": first.order_created_date,
+            "distributor_id": resolved_dist_id,
             "store_id": store_obj.id if store_obj else (dro.store_id if dro else None),
             "customer_code": first.customer_code,
             "customer_name": first.customer_name or (cust_obj.name if cust_obj else None),
@@ -771,7 +811,7 @@ def create_dos_from_orders(
         for po in prepared_orders:
             key = _store_group_key(po["store_id"], po["customer_code"])
             # Không tự gộp chung đơn khác ngày hoặc khác phiếu xuất kho
-            date_part = (po["order_date"] or planned_date or date.today()).isoformat()
+            date_part = (po["order_date"] or planned_date or _vn_today()).isoformat()
             dr_key = po["dro"].delivery_request_id if po["dro"] else "NONE"
             by_store[f"{key}|DATE:{date_part}|DR:{dr_key}"].append(po)
         buckets = list(by_store.values())
@@ -801,6 +841,7 @@ def create_dos_from_orders(
 
         do_obj = DeliveryOrder(
             code=_do_code("DO-M" if is_master else "DO"),
+            distributor_id=lead["distributor_id"],
             is_master=is_master,
             store_id=lead["store_id"],
             customer_code=lead["customer_code"],
@@ -814,7 +855,7 @@ def create_dos_from_orders(
             total_amount=round(sum(p["total_amount"] for p in group), 2),
             total_qty=sum(p["total_qty"] for p in group),
             order_count=len(group),
-            planned_date=planned_date or lead["order_date"] or date.today(),
+            planned_date=planned_date or lead["order_date"] or _vn_today(),
             note=note,
             created_by=created_by,
             created_at=now,
@@ -2149,7 +2190,7 @@ def auto_create_dos_for_orders(
         return []
 
     cutoff_date = (
-        date.today() - timedelta(days=only_recent_days)
+        _vn_today() - timedelta(days=only_recent_days)
         if only_recent_days is not None
         else None
     )
@@ -2193,7 +2234,7 @@ def auto_create_dos_for_orders(
                     db,
                     order_numbers=[num],
                     auto_merge_by_store=False,
-                    planned_date=date.today(),
+                    planned_date=_vn_today(),
                     note="Tự động tạo từ đơn hàng mới",
                     created_by=performed_by,
                     commit=False,
@@ -2582,6 +2623,7 @@ def create_positive_advance_do(
     note: str | None = None,
     auto_approve: bool = False,
     created_by: str | None = None,
+    distributor_id: int | None = None,
 ) -> DeliveryOrder:
     """Tạo Lệnh Xuất Dương kho (POSITIVE_ADVANCE) khi NVBH bán vượt đơn hệ thống cần xuất hàng trước."""
     emp = db.get(Employee, employee_id)
@@ -2593,10 +2635,16 @@ def create_positive_advance_do(
     resolved_cust_code = customer_code or (store.code if store else None)
     resolved_cust_name = customer_name or (store.name if store else None) or f"Xuất Dương kho - {emp_name}"
     resolved_cust_addr = customer_address or (store.address if store else None)
+    resolved_dist_id = (
+        (store.distributor_id if store else None)
+        or getattr(emp, "distributor_id", None)
+        or distributor_id
+    )
 
     now = datetime.utcnow()
     new_do = DeliveryOrder(
         code=_do_code("DO-DK"),
+        distributor_id=resolved_dist_id,
         is_master=False,
         store_id=store.id if store else None,
         customer_code=resolved_cust_code,
@@ -2611,7 +2659,7 @@ def create_positive_advance_do(
         status="DRAFT",
         variance_type="POSITIVE_ADVANCE",
         approval_status="APPROVED" if auto_approve else "PENDING_APPROVAL",
-        planned_date=planned_date or date.today(),
+        planned_date=planned_date or _vn_today(),
         note=note or f"Lệnh Xuất Dương kho ({emp_name})",
         created_by=created_by,
         created_at=now,

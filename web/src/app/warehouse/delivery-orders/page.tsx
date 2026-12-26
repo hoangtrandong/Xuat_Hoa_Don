@@ -1843,6 +1843,13 @@ export default function DeliveryOrdersPage() {
                         <div className="text-[10px] text-slate-400">
                           {formatDateTime(d.created_at)}
                         </div>
+                        {d.planned_date &&
+                          (dateField === "planned_date" ||
+                            d.planned_date.slice(0, 10) !== getDOMergeDate(d, "created_at")) && (
+                            <div className="text-[10px] font-medium text-sky-700">
+                              Dự kiến giao: {formatISODateVN(d.planned_date)}
+                            </div>
+                          )}
                       </td>
                       <td className="px-3 py-2">
                         <div className="font-semibold text-slate-800">

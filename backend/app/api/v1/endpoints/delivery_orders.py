@@ -163,6 +163,7 @@ def create_dos_from_orders(
             planned_date=payload.planned_date,
             note=payload.note,
             created_by=current_user.username,
+            distributor_id=getattr(current_user, "distributor_id", None),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -322,6 +323,7 @@ def create_positive_advance_do(
             note=payload.note,
             auto_approve=bool(payload.auto_approve and is_admin),
             created_by=current_user.username,
+            distributor_id=getattr(current_user, "distributor_id", None),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

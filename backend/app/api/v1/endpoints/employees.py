@@ -304,6 +304,7 @@ def upload_employees(
         if "code" not in headers or "name" not in headers:
             raise HTTPException(status_code=400, detail="Thiếu cột bắt buộc: Mã nhân viên / Họ và tên.")
 
+        effective_dist_id = resolve_distributor_scope(current_user, None)
         existing = {e.code.upper(): e for e in db.query(EmployeeModel).all()}
         seen: set[str] = set()
         created = updated = accounts_created = accounts_updated = 0
@@ -351,6 +352,10 @@ def upload_employees(
 
             obj = existing.get(code.upper())
             if obj:
+                if obj.distributor_id is None and effective_dist_id is not None:
+                    obj.distributor_id = effective_dist_id
+                else:
+                    ensure_entity_in_distributor_scope(current_user, obj.distributor_id)
                 for key, value in fields.items():
                     if value:
                         setattr(obj, key, value)
@@ -371,6 +376,7 @@ def upload_employees(
                 updated += 1
             else:
                 obj = EmployeeModel(
+                    distributor_id=effective_dist_id,
                     code=code,
                     name=name,
                     nickname=fields["nickname"] or None,

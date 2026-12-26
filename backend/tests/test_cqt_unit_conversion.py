@@ -166,3 +166,77 @@ def test_cqt_unit_conversion_per_unit_sap_style(db_session):
     assert after["items"][0]["input_qty"] == 245.0
     assert after["items"][0]["input_amount"] == 2450000.0
     assert after["items"][0]["has_unit_mismatch"] is False
+
+
+def test_cqt_unit_conversion_allows_confirmed_1_to_1_equivalent_units(db_session):
+    """Kiểm chứng trường hợp 2 ĐVT khác tên nhưng tương đương 1:1 (VD: 1 Gói = 1 Ly)."""
+    session, dist, comp, _ = db_session
+    ip_ly = InvoiceProduct(
+        distributor_id=dist.id,
+        code="900000897",
+        name="Mi Gau Do 24 ly Lau Thai Tom",
+        unit_name="Ly",
+        vat_rate=8.0,
+    )
+    session.add(ip_ly)
+    session.flush()
+
+    inv = PurchaseInvoice(
+        distributor_id=dist.id,
+        invoice_template="1",
+        invoice_symbol="1C26TBB",
+        seller_tax_code="0300112233",
+        seller_name="NCC Mi",
+        buyer_tax_code="2901234567",
+        buyer_name="Cong Ty TNHH Trung Dong",
+        invoice_number="0000124",
+        invoice_date=datetime(2026, 12, 21, 10, 0, 0),
+        amount_before_tax=1590000,
+        total_amount=1717200,
+        xml_downloaded=True,
+    )
+    session.add(inv)
+    session.flush()
+    session.add(
+        PurchaseInvoiceItem(
+            purchase_invoice_id=inv.id,
+            line_number=1,
+            item_nature=1,
+            product_code="900000897",
+            product_name="Mi Gau Do 24 ly Lau Thai Tom",
+            unit_name="Gói",
+            quantity=318,
+            unit_price=5000,
+            amount_before_tax=1590000,
+        )
+    )
+    session.commit()
+
+    # Trước khi xác nhận 1 Gói = 1 Ly -> xuất hiện trong danh sách lệch ĐVT
+    mismatches = list_cqt_unit_mismatches(session, distributor_id=dist.id)
+    assert any(m["cqt_sku"] == "900000897" and m["cqt_unit"] == "Gói" for m in mismatches)
+
+    # Xác nhận lưu tỷ lệ 1/1 (1 Gói = 1 Ly)
+    saved = upsert_cqt_unit_conversion(
+        session,
+        cqt_sku="900000897",
+        cqt_unit="Gói",
+        conversion_num=1,
+        conversion_den=1,
+        company_id=comp.id,
+        distributor_id=dist.id,
+        invoice_product_id=ip_ly.id,
+    )
+    assert saved["conversion_num"] == 1
+    assert saved["conversion_den"] == 1
+
+    # Không còn cảnh báo lệch ĐVT cho 900000897 và tồn kho thuế giữ nguyên 318 Ly, has_unit_mismatch=False
+    mismatches_after = list_cqt_unit_mismatches(session, distributor_id=dist.id)
+    assert not any(m["cqt_sku"] == "900000897" for m in mismatches_after)
+
+    inv_res = compute_tax_inventory_by_mst(
+        session, distributor_id=dist.id, search="900000897", group_by="NPP_SKU"
+    )
+    assert len(inv_res["items"]) == 1
+    assert inv_res["items"][0]["input_qty"] == 318.0
+    assert inv_res["items"][0]["has_unit_mismatch"] is False

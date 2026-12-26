@@ -265,17 +265,21 @@ def compute_tax_inventory_by_mst(
     cqt_conv_by_sku_unit: dict[tuple[str, str], tuple[int, int]] = {}
     cqt_conv_by_mst_sku_any: dict[tuple[str, str], tuple[int, int]] = {}
     cqt_conv_by_sku_any: dict[str, tuple[int, int]] = {}
+    # Các cặp (SKU, ĐVT CQT) đã được kế toán xác nhận tương đương 1:1 (VD: 1 Gói = 1 Ly)
+    cqt_confirmed_equiv_mst_sku_unit: set[tuple[str, str, str]] = set()
+    cqt_confirmed_equiv_sku_unit: set[tuple[str, str]] = set()
 
     def _norm_u(val: str | None) -> str:
         return (val or "").strip().lower()
 
     # Ưu tiên đọc từ bảng chuẩn Phase 3: cqt_product_mappings
-    for m_mst, m_sku, m_ip_id, m_unit, m_cnum, m_cden in db.execute(
+    for m_mst, m_sku, m_ip_id, m_unit, m_inv_unit, m_cnum, m_cden in db.execute(
         select(
             Company.tax_code,
             CqtProductMapping.cqt_sku,
             CqtProductMapping.invoice_product_id,
             CqtProductMapping.cqt_unit,
+            CqtProductMapping.invoice_unit_name,
             CqtProductMapping.conversion_num,
             CqtProductMapping.conversion_den,
         )
@@ -285,13 +289,14 @@ def compute_tax_inventory_by_mst(
         clean_sku = (m_sku or "").strip().upper()
         clean_mst = (m_mst or "").strip()
         if clean_sku and m_ip_id in ip_by_id:
+            ip_obj = ip_by_id[m_ip_id]
             if clean_mst:
-                cqt_mst_sku_to_ip[(clean_mst, clean_sku)] = ip_by_id[m_ip_id]
-            cqt_sku_to_ip.setdefault(clean_sku, ip_by_id[m_ip_id])
+                cqt_mst_sku_to_ip[(clean_mst, clean_sku)] = ip_obj
+            cqt_sku_to_ip.setdefault(clean_sku, ip_obj)
             cn = max(1, int(m_cnum or 1))
             cd = max(1, int(m_cden or 1))
+            mu = _norm_u(m_unit)
             if cn != cd:
-                mu = _norm_u(m_unit)
                 if mu:
                     if clean_mst:
                         cqt_conv_by_mst_sku_unit[(clean_mst, clean_sku, mu)] = (cn, cd)
@@ -300,6 +305,10 @@ def compute_tax_inventory_by_mst(
                     if clean_mst:
                         cqt_conv_by_mst_sku_any[(clean_mst, clean_sku)] = (cn, cd)
                     cqt_conv_by_sku_any.setdefault(clean_sku, (cn, cd))
+            elif mu and _norm_u(m_inv_unit) and _norm_u(m_inv_unit) == _norm_u(ip_obj.unit_name):
+                if clean_mst:
+                    cqt_confirmed_equiv_mst_sku_unit.add((clean_mst, clean_sku, mu))
+                cqt_confirmed_equiv_sku_unit.add((clean_sku, mu))
 
     # Fallback bổ sung từ bảng legacy products + product_companies (đảm bảo không sót dữ liệu)
     for p_sku, p_ip_id in db.execute(
@@ -586,7 +595,16 @@ def compute_tax_inventory_by_mst(
                 else:
                     base_u = _norm_u(ip.unit_name if ip else None)
                     line_u = _norm_u(u_name)
-                    if base_u and line_u and line_u != base_u:
+                    is_confirmed_equiv = bool(
+                        line_u
+                        and (
+                            (mst, raw_sku, line_u) in cqt_confirmed_equiv_mst_sku_unit
+                            or (raw_sku, line_u) in cqt_confirmed_equiv_sku_unit
+                        )
+                    )
+                    if is_confirmed_equiv:
+                        rec["has_cqt_conversion"] = True
+                    elif base_u and line_u and line_u != base_u:
                         rec["has_unconverted_unit_mismatch"] = True
 
                 # Tách riêng Hàng khuyến mãi (TChat = 2 theo NĐ 123) để KHÔNG làm loãng đơn giá BQGQ TK 156
@@ -3333,18 +3351,19 @@ def list_cqt_unit_mismatches(
     # Nạp cqt_product_mappings hiện tại
     cqt_mst_sku_to_ip: dict[tuple[str, str], InvoiceProduct] = {}
     cqt_sku_to_ip: dict[str, InvoiceProduct] = {}
-    conv_by_mst_sku_unit: dict[tuple[str, str, str], tuple[int, int, int]] = {}
-    conv_by_sku_unit: dict[tuple[str, str], tuple[int, int, int]] = {}
-    conv_by_mst_sku_any: dict[tuple[str, str], tuple[int, int, int]] = {}
-    conv_by_sku_any: dict[str, tuple[int, int, int]] = {}
+    conv_by_mst_sku_unit: dict[tuple[str, str, str], tuple[int, int, int, str]] = {}
+    conv_by_sku_unit: dict[tuple[str, str], tuple[int, int, int, str]] = {}
+    conv_by_mst_sku_any: dict[tuple[str, str], tuple[int, int, int, str]] = {}
+    conv_by_sku_any: dict[str, tuple[int, int, int, str]] = {}
 
-    for m_id, m_mst, m_sku, m_ip_id, m_unit, m_num, m_den in db.execute(
+    for m_id, m_mst, m_sku, m_ip_id, m_unit, m_inv_unit, m_num, m_den in db.execute(
         select(
             CqtProductMapping.id,
             Company.tax_code,
             CqtProductMapping.cqt_sku,
             CqtProductMapping.invoice_product_id,
             CqtProductMapping.cqt_unit,
+            CqtProductMapping.invoice_unit_name,
             CqtProductMapping.conversion_num,
             CqtProductMapping.conversion_den,
         )
@@ -3361,14 +3380,15 @@ def list_cqt_unit_mismatches(
         cn = max(1, int(m_num or 1))
         cd = max(1, int(m_den or 1))
         mu = (m_unit or "").strip().lower()
+        inv_u = (m_inv_unit or "").strip().lower()
         if mu:
             if mst_u:
-                conv_by_mst_sku_unit[(mst_u, sku_u, mu)] = (int(m_id), cn, cd)
-            conv_by_sku_unit.setdefault((sku_u, mu), (int(m_id), cn, cd))
+                conv_by_mst_sku_unit[(mst_u, sku_u, mu)] = (int(m_id), cn, cd, inv_u)
+            conv_by_sku_unit.setdefault((sku_u, mu), (int(m_id), cn, cd, inv_u))
         else:
             if mst_u:
-                conv_by_mst_sku_any[(mst_u, sku_u)] = (int(m_id), cn, cd)
-            conv_by_sku_any.setdefault(sku_u, (int(m_id), cn, cd))
+                conv_by_mst_sku_any[(mst_u, sku_u)] = (int(m_id), cn, cd, inv_u)
+            conv_by_sku_any.setdefault(sku_u, (int(m_id), cn, cd, inv_u))
 
     # Quét các hóa đơn mua vào CQT hiệu lực
     hdr_stmt = (
@@ -3451,7 +3471,8 @@ def list_cqt_unit_mismatches(
             mapping_id = conv_info[0] if conv_info else None
             c_num = conv_info[1] if conv_info else 1
             c_den = conv_info[2] if conv_info else 1
-            is_configured = c_num != c_den
+            saved_inv_u = conv_info[3] if conv_info else ""
+            is_configured = (c_num != c_den) or (bool(saved_inv_u) and saved_inv_u == base_u)
             if is_configured and not include_configured:
                 continue
 
@@ -3533,6 +3554,12 @@ def upsert_cqt_unit_conversion(
     cn = max(1, int(conversion_num))
     cd = max(1, int(conversion_den))
 
+    ip_unit_name: str | None = None
+    if invoice_product_id is not None:
+        ip_obj = db.get(InvoiceProduct, invoice_product_id)
+        if ip_obj and (ip_obj.unit_name or "").strip():
+            ip_unit_name = ip_obj.unit_name.strip()
+
     row = upsert_cqt_mapping(
         db,
         cqt_sku=clean_sku,
@@ -3543,6 +3570,7 @@ def upsert_cqt_unit_conversion(
         invoice_product_id=invoice_product_id,
         conversion_num=cn,
         conversion_den=cd,
+        invoice_unit_name=ip_unit_name,
     )
     if row is None:
         raise ValueError("Không thể lưu cấu hình quy đổi ĐVT CQT.")

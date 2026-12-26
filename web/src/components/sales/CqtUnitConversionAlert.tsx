@@ -99,10 +99,6 @@ export default function CqtUnitConversionAlert({
     const d = drafts[k] || { num: "1", den: "1" };
     const num = Math.max(1, Math.floor(Number(d.num) || 1));
     const den = Math.max(1, Math.floor(Number(d.den) || 1));
-    if (num === den) {
-      setError(`SKU ${r.cqt_sku}: Vui lòng nhập tỷ lệ quy đổi khác 1/1 (VD: 1 ${r.cqt_unit} = 24 ${r.invoice_product_unit}).`);
-      return;
-    }
     setSavingKey(k);
     setError("");
     setToast("");

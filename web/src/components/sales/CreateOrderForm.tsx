@@ -86,9 +86,18 @@ interface WarehouseOption {
 }
 
 interface EmployeeOption {
+  id?: number;
   code: string;
   name: string;
+  nickname?: string | null;
+  position?: string;
+  vinamilk_code?: string | null;
   status: string;
+}
+
+interface RouteOption {
+  name: string;
+  customerCount: number;
 }
 
 interface CurrentUser {
@@ -209,13 +218,19 @@ export default function CreateOrderForm({
   const [createdBy, setCreatedBy] = useState("");
   const [staffCode, setStaffCode] = useState("");
   const [staffName, setStaffName] = useState("");
+  const [staffCodeOpen, setStaffCodeOpen] = useState(false);
+  const [staffNameOpen, setStaffNameOpen] = useState(false);
   const hasOwnStaffRef = useRef(false);
-  const [deliveryEmployees, setDeliveryEmployees] = useState<EmployeeOption[]>([]);
+  const [allEmployees, setAllEmployees] = useState<EmployeeOption[]>([]);
   const [deliveryEmployeeCode, setDeliveryEmployeeCode] = useState("");
+  const [deliveryEmployeeName, setDeliveryEmployeeName] = useState("");
+  const [deliveryQuery, setDeliveryQuery] = useState("");
+  const [deliveryOpen, setDeliveryOpen] = useState(false);
   const [orderDate, setOrderDate] = useState(todayStr());
   const [entryDate, setEntryDate] = useState(todayStr());
   const [deliveryDate, setDeliveryDate] = useState(todayStr());
   const [salesRoute, setSalesRoute] = useState("");
+  const [routeOpen, setRouteOpen] = useState(false);
   const [orderNumber, setOrderNumber] = useState(editOrderNumber ?? "");
   const [orderNumberError, setOrderNumberError] = useState("");
   const [promotions, setPromotions] = useState<PromotionOption[]>([]);
@@ -271,10 +286,10 @@ export default function CreateOrderForm({
           }
         }
         setCreatedBy(me?.full_name || me?.username || "");
-        // NVGH: nhan vien dang hoat dong co ma bat dau bang NV (giong man hinh Yeu cau xuat hang)
-        setDeliveryEmployees(
+        // Danh sach tat ca nhan vien dang hoat dong (phuc vu chon NVBH & NVGH)
+        setAllEmployees(
           (Array.isArray(empRows) ? empRows : []).filter(
-            (e) => e.status?.toLowerCase() === "active" && e.code?.trim().toUpperCase().startsWith("NV")
+            (e) => e.status?.toLowerCase() === "active" && Boolean(e.code?.trim())
           )
         );
         const loadedCustomers = custRows
@@ -328,6 +343,7 @@ export default function CreateOrderForm({
           setStaffCode(editDetail.staff_code || "");
           setStaffName(editDetail.staff_name || "");
           setDeliveryEmployeeCode(editDetail.delivery_employee_code || "");
+          setDeliveryEmployeeName(editDetail.delivery_employee_name || "");
           setNote(editDetail.note || "");
           setEditBlockedReason(editDetail.can_edit ? "" : (editDetail.edit_blocked_reason || "Đơn hàng này hiện không thể chỉnh sửa."));
           const matchedCustomer = loadedCustomers.find(
@@ -476,15 +492,181 @@ export default function CreateOrderForm({
     })));
   }
 
+  function selectSalesStaff(emp: EmployeeOption) {
+    const codeChanged = emp.code.trim().toUpperCase() !== staffCode.trim().toUpperCase();
+    setStaffCode(emp.code);
+    setStaffName(emp.name);
+    setStaffCodeOpen(false);
+    setStaffNameOpen(false);
+    if (codeChanged) {
+      setPromotions([]);
+      setPromotionsLoaded(false);
+      setPromotionError("");
+      setLines((previous) => previous.map((line) => ({
+        ...line,
+        promotionId: null,
+        promoQuantity: 0,
+        discountAmount: 0,
+      })));
+    }
+  }
+
+  function clearSalesStaff() {
+    changeStaffCode("");
+    setStaffName("");
+  }
+
+  function selectDeliveryEmployee(emp: EmployeeOption) {
+    setDeliveryEmployeeCode(emp.code);
+    setDeliveryEmployeeName(emp.name);
+    setDeliveryQuery("");
+    setDeliveryOpen(false);
+  }
+
+  function clearDeliveryEmployee() {
+    setDeliveryEmployeeCode("");
+    setDeliveryEmployeeName("");
+    setDeliveryQuery("");
+  }
+
+  // Danh sach NV ban hang: uu tien NVKD/kinh doanh, bo sung NVBH tu khach hang DMS neu chua co trong bang employees
+  const salesStaffOptions = useMemo<EmployeeOption[]>(() => {
+    const seen = new Set<string>();
+    const list: EmployeeOption[] = [];
+    const isSalesPosition = (pos?: string) => {
+      const p = normalizeText(pos || "");
+      return p.includes("nvkd") || p.includes("kinh doanh") || p.includes("sales") || p.includes("ban hang");
+    };
+    const sortedEmployees = [...allEmployees].sort((a, b) => {
+      const aSales = isSalesPosition(a.position) ? 0 : 1;
+      const bSales = isSalesPosition(b.position) ? 0 : 1;
+      if (aSales !== bSales) return aSales - bSales;
+      return a.code.localeCompare(b.code, "vi");
+    });
+    for (const emp of sortedEmployees) {
+      const key = emp.code.trim().toUpperCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      if (emp.vinamilk_code?.trim()) seen.add(emp.vinamilk_code.trim().toUpperCase());
+      list.push(emp);
+    }
+    for (const c of customers) {
+      const code = c.staffCode.trim();
+      const key = code.toUpperCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      list.push({
+        code,
+        name: c.staffName.trim() || code,
+        position: "NVBH (DMS)",
+        status: "active",
+      });
+    }
+    return list;
+  }, [allEmployees, customers]);
+
+  // Danh sach NV giao nhan: uu tien Doi xe / Giao nhan / Giao hang, tiep theo la ma NV*
+  const deliveryEmployees = useMemo<EmployeeOption[]>(() => {
+    const isDeliveryPosition = (pos?: string) => {
+      const p = normalizeText(pos || "");
+      return p.includes("doi xe") || p.includes("giao") || p.includes("tai xe") || p.includes("driver");
+    };
+    return [...allEmployees].sort((a, b) => {
+      const aDeliv = isDeliveryPosition(a.position) ? 0 : a.code.trim().toUpperCase().startsWith("NV") ? 1 : 2;
+      const bDeliv = isDeliveryPosition(b.position) ? 0 : b.code.trim().toUpperCase().startsWith("NV") ? 1 : 2;
+      if (aDeliv !== bDeliv) return aDeliv - bDeliv;
+      return a.code.localeCompare(b.code, "vi");
+    });
+  }, [allEmployees]);
+
+  const selectedDeliveryEmployee = useMemo(() => {
+    if (!deliveryEmployeeCode) return null;
+    const found = deliveryEmployees.find(
+      (e) => e.code.trim().toUpperCase() === deliveryEmployeeCode.trim().toUpperCase()
+    );
+    if (found) return found;
+    return {
+      code: deliveryEmployeeCode,
+      name: deliveryEmployeeName || deliveryEmployeeCode,
+      status: "active",
+    } as EmployeeOption;
+  }, [deliveryEmployeeCode, deliveryEmployeeName, deliveryEmployees]);
+
+  const filteredStaffByCode = useMemo(() => {
+    const q = normalizeText(staffCode.trim());
+    const list = q
+      ? salesStaffOptions.filter((emp) =>
+          [emp.code, emp.vinamilk_code || "", emp.name, emp.nickname || "", emp.position || ""].some((v) =>
+            normalizeText(v).includes(q)
+          )
+        )
+      : salesStaffOptions;
+    return list.slice(0, 25);
+  }, [staffCode, salesStaffOptions]);
+
+  const filteredStaffByName = useMemo(() => {
+    const q = normalizeText(staffName.trim());
+    const list = q
+      ? salesStaffOptions.filter((emp) =>
+          [emp.name, emp.nickname || "", emp.code, emp.vinamilk_code || "", emp.position || ""].some((v) =>
+            normalizeText(v).includes(q)
+          )
+        )
+      : salesStaffOptions;
+    return list.slice(0, 25);
+  }, [staffName, salesStaffOptions]);
+
+  const filteredDeliveryEmployees = useMemo(() => {
+    const q = normalizeText(deliveryQuery.trim());
+    const list = q
+      ? deliveryEmployees.filter((emp) =>
+          [emp.code, emp.name, emp.nickname || "", emp.position || ""].some((v) =>
+            normalizeText(v).includes(q)
+          )
+        )
+      : deliveryEmployees;
+    return list.slice(0, 25);
+  }, [deliveryQuery, deliveryEmployees]);
+
+  // Danh sach Tuyen ban hang tong hop tu danh muc khach hang
+  const routeOptions = useMemo<RouteOption[]>(() => {
+    const counts = new Map<string, number>();
+    for (const c of customers) {
+      const route = c.salesRoute.trim();
+      if (!route) continue;
+      counts.set(route, (counts.get(route) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, customerCount]) => ({ name, customerCount }))
+      .sort((a, b) => a.name.localeCompare(b.name, "vi"));
+  }, [customers]);
+
+  const filteredRoutes = useMemo(() => {
+    const q = normalizeText(salesRoute.trim());
+    const list = q
+      ? routeOptions.filter((r) => normalizeText(r.name).includes(q))
+      : routeOptions;
+    return list.slice(0, 30);
+  }, [salesRoute, routeOptions]);
+
   const filteredCustomers = useMemo(() => {
     const q = normalizeText(customerQuery.trim());
+    const selectedRouteNorm = normalizeText(salesRoute.trim());
     const list = q
       ? customers.filter((c) =>
-          [c.code, c.name, c.staffCode, c.staffName, c.storeName].some((v) => normalizeText(v).includes(q))
+          [c.code, c.name, c.staffCode, c.staffName, c.storeName, c.salesRoute].some((v) => normalizeText(v).includes(q))
         )
       : customers;
+    if (selectedRouteNorm) {
+      const sorted = [...list].sort((a, b) => {
+        const aMatch = normalizeText(a.salesRoute.trim()) === selectedRouteNorm ? 0 : 1;
+        const bMatch = normalizeText(b.salesRoute.trim()) === selectedRouteNorm ? 0 : 1;
+        return aMatch - bMatch;
+      });
+      return sorted.slice(0, 20);
+    }
     return list.slice(0, 20);
-  }, [customerQuery, customers]);
+  }, [customerQuery, customers, salesRoute]);
 
   const filteredProducts = useMemo(() => {
     const q = normalizeText(productQuery.trim());
@@ -801,7 +983,7 @@ export default function CreateOrderForm({
           staff_code: staffCode.trim() || null,
           staff_name: staffName.trim() || null,
           delivery_employee_code: deliveryEmployeeCode || null,
-          delivery_employee_name: deliveryEmployees.find((e) => e.code === deliveryEmployeeCode)?.name ?? null,
+          delivery_employee_name: selectedDeliveryEmployee?.name ?? (deliveryEmployeeName.trim() || null),
           customer_address: null,
           note: note.trim() || null,
           lines: lines.map((l) => ({
@@ -948,7 +1130,11 @@ export default function CreateOrderForm({
                         <span className="block truncate text-xs font-medium text-slate-800" title={customer.code}>
                           {formatCustomerCode(customer.code)} · {customer.name}
                         </span>
-                        <span className="block truncate text-[10px] text-slate-500">{customer.type}{customer.staffName ? ` · NVBH: ${customer.staffName}` : ""}</span>
+                        <span className="block truncate text-[10px] text-slate-500">
+                          {customer.type}
+                          {customer.salesRoute ? ` · Tuyến: ${customer.salesRoute}` : ""}
+                          {customer.staffName ? ` · NVBH: ${customer.staffName}` : ""}
+                        </span>
                       </span>
                       {customer.tier && <Badge variant="default">Tier {customer.tier}</Badge>}
                     </button>
@@ -961,27 +1147,245 @@ export default function CreateOrderForm({
                 {ORDER_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}
               </select>
             </label>
-            <label className="text-[10px] font-semibold text-slate-600">Tuyến
-              <input value={salesRoute} onChange={(e) => setSalesRoute(e.target.value)} className={cn(inputCls, "mt-0.5")} placeholder="Tuyến bán hàng" />
-            </label>
+            <div className="relative min-w-0 text-[10px] font-semibold text-slate-600">
+              Tuyến
+              <div className="relative mt-0.5">
+                <Search size={12} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={salesRoute}
+                  onChange={(e) => { setSalesRoute(e.target.value); setRouteOpen(true); }}
+                  onFocus={() => setRouteOpen(true)}
+                  onBlur={() => setTimeout(() => setRouteOpen(false), 150)}
+                  className={cn(inputCls, "pl-6 pr-6")}
+                  placeholder={routeOptions.length > 0 ? `Chọn hoặc nhập tuyến (${routeOptions.length})` : "Tuyến bán hàng"}
+                />
+                {salesRoute && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => { setSalesRoute(""); setRouteOpen(true); }}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-red-600"
+                    aria-label="Xóa tuyến"
+                    title="Xóa tuyến"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+              {routeOpen && !loading && (
+                <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-56 overflow-y-auto border border-slate-200 bg-white shadow-xl">
+                  {filteredRoutes.length === 0 ? (
+                    <p className="px-2.5 py-2 text-[11px] font-normal text-slate-400">
+                      {salesRoute.trim() ? `Dùng tuyến mới: "${salesRoute.trim()}"` : "Chưa có dữ liệu tuyến."}
+                    </p>
+                  ) : (
+                    filteredRoutes.map((route) => (
+                      <button
+                        key={route.name}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => { setSalesRoute(route.name); setRouteOpen(false); }}
+                        className={cn(
+                          "flex w-full items-center justify-between gap-2 border-b border-slate-100 px-2.5 py-1.5 text-left hover:bg-sky-50",
+                          salesRoute.trim() === route.name && "bg-sky-50/70"
+                        )}
+                      >
+                        <span className="truncate text-xs font-medium text-slate-800">{route.name}</span>
+                        <span className="shrink-0 text-[10px] font-normal text-slate-400">{route.customerCount} KH</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
 
-            <label className="text-[10px] font-semibold text-slate-600">Mã NV đặt đơn
-              <input value={staffCode} onChange={(e) => changeStaffCode(e.target.value)} className={cn(inputCls, "mt-0.5")} />
-            </label>
-            <label className="text-[10px] font-semibold text-slate-600">Tên NV đặt đơn
-              <input value={staffName} onChange={(e) => setStaffName(e.target.value)} className={cn(inputCls, "mt-0.5")} />
-            </label>
+            <div className="relative min-w-0 text-[10px] font-semibold text-slate-600">
+              Mã NV đặt đơn
+              <div className="relative mt-0.5">
+                <Search size={12} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={staffCode}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    changeStaffCode(val);
+                    setStaffCodeOpen(true);
+                    const exact = salesStaffOptions.find(
+                      (emp) => emp.code.trim().toUpperCase() === val.trim().toUpperCase()
+                    );
+                    if (exact) setStaffName(exact.name);
+                  }}
+                  onFocus={() => setStaffCodeOpen(true)}
+                  onBlur={() => setTimeout(() => setStaffCodeOpen(false), 150)}
+                  placeholder="Tìm mã hoặc tên NVBH"
+                  className={cn(inputCls, "pl-6 pr-6")}
+                />
+                {(staffCode || staffName) && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => { clearSalesStaff(); setStaffCodeOpen(true); }}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-red-600"
+                    aria-label="Xóa NV đặt đơn"
+                    title="Xóa NV đặt đơn"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+              {staffCodeOpen && !loading && (
+                <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-56 overflow-y-auto border border-slate-200 bg-white shadow-xl">
+                  {filteredStaffByCode.length === 0 ? (
+                    <p className="px-2.5 py-2 text-[11px] font-normal text-slate-400">Không tìm thấy nhân viên bán hàng.</p>
+                  ) : (
+                    filteredStaffByCode.map((emp) => (
+                      <button
+                        key={emp.code}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => selectSalesStaff(emp)}
+                        className={cn(
+                          "flex w-full items-center justify-between gap-2 border-b border-slate-100 px-2.5 py-1.5 text-left hover:bg-sky-50",
+                          staffCode.trim().toUpperCase() === emp.code.trim().toUpperCase() && "bg-sky-50/70"
+                        )}
+                      >
+                        <span className="min-w-0">
+                          <span className="block truncate text-xs font-medium text-slate-800">
+                            {emp.code} · {emp.name}
+                            {emp.nickname ? ` (${emp.nickname})` : ""}
+                          </span>
+                          <span className="block truncate text-[10px] font-normal text-slate-500">
+                            {emp.position || "Nhân viên"}
+                            {emp.vinamilk_code ? ` · DMS: ${emp.vinamilk_code}` : ""}
+                          </span>
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="relative min-w-0 text-[10px] font-semibold text-slate-600">
+              Tên NV đặt đơn
+              <div className="relative mt-0.5">
+                <Search size={12} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={staffName}
+                  onChange={(e) => { setStaffName(e.target.value); setStaffNameOpen(true); }}
+                  onFocus={() => setStaffNameOpen(true)}
+                  onBlur={() => setTimeout(() => setStaffNameOpen(false), 150)}
+                  placeholder="Tìm tên hoặc mã NVBH"
+                  className={cn(inputCls, "pl-6 pr-6")}
+                />
+                {(staffCode || staffName) && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => { clearSalesStaff(); setStaffNameOpen(true); }}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-red-600"
+                    aria-label="Xóa NV đặt đơn"
+                    title="Xóa NV đặt đơn"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+              {staffNameOpen && !loading && (
+                <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-56 overflow-y-auto border border-slate-200 bg-white shadow-xl">
+                  {filteredStaffByName.length === 0 ? (
+                    <p className="px-2.5 py-2 text-[11px] font-normal text-slate-400">Không tìm thấy nhân viên bán hàng.</p>
+                  ) : (
+                    filteredStaffByName.map((emp) => (
+                      <button
+                        key={emp.code}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => selectSalesStaff(emp)}
+                        className={cn(
+                          "flex w-full items-center justify-between gap-2 border-b border-slate-100 px-2.5 py-1.5 text-left hover:bg-sky-50",
+                          staffCode.trim().toUpperCase() === emp.code.trim().toUpperCase() && "bg-sky-50/70"
+                        )}
+                      >
+                        <span className="min-w-0">
+                          <span className="block truncate text-xs font-medium text-slate-800">
+                            {emp.name}
+                            {emp.nickname ? ` (${emp.nickname})` : ""}
+                          </span>
+                          <span className="block truncate text-[10px] font-normal text-slate-500">
+                            {emp.code} · {emp.position || "Nhân viên"}
+                            {emp.vinamilk_code ? ` · DMS: ${emp.vinamilk_code}` : ""}
+                          </span>
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
             <label className="text-[10px] font-semibold text-slate-600">Kho mặc định
               <select value={warehouseId ?? ""} onChange={(e) => setWarehouseId(Number(e.target.value))} className={cn(inputCls, "mt-0.5")}>
                 {warehouses.map((warehouse) => <option key={warehouse.id} value={warehouse.id}>{warehouse.name}</option>)}
               </select>
             </label>
-            <label className="text-[10px] font-semibold text-slate-600">Người giao
-              <select value={deliveryEmployeeCode} onChange={(e) => setDeliveryEmployeeCode(e.target.value)} className={cn(inputCls, "mt-0.5")}>
-                <option value="">Chọn nhân viên</option>
-                {deliveryEmployees.map((employee) => <option key={employee.code} value={employee.code}>{employee.code} - {employee.name}</option>)}
-              </select>
-            </label>
+
+            <div className="relative min-w-0 text-[10px] font-semibold text-slate-600">
+              Người giao
+              {selectedDeliveryEmployee ? (
+                <div className="mt-0.5 flex min-h-7 items-center gap-1.5 rounded border border-slate-300 bg-white px-2 text-xs">
+                  <span className="shrink-0 font-semibold text-slate-800">{selectedDeliveryEmployee.code}</span>
+                  <span className="min-w-0 flex-1 truncate font-normal text-slate-700">{selectedDeliveryEmployee.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => { clearDeliveryEmployee(); setDeliveryOpen(true); }}
+                    className="shrink-0 text-slate-400 hover:text-red-600"
+                    aria-label="Đổi nhân viên giao nhận"
+                    title="Đổi nhân viên giao nhận"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              ) : (
+                <div className="relative mt-0.5">
+                  <Search size={12} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    value={deliveryQuery}
+                    onChange={(e) => { setDeliveryQuery(e.target.value); setDeliveryOpen(true); }}
+                    onFocus={() => setDeliveryOpen(true)}
+                    onBlur={() => setTimeout(() => setDeliveryOpen(false), 150)}
+                    placeholder="Nhập mã hoặc tên NV giao nhận"
+                    className={cn(inputCls, "pl-6")}
+                  />
+                </div>
+              )}
+              {deliveryOpen && !loading && !selectedDeliveryEmployee && (
+                <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-56 overflow-y-auto border border-slate-200 bg-white shadow-xl">
+                  {filteredDeliveryEmployees.length === 0 ? (
+                    <p className="px-2.5 py-2 text-[11px] font-normal text-slate-400">Không tìm thấy nhân viên giao nhận.</p>
+                  ) : (
+                    filteredDeliveryEmployees.map((emp) => (
+                      <button
+                        key={emp.code}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => selectDeliveryEmployee(emp)}
+                        className="flex w-full items-center justify-between gap-2 border-b border-slate-100 px-2.5 py-1.5 text-left hover:bg-sky-50"
+                      >
+                        <span className="min-w-0">
+                          <span className="block truncate text-xs font-medium text-slate-800">
+                            {emp.code} · {emp.name}
+                            {emp.nickname ? ` (${emp.nickname})` : ""}
+                          </span>
+                          <span className="block truncate text-[10px] font-normal text-slate-500">
+                            {emp.position || "Nhân viên"}
+                          </span>
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
 
             <label className="text-[10px] font-semibold text-slate-600">Diễn giải
               <input value={note} onChange={(e) => setNote(e.target.value)} className={cn(inputCls, "mt-0.5")} />

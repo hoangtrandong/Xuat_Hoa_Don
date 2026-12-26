@@ -810,7 +810,7 @@ def bulk_delete_customers(
 
 @router.get("/options")
 def list_customer_options(
-    limit: int = 5000,
+    limit: int = 10000,
     distributor_id: int | None = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),

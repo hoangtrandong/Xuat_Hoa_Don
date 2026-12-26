@@ -239,7 +239,7 @@ async function fetchCreateOrderBootstrap(force = false): Promise<CreateOrderBoot
   const authKey = currentAuthCacheKey();
   bootstrapInFlight = (async () => {
     const [custRes, dmsProdRes, whRes, meRes, empRes] = await Promise.all([
-      fetchWithFallback(`${API_URL}/customers/options?limit=5000`, `${API_URL}/customers/?limit=5000`),
+      fetchWithFallback(`${API_URL}/customers/options?limit=10000`, `${API_URL}/customers/?limit=10000`),
       fetchWithFallback(`${API_URL}/product-groups/distributor-products/options`, `${API_URL}/product-groups/distributor-products`),
       apiFetch(`${API_URL}/inventory/warehouses/`),
       apiFetch(`${API_URL}/auth/me`),
@@ -348,6 +348,7 @@ export default function CreateOrderForm({
 
   const [customerQuery, setCustomerQuery] = useState("");
   const [customerOpen, setCustomerOpen] = useState(false);
+  const [customerVisibleCount, setCustomerVisibleCount] = useState(100);
   const [selectedCustomer, setSelectedCustomer] = useState<SystemCustomer | null>(null);
   const [orderType, setOrderType] = useState<string>("001-Xuất hàng");
   const [createdBy, setCreatedBy] = useState(() => initialCache?.me?.full_name || initialCache?.me?.username || "");
@@ -378,6 +379,7 @@ export default function CreateOrderForm({
 
   const [productQuery, setProductQuery] = useState("");
   const [productOpen, setProductOpen] = useState(false);
+  const [productVisibleCount, setProductVisibleCount] = useState(100);
   const [lines, setLines] = useState<Line[]>([]);
   const [pickError, setPickError] = useState("");
   const [note, setNote] = useState("");
@@ -754,7 +756,7 @@ export default function CreateOrderForm({
     return routeOptions.filter((r) => normalizeText(r.name).includes(q));
   }, [salesRoute, routeSearching, routeOptions]);
 
-  const filteredCustomers = useMemo(() => {
+  const matchedCustomers = useMemo(() => {
     const q = normalizeText(customerQuery.trim());
     const selectedRouteNorm = normalizeText(salesRoute.trim());
     const list = q
@@ -763,23 +765,31 @@ export default function CreateOrderForm({
         )
       : customers;
     if (selectedRouteNorm) {
-      const sorted = [...list].sort((a, b) => {
+      return [...list].sort((a, b) => {
         const aMatch = normalizeText(a.salesRoute.trim()) === selectedRouteNorm ? 0 : 1;
         const bMatch = normalizeText(b.salesRoute.trim()) === selectedRouteNorm ? 0 : 1;
         return aMatch - bMatch;
       });
-      return sorted.slice(0, 20);
     }
-    return list.slice(0, 20);
+    return list;
   }, [customerQuery, customers, salesRoute]);
 
-  const filteredProducts = useMemo(() => {
+  const filteredCustomers = useMemo(
+    () => matchedCustomers.slice(0, customerVisibleCount),
+    [matchedCustomers, customerVisibleCount]
+  );
+
+  const matchedProducts = useMemo(() => {
     const q = normalizeText(productQuery.trim());
-    const list = q
+    return q
       ? products.filter((p) => [p.sku, p.name, p.supplier].some((v) => normalizeText(v).includes(q)))
       : products;
-    return list.slice(0, 20);
   }, [productQuery, products]);
+
+  const filteredProducts = useMemo(
+    () => matchedProducts.slice(0, productVisibleCount),
+    [matchedProducts, productVisibleCount]
+  );
 
   const lineValue = (l: Line) => Math.round(l.price * l.quantity);
   const subtotal = lines.reduce((s, l) => s + lineValue(l), 0);
@@ -1195,9 +1205,10 @@ export default function CreateOrderForm({
                   <Search size={13} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input
                     value={customerQuery}
-                    onChange={(e) => { setCustomerQuery(e.target.value); setCustomerOpen(true); }}
-                    onFocus={() => setCustomerOpen(true)}
-                    placeholder={loading ? "Đang tải khách hàng..." : "Nhập mã hoặc tên khách hàng"}
+                    onChange={(e) => { setCustomerQuery(e.target.value); setCustomerVisibleCount(100); setCustomerOpen(true); }}
+                    onFocus={() => { setCustomerVisibleCount(100); setCustomerOpen(true); }}
+                    onBlur={() => setTimeout(() => setCustomerOpen(false), 150)}
+                    placeholder={loading ? "Đang tải khách hàng..." : `Nhập mã hoặc tên khách hàng (${formatNumber(customers.length)} KH)`}
                     className={cn(inputCls, "pl-7")}
                   />
                 </div>
@@ -1222,12 +1233,29 @@ export default function CreateOrderForm({
                 </div>
               )}
               {customerOpen && !loading && !selectedCustomer && (
-                <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-64 overflow-y-auto border border-slate-200 bg-white shadow-xl">
+                <div
+                  className="absolute left-0 right-0 top-full z-30 mt-1 max-h-80 overflow-y-auto border border-slate-200 bg-white shadow-xl"
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    if (
+                      filteredCustomers.length < matchedCustomers.length &&
+                      el.scrollTop + el.clientHeight >= el.scrollHeight - 80
+                    ) {
+                      setCustomerVisibleCount((prev) => prev + 100);
+                    }
+                  }}
+                >
+                  {matchedCustomers.length > 0 && (
+                    <div className="sticky top-0 border-b border-slate-100 bg-slate-50 px-2.5 py-1 text-[10px] font-normal text-slate-500">
+                      Hiển thị {formatNumber(filteredCustomers.length)} / {formatNumber(matchedCustomers.length)} khách hàng
+                    </div>
+                  )}
                   {filteredCustomers.length === 0 && <p className="px-3 py-2 text-xs text-slate-400">Không tìm thấy khách hàng.</p>}
                   {filteredCustomers.map((customer) => (
                     <button
                       key={customer.id}
                       type="button"
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => selectCustomer(customer)}
                       className="flex w-full items-center justify-between gap-2 border-b border-slate-100 px-2.5 py-2 text-left hover:bg-sky-50"
                     >
@@ -1244,6 +1272,16 @@ export default function CreateOrderForm({
                       {customer.tier && <Badge variant="default">Tier {customer.tier}</Badge>}
                     </button>
                   ))}
+                  {filteredCustomers.length < matchedCustomers.length && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setCustomerVisibleCount((prev) => prev + 100)}
+                      className="w-full bg-slate-50 px-3 py-1.5 text-center text-[11px] font-semibold text-sky-700 hover:bg-sky-50"
+                    >
+                      Xem thêm ({formatNumber(matchedCustomers.length - filteredCustomers.length)} khách hàng nữa)
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1534,15 +1572,31 @@ export default function CreateOrderForm({
               <Search size={13} className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 value={productQuery}
-                onChange={(e) => { setProductQuery(e.target.value); setProductOpen(true); }}
-                onFocus={() => setProductOpen(true)}
+                onChange={(e) => { setProductQuery(e.target.value); setProductVisibleCount(100); setProductOpen(true); }}
+                onFocus={() => { setProductVisibleCount(100); setProductOpen(true); }}
                 onBlur={() => setTimeout(() => setProductOpen(false), 150)}
                 placeholder={loading ? "Đang tải sản phẩm..." : `Tìm mã SKU hoặc tên trong ${formatNumber(products.length)} sản phẩm`}
                 className="w-full rounded border border-slate-300 py-1.5 pl-7 pr-2 text-xs focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
               />
               {productOpen && !loading && (
-                <div className="absolute left-3 right-3 top-full z-30 max-h-64 overflow-y-auto border border-slate-200 bg-white shadow-xl">
+                <div
+                  className="absolute left-3 right-3 top-full z-30 max-h-80 overflow-y-auto border border-slate-200 bg-white shadow-xl"
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    if (
+                      filteredProducts.length < matchedProducts.length &&
+                      el.scrollTop + el.clientHeight >= el.scrollHeight - 80
+                    ) {
+                      setProductVisibleCount((prev) => prev + 100);
+                    }
+                  }}
+                >
                   {pickError && <p className="px-3 py-2 text-xs text-red-600">{pickError}</p>}
+                  {matchedProducts.length > 0 && (
+                    <div className="sticky top-0 border-b border-slate-100 bg-slate-50 px-3 py-1 text-[10px] font-normal text-slate-500">
+                      Hiển thị {formatNumber(filteredProducts.length)} / {formatNumber(matchedProducts.length)} sản phẩm
+                    </div>
+                  )}
                   {filteredProducts.length === 0 && <p className="px-3 py-3 text-xs text-slate-400">Không tìm thấy sản phẩm.</p>}
                   {filteredProducts.map((product) => {
                     const stock = stockOf(product.nppCode);
@@ -1565,6 +1619,16 @@ export default function CreateOrderForm({
                       </button>
                     );
                   })}
+                  {filteredProducts.length < matchedProducts.length && (
+                    <button
+                      type="button"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => setProductVisibleCount((prev) => prev + 100)}
+                      className="w-full bg-slate-50 px-3 py-1.5 text-center text-[11px] font-semibold text-sky-700 hover:bg-sky-50"
+                    >
+                      Xem thêm ({formatNumber(matchedProducts.length - filteredProducts.length)} sản phẩm nữa)
+                    </button>
+                  )}
                 </div>
               )}
             </div>

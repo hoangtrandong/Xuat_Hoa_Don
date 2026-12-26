@@ -230,7 +230,7 @@ export default function TaxInventoryByMstPanel({ distributorId }: { distributorI
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  const [groupBy, setGroupBy] = useState<"NPP_SKU" | "MST_SKU">("NPP_SKU");
+  const [groupBy, setGroupBy] = useState<"NPP_SKU" | "MST_SKU">("MST_SKU");
   const [selectedMst, setSelectedMst] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -765,18 +765,6 @@ export default function TaxInventoryByMstPanel({ distributorId }: { distributorI
             <button
               type="button"
               onClick={() => {
-                setGroupBy("NPP_SKU");
-                setPage(1);
-              }}
-              className={`rounded px-2 py-0.5 transition-colors ${
-                groupBy === "NPP_SKU" ? "bg-sky-600 text-white" : "text-slate-200 hover:bg-white/10"
-              }`}
-            >
-              Theo Mã SP xuất HĐ
-            </button>
-            <button
-              type="button"
-              onClick={() => {
                 setGroupBy("MST_SKU");
                 setPage(1);
               }}
@@ -784,7 +772,19 @@ export default function TaxInventoryByMstPanel({ distributorId }: { distributorI
                 groupBy === "MST_SKU" ? "bg-sky-600 text-white" : "text-slate-200 hover:bg-white/10"
               }`}
             >
-              Tách theo MST
+              Tách theo MST × Mã SP
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setGroupBy("NPP_SKU");
+                setPage(1);
+              }}
+              className={`rounded px-2 py-0.5 transition-colors ${
+                groupBy === "NPP_SKU" ? "bg-sky-600 text-white" : "text-slate-200 hover:bg-white/10"
+              }`}
+            >
+              Gom theo Mã SP
             </button>
           </div>
           <button

@@ -2901,13 +2901,13 @@ def get_tax_inventory_by_mst(
     to_date: date | None = Query(default=None),
     include_draft: bool = Query(default=True),
     low_threshold: float = Query(default=5.0, ge=0),
-    group_by: str = Query(default="NPP_SKU"),  # NPP_SKU | MST_SKU
+    group_by: str = Query(default="MST_SKU"),  # MST_SKU | NPP_SKU
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=0, le=500),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Sổ Nhập – Xuất – Tồn Thuế (mặc định gom theo Mã sản phẩm nội bộ NPP, click xem chi tiết theo từng MST)."""
+    """Sổ Nhập – Xuất – Tồn Thuế (mặc định tách chi tiết theo từng cặp MST × Mã SP xuất HĐ)."""
     from app.services.tax_inventory_service import compute_tax_inventory_by_mst
 
     effective_dist_id = _enforce_user_distributor_scope(current_user, distributor_id)
@@ -2976,7 +2976,7 @@ def export_tax_inventory_by_mst(
     to_date: date | None = Query(default=None),
     include_draft: bool = Query(default=True),
     low_threshold: float = Query(default=5.0, ge=0),
-    group_by: str = Query(default="NPP_SKU"),
+    group_by: str = Query(default="MST_SKU"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):

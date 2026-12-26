@@ -2028,7 +2028,7 @@ export default function PurchaseInvoicesPage() {
             <table className="w-full border-collapse text-left">
               <thead className="bg-slate-100 text-[10px] font-semibold text-slate-700">
                 <tr>
-                  <th className="border-b border-r border-slate-200 px-2 py-2 text-center w-8">
+                  <th className="border-b border-r border-slate-200 px-2 py-2 text-center w-8 whitespace-nowrap">
                     <input
                       type="checkbox"
                       checked={
@@ -2039,50 +2039,50 @@ export default function PurchaseInvoicesPage() {
                       className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600"
                     />
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2 py-2 text-center w-10">
+                  <th className="border-b border-r border-slate-200 px-2 py-2 text-center w-10 whitespace-nowrap">
                     STT
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-center">
-                    Tài khoản đồng bộ
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-center whitespace-nowrap">
+                    Tài khoản ĐB
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-center">
-                    Mã số thuế
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-center whitespace-nowrap">
+                    MST mua
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2 py-2 text-center">
-                    Ký hiệu mẫu số
+                  <th className="border-b border-r border-slate-200 px-2 py-2 text-center whitespace-nowrap">
+                    Mẫu số
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-center">
-                    Ký hiệu hóa đơn
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-center whitespace-nowrap">
+                    Ký hiệu
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-center">
-                    Số hóa đơn
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-center whitespace-nowrap">
+                    Số HĐ
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-center">
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-center whitespace-nowrap">
                     Ngày lập
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 min-w-[240px]">
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 min-w-[240px] whitespace-nowrap">
                     Thông tin người bán
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-right">
-                    Tổng tiền chưa thuế
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-right whitespace-nowrap">
+                    Tiền chưa thuế
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-right">
-                    Tổng tiền thuế
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-right whitespace-nowrap">
+                    Tiền thuế
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-right">
-                    Tổng tiền chiết khấu thương mại
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-right whitespace-nowrap">
+                    Chiết khấu TM
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-right">
-                    Tổng tiền phí
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-right whitespace-nowrap">
+                    Tiền phí
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-right">
-                    Tổng tiền thanh toán
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 text-right whitespace-nowrap">
+                    Tổng thanh toán
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2">
-                    Trạng thái hóa đơn
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 min-w-[155px] whitespace-nowrap">
+                    Trạng thái
                   </th>
-                  <th className="border-b border-slate-200 px-2.5 py-2 text-center">
-                    Tải về / Chi tiết
+                  <th className="border-b border-slate-200 px-2.5 py-2 text-center whitespace-nowrap">
+                    Thao tác
                   </th>
                 </tr>
               </thead>
@@ -2129,7 +2129,7 @@ export default function PurchaseInvoicesPage() {
                         }`}
                       >
                         <td
-                          className="border-r border-slate-200 px-2 py-2 text-center"
+                          className="border-r border-slate-200 px-2 py-2 text-center whitespace-nowrap"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <input
@@ -2139,68 +2139,68 @@ export default function PurchaseInvoicesPage() {
                             className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600"
                           />
                         </td>
-                        <td className="border-r border-slate-200 px-2 py-2 text-center font-semibold text-slate-600">
+                        <td className="border-r border-slate-200 px-2 py-2 text-center font-semibold text-slate-600 whitespace-nowrap">
                           {stt}
                         </td>
-                        <td className="border-r border-slate-200 px-2 py-2 text-center font-mono font-semibold text-sky-800">
+                        <td className="border-r border-slate-200 px-2 py-2 text-center font-mono font-semibold text-sky-800 whitespace-nowrap">
                           {inv.is_manual ? (
-                            <span className="inline-flex items-center rounded bg-amber-100 border border-amber-300 px-1.5 py-0.5 font-sans text-[10px] font-bold text-amber-800">
+                            <span className="inline-flex items-center rounded bg-amber-100 border border-amber-300 px-1.5 py-0.5 font-sans text-[10px] font-bold text-amber-800 whitespace-nowrap">
                               Nhập tay
                             </span>
                           ) : (
                             inv.tax_account_username || "—"
                           )}
                         </td>
-                        <td className="border-r border-slate-200 px-2.5 py-2 text-center font-mono text-slate-700">
+                        <td className="border-r border-slate-200 px-2.5 py-2 text-center font-mono text-slate-700 whitespace-nowrap">
                           {inv.buyer_tax_code || "—"}
                         </td>
-                        <td className="border-r border-slate-200 px-2 py-2 text-center font-semibold text-slate-700">
+                        <td className="border-r border-slate-200 px-2 py-2 text-center font-semibold text-slate-700 whitespace-nowrap">
                           {inv.invoice_template}
                         </td>
-                        <td className="border-r border-slate-200 px-2.5 py-2 text-center font-mono font-semibold text-slate-800">
+                        <td className="border-r border-slate-200 px-2.5 py-2 text-center font-mono font-semibold text-slate-800 whitespace-nowrap">
                           {inv.invoice_symbol}
                         </td>
-                        <td className="border-r border-slate-200 px-2.5 py-2 text-center font-mono font-bold text-sky-800">
+                        <td className="border-r border-slate-200 px-2.5 py-2 text-center font-mono font-bold text-sky-800 whitespace-nowrap">
                           {inv.invoice_number}
                         </td>
-                        <td className="border-r border-slate-200 px-2.5 py-2 text-center text-slate-700">
+                        <td className="border-r border-slate-200 px-2.5 py-2 text-center text-slate-700 whitespace-nowrap">
                           {inv.invoice_date}
                         </td>
-                        <td className="border-r border-slate-200 px-2.5 py-2 text-slate-800">
+                        <td className="border-r border-slate-200 px-2.5 py-2 text-slate-800 min-w-[240px] max-w-[320px]">
                           {(inv.seller_tax_code || inv.seller_cccd) && (
-                            <div className="text-[11px] text-slate-600">
-                              {inv.seller_tax_code ? "MST người bán: " : "CCCD người bán: "}
+                            <div className="text-[11px] text-slate-600 whitespace-nowrap">
+                              {inv.seller_tax_code ? "MST: " : "CCCD: "}
                               <span className="font-mono font-semibold text-slate-800">
                                 {inv.seller_tax_code || inv.seller_cccd}
                               </span>
                             </div>
                           )}
                           {inv.seller_name ? (
-                            <div className="font-semibold text-slate-900">
-                              Tên người bán: {inv.seller_name}
+                            <div className="font-semibold text-slate-900 line-clamp-2" title={inv.seller_name}>
+                              {inv.seller_name}
                             </div>
                           ) : !inv.seller_tax_code && !inv.seller_cccd ? (
                             <span className="text-[11px] italic text-slate-400">—</span>
                           ) : null}
                         </td>
-                        <td className="border-r border-slate-200 px-2.5 py-2 text-right font-medium text-slate-700">
+                        <td className="border-r border-slate-200 px-2.5 py-2 text-right font-medium text-slate-700 whitespace-nowrap tabular-nums">
                           {formatNumber(inv.amount_before_tax)}
                         </td>
-                        <td className="border-r border-slate-200 px-2.5 py-2 text-right font-medium text-slate-700">
+                        <td className="border-r border-slate-200 px-2.5 py-2 text-right font-medium text-slate-700 whitespace-nowrap tabular-nums">
                           {formatNumber(inv.tax_amount)}
                         </td>
-                        <td className="border-r border-slate-200 px-2.5 py-2 text-right font-medium text-slate-700">
+                        <td className="border-r border-slate-200 px-2.5 py-2 text-right font-medium text-slate-700 whitespace-nowrap tabular-nums">
                           {inv.discount_amount > 0
                             ? formatNumber(inv.discount_amount)
                             : ""}
                         </td>
-                        <td className="border-r border-slate-200 px-2.5 py-2 text-right font-medium text-slate-700">
+                        <td className="border-r border-slate-200 px-2.5 py-2 text-right font-medium text-slate-700 whitespace-nowrap tabular-nums">
                           {inv.fee_amount > 0 ? formatNumber(inv.fee_amount) : ""}
                         </td>
-                        <td className="border-r border-slate-200 px-2.5 py-2 text-right font-bold text-slate-900">
+                        <td className="border-r border-slate-200 px-2.5 py-2 text-right font-bold text-slate-900 whitespace-nowrap tabular-nums">
                           {formatNumber(inv.total_amount)}
                         </td>
-                        <td className="border-r border-slate-200 px-2.5 py-2">
+                        <td className="border-r border-slate-200 px-2.5 py-2 min-w-[155px] whitespace-nowrap">
                           <div className="font-semibold text-slate-700">
                             {inv.tthai_label}
                           </div>
@@ -2219,14 +2219,14 @@ export default function PurchaseInvoicesPage() {
                           )}
                         </td>
                         <td
-                          className="px-2 py-2 text-center"
+                          className="px-2 py-2 text-center whitespace-nowrap"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <div className="inline-flex items-center gap-1">
+                          <div className="inline-flex items-center gap-1 whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => openInvoiceDetail(inv.id, "items")}
-                              className="inline-flex items-center gap-1 rounded bg-sky-600 hover:bg-sky-700 px-2 py-1 text-[10px] font-semibold text-white transition-colors"
+                              className="inline-flex items-center gap-1 rounded bg-sky-600 hover:bg-sky-700 px-2 py-1 text-[10px] font-semibold text-white transition-colors whitespace-nowrap shrink-0"
                               title="Xem chi tiết hóa đơn & mặt hàng"
                             >
                               <Eye size={11} />

@@ -1781,6 +1781,8 @@ export default function DeliveryOrdersPage() {
                   />
                 </th>
                 <th className="px-3 py-2">Mã Lệnh (DO)</th>
+                <th className="px-3 py-2 whitespace-nowrap">Ngày tạo đơn</th>
+                <th className="px-3 py-2 whitespace-nowrap">Ngày tạo DO</th>
                 <th className="px-3 py-2">Cửa hàng / Khách hàng</th>
                 <th className="px-3 py-2 whitespace-nowrap">
                   <button
@@ -1816,14 +1818,14 @@ export default function DeliveryOrdersPage() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={10} className="py-10 text-center text-xs text-slate-500">
+                  <td colSpan={12} className="py-10 text-center text-xs text-slate-500">
                     <Loader2 size={16} className="mr-1.5 inline animate-spin text-sky-600" />
                     Đang tải danh sách Lệnh Giao Hàng...
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={12} className="py-10 text-center text-xs text-slate-400">
                     Chưa có Lệnh Giao Hàng nào. Bấm <strong>&quot;+ Tạo DO từ Đơn hàng&quot;</strong> để bắt đầu.
                   </td>
                 </tr>
@@ -1857,14 +1859,33 @@ export default function DeliveryOrdersPage() {
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-slate-400">
-                          {formatDateTime(d.created_at)}
-                        </div>
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        {(() => {
+                          const orderDates = Array.from(
+                            new Set(
+                              (d.sources || [])
+                                .map((s) => s.order_date?.slice(0, 10))
+                                .filter((v): v is string => Boolean(v)),
+                            ),
+                          ).sort();
+                          if (orderDates.length === 0) {
+                            return <span className="text-slate-400">—</span>;
+                          }
+                          const label =
+                            orderDates.length === 1
+                              ? formatISODateVN(orderDates[0])
+                              : `${formatISODateVN(orderDates[0])} – ${formatISODateVN(orderDates[orderDates.length - 1])}`;
+                          return <span className="font-medium text-slate-700">{label}</span>;
+                        })()}
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        <div className="text-slate-600">{formatDateTime(d.created_at)}</div>
                         {d.planned_date &&
                           (dateField === "planned_date" ||
                             d.planned_date.slice(0, 10) !== getDOMergeDate(d, "created_at")) && (
                             <div className="text-[10px] font-medium text-sky-700">
-                              Dự kiến giao: {formatISODateVN(d.planned_date)}
+                              Giao: {formatISODateVN(d.planned_date)}
                             </div>
                           )}
                       </td>
@@ -1913,25 +1934,6 @@ export default function DeliveryOrdersPage() {
                         <div className="max-w-[200px] truncate font-mono text-[10px] text-slate-700">
                           {d.sources.map((s) => s.order_number).join(", ")}
                         </div>
-                        {(() => {
-                          const orderDates = Array.from(
-                            new Set(
-                              (d.sources || [])
-                                .map((s) => s.order_date?.slice(0, 10))
-                                .filter((v): v is string => Boolean(v)),
-                            ),
-                          ).sort();
-                          if (orderDates.length === 0) return null;
-                          const label =
-                            orderDates.length === 1
-                              ? formatISODateVN(orderDates[0])
-                              : `${formatISODateVN(orderDates[0])} – ${formatISODateVN(orderDates[orderDates.length - 1])}`;
-                          return (
-                            <div className="text-[10px] text-slate-500">
-                              Ngày đơn: {label}
-                            </div>
-                          );
-                        })()}
                         <div className="mt-0.5 flex flex-wrap gap-1">
                           {d.code.startsWith("DO-TT-") && (
                             <span className="rounded border border-emerald-200 bg-emerald-50 px-1 py-0.2 text-[9px] font-semibold text-emerald-700">

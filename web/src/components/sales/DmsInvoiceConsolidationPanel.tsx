@@ -1399,18 +1399,18 @@ export default function DmsInvoiceConsolidationPanel({
                   />
                 </th>
                 <th className="px-2 py-2 w-7"></th>
-                <th className="px-2.5 py-2">Công ty quản lý</th>
-                <th className="px-2.5 py-2">Nguồn</th>
-                <th className="px-2.5 py-2">Nhà cung cấp</th>
-                <th className="px-2.5 py-2">Khách hàng / Định danh gom</th>
-                <th className="px-2.5 py-2 text-center">Mã KH gom</th>
-                <th className="px-2.5 py-2 text-center">Ngày đặt đơn</th>
-                <th className="px-2.5 py-2 text-center">Số đơn DMS</th>
-                <th className="px-2.5 py-2 text-right">Trước thuế</th>
-                <th className="px-2.5 py-2 text-right">Thuế GTGT</th>
-                <th className="px-2.5 py-2 text-right">Tổng cộng</th>
-                <th className="px-2.5 py-2">Trạng thái kiểm tra</th>
-                <th className="px-2.5 py-2">Trạng thái xuất HĐ</th>
+                <th className="px-2.5 py-2 whitespace-nowrap">Công ty quản lý</th>
+                <th className="px-2.5 py-2 whitespace-nowrap">Nguồn</th>
+                <th className="px-2.5 py-2 whitespace-nowrap">NCC</th>
+                <th className="px-2.5 py-2 min-w-[240px] whitespace-nowrap">Khách hàng / Định danh gom</th>
+                <th className="px-2.5 py-2 text-center whitespace-nowrap">Mã KH gom</th>
+                <th className="px-2.5 py-2 text-center whitespace-nowrap">Ngày đặt đơn</th>
+                <th className="px-2.5 py-2 text-center whitespace-nowrap">Số đơn</th>
+                <th className="px-2.5 py-2 text-right whitespace-nowrap">Trước thuế</th>
+                <th className="px-2.5 py-2 text-right whitespace-nowrap">Thuế GTGT</th>
+                <th className="px-2.5 py-2 text-right whitespace-nowrap">Tổng cộng</th>
+                <th className="px-2.5 py-2 whitespace-nowrap">Điều kiện xuất</th>
+                <th className="px-2.5 py-2 whitespace-nowrap">Trạng thái xuất HĐ</th>
               </tr>
             </thead>
             <tbody>
@@ -1541,27 +1541,29 @@ export default function DmsInvoiceConsolidationPanel({
                             )}
                           </div>
                         </td>
-                        <td className="px-2.5 py-2">
-                          <p className="font-semibold text-slate-900">{grp.buyer_name}</p>
+                        <td className="px-2.5 py-2 min-w-[240px] max-w-[320px]">
+                          <p className="font-semibold text-slate-900 line-clamp-2" title={grp.buyer_name}>
+                            {grp.buyer_name}
+                          </p>
                           <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                             {grp.buyer_tax_code && grp.buyer_citizen_id ? (
                               <>
-                                <span className="font-mono text-[10px] bg-red-50 text-red-700 border border-red-200 rounded px-1">
+                                <span className="font-mono text-[10px] whitespace-nowrap bg-red-50 text-red-700 border border-red-200 rounded px-1">
                                   MST: {grp.buyer_tax_code}
                                 </span>
-                                <span className="font-mono text-[10px] bg-red-50 text-red-700 border border-red-200 rounded px-1">
+                                <span className="font-mono text-[10px] whitespace-nowrap bg-red-50 text-red-700 border border-red-200 rounded px-1">
                                   CCCD: {grp.buyer_citizen_id}
                                 </span>
-                                <span className="text-[10px] text-red-600 font-semibold">
+                                <span className="text-[10px] text-red-600 font-semibold whitespace-nowrap">
                                   (Trùng MST &amp; CCCD - chỉ giữ 1)
                                 </span>
                               </>
                             ) : grp.buyer_tax_code ? (
-                              <span className="font-mono text-[10px] bg-indigo-50 text-indigo-800 border border-indigo-200 rounded px-1">
+                              <span className="font-mono text-[10px] whitespace-nowrap bg-indigo-50 text-indigo-800 border border-indigo-200 rounded px-1">
                                 MST: {grp.buyer_tax_code}
                               </span>
                             ) : grp.buyer_citizen_id ? (
-                              <span className="font-mono text-[10px] bg-purple-50 text-purple-800 border border-purple-200 rounded px-1">
+                              <span className="font-mono text-[10px] whitespace-nowrap bg-purple-50 text-purple-800 border border-purple-200 rounded px-1">
                                 CCCD: {grp.buyer_citizen_id}
                               </span>
                             ) : grp.is_no_invoice_retail ? (
@@ -1606,20 +1608,20 @@ export default function DmsInvoiceConsolidationPanel({
                             "—"
                           )}
                         </td>
-                        <td className="px-2.5 py-2 text-center font-semibold text-slate-700">
+                        <td className="px-2.5 py-2 text-center font-semibold text-slate-700 whitespace-nowrap">
                           {grp.order_count} đơn
                         </td>
-                        <td className="px-2.5 py-2 text-right font-medium text-slate-700">
+                        <td className="px-2.5 py-2 text-right font-medium text-slate-700 whitespace-nowrap tabular-nums">
                           {formatNumber(grp.subtotal_before_tax)}
                         </td>
-                        <td className="px-2.5 py-2 text-right font-medium text-slate-600">
+                        <td className="px-2.5 py-2 text-right font-medium text-slate-600 whitespace-nowrap tabular-nums">
                           {formatNumber(grp.vat_amount)}
                         </td>
-                        <td className="px-2.5 py-2 text-right font-bold text-slate-900">
+                        <td className="px-2.5 py-2 text-right font-bold text-slate-900 whitespace-nowrap tabular-nums">
                           {formatNumber(grp.total_payment)}
                         </td>
-                        <td className="px-2.5 py-2">
-                          <div className="flex flex-wrap items-center gap-1">
+                        <td className="px-2.5 py-2 whitespace-nowrap">
+                          <div className="flex items-center gap-1">
                             {grp.is_valid ? (
                               <Badge variant="success">Đủ điều kiện xuất</Badge>
                             ) : (
@@ -1630,7 +1632,7 @@ export default function DmsInvoiceConsolidationPanel({
                             {grp.warnings && grp.warnings.length > 0 && (
                               <span
                                 title={grp.warnings.join("\n")}
-                                className="inline-flex items-center gap-0.5 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold text-amber-800"
+                                className="inline-flex items-center gap-0.5 whitespace-nowrap rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold text-amber-800"
                               >
                                 <AlertTriangle size={10} /> {grp.warnings.length} lưu ý
                               </span>
@@ -1638,7 +1640,7 @@ export default function DmsInvoiceConsolidationPanel({
                             {grp.require_bank_transfer && (
                               <span
                                 title="Hóa đơn >= 20 triệu đồng: bắt buộc thanh toán chuyển khoản (CK)"
-                                className="rounded border border-sky-300 bg-sky-50 px-1 py-0.5 text-[9px] font-bold text-sky-800"
+                                className="whitespace-nowrap rounded border border-sky-300 bg-sky-50 px-1 py-0.5 text-[9px] font-bold text-sky-800"
                               >
                                 CK ≥ 20tr
                               </span>

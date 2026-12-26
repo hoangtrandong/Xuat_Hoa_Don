@@ -280,7 +280,8 @@ export default function CreateManualInvoiceRequestModal({
               tax_code: String(c.tax_code ?? "").trim(),
               citizen_id: String(c.citizen_id ?? "").trim(),
               invoice_name: String(c.invoice_name ?? "").trim(),
-              invoice_address: String(c.invoice_address ?? "").trim() || fallbackAddr,
+              invoice_address:
+                String(c.address ?? c.invoice_address ?? "").trim() || fallbackAddr,
               email: String(c.email ?? "").trim(),
             };
           });

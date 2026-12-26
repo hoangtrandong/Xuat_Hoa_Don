@@ -2145,7 +2145,7 @@ export default function DmsProductCatalogPage() {
                   <Info size={14} className="text-sky-700" /> Hướng dẫn Upload Danh sách mã SP DMS:
                 </div>
                 <p>
-                  File mẫu hỗ trợ cột <strong>Mã SP DMS</strong>, <strong>Tên Sản Phẩm DMS</strong>, <strong>Mã SP Xuất Hóa Đơn</strong> (tự động nối vào Danh sách SP xuất HĐ nếu trùng mã), <strong>Tỷ lệ quy đổi</strong> (VD: <code>48/1</code> hoặc <code>48</code>) và <strong>Mã NV Quản Lý</strong> (cách nhau bằng dấu <code>,</code>, VD: <code>NV001, NV002, NV003</code>).
+                  File mẫu hỗ trợ cột <strong>Mã SP DMS</strong>, <strong>Tên Sản Phẩm DMS</strong>, <strong>Mã SP Xuất Hóa Đơn</strong> (tự động nối vào Danh sách SP xuất HĐ nếu trùng mã), <strong>Quy cách (SL/Thùng)</strong> (VD: <code>48</code>, <code>30</code>) và <strong>Mã NV Quản Lý</strong> (cách nhau bằng dấu <code>,</code>, VD: <code>NV001, NV002, NV003</code>).
                 </p>
               </div>
 

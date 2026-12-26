@@ -1170,7 +1170,7 @@ def bulk_delete_distributor_products(
 
 @router.get("/distributor-products/template")
 def download_distributor_product_template():
-    """Tải file Excel mẫu để thêm / cập nhật Danh sách mã sản phẩm DMS (hỗ trợ gán Mã SP Xuất HĐ & Tỷ lệ quy đổi)."""
+    """Tải file Excel mẫu để thêm / cập nhật Danh sách mã sản phẩm DMS (hỗ trợ gán Mã SP Xuất HĐ & Quy cách SL/Thùng)."""
     wb = Workbook()
     ws = wb.active
     ws.title = "DS_Ma_SP_DMS"
@@ -1182,7 +1182,6 @@ def download_distributor_product_template():
         "Tên Sản Phẩm DMS",
         "Mã SP Xuất Hóa Đơn",
         "Tên Sản Phẩm Xuất Hóa Đơn",
-        "Tỷ lệ quy đổi",
         "Quy cách (SL/Thùng)",
         "Nhà cung cấp",
         "Mã Công ty QL",
@@ -1192,9 +1191,9 @@ def download_distributor_product_template():
     ws.append(headers)
 
     sample_rows = [
-        [1, "Nhà Phân Phối ABC", "01TD03-THUNG", "Sữa tươi tiệt trùng có đường 180ml (Thùng 48 hộp)", "01TD03", "Sữa tươi tiệt trùng có đường 180ml", "48/1", 48, "Vinamilk", "CT01", "Công ty TNHH Phân Phối A", "NV001, NV002, NV003"],
-        [2, "Nhà Phân Phối ABC", "07KD12", "Sữa chua ăn lựu đỏ 100g", "07KD12", "Sữa chua ăn 100g", "1/1", 48, "Vinamilk", "", "", "NV001"],
-        [3, "Nhà Phân Phối ABC", "900000173", "Mì Gấu Đỏ 30 gói Gà SP", "900000173", "Mì Gấu Đỏ 30 gói Gà SP", "1/1", 30, "Gấu Đỏ", "", "", ""],
+        [1, "Nhà Phân Phối ABC", "01TD03-THUNG", "Sữa tươi tiệt trùng có đường 180ml (Thùng 48 hộp)", "01TD03", "Sữa tươi tiệt trùng có đường 180ml", 48, "Vinamilk", "CT01", "Công ty TNHH Phân Phối A", "NV001, NV002, NV003"],
+        [2, "Nhà Phân Phối ABC", "07KD12", "Sữa chua ăn lựu đỏ 100g", "07KD12", "Sữa chua ăn 100g", 48, "Vinamilk", "", "", "NV001"],
+        [3, "Nhà Phân Phối ABC", "900000173", "Mì Gấu Đỏ 30 gói Gà SP", "900000173", "Mì Gấu Đỏ 30 gói Gà SP", 30, "Gấu Đỏ", "", "", ""],
     ]
     for row in sample_rows:
         ws.append(row)
@@ -1205,12 +1204,11 @@ def download_distributor_product_template():
     ws.column_dimensions["D"].width = 40
     ws.column_dimensions["E"].width = 20
     ws.column_dimensions["F"].width = 40
-    ws.column_dimensions["G"].width = 16
-    ws.column_dimensions["H"].width = 20
+    ws.column_dimensions["G"].width = 20
+    ws.column_dimensions["H"].width = 16
     ws.column_dimensions["I"].width = 16
-    ws.column_dimensions["J"].width = 16
-    ws.column_dimensions["K"].width = 32
-    ws.column_dimensions["L"].width = 28
+    ws.column_dimensions["J"].width = 32
+    ws.column_dimensions["K"].width = 28
 
     output = BytesIO()
     wb.save(output)

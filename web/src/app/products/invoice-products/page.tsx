@@ -600,7 +600,7 @@ export default function InvoiceProductsPage() {
             setSupplierFilter(e.target.value);
             setCurrentPage(1);
           }}
-          className={`${inputCls} w-auto min-w-[140px]`}
+          className="w-auto shrink-0 min-w-[140px] max-w-[200px] rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
         >
           <option value="ALL">Tất cả NCC</option>
           {supplierOptions.map((s) => (
@@ -615,7 +615,7 @@ export default function InvoiceProductsPage() {
             setCompanyFilter(e.target.value);
             setCurrentPage(1);
           }}
-          className={`${inputCls} w-auto min-w-[170px]`}
+          className="w-auto shrink-0 min-w-[165px] max-w-[230px] rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
         >
           <option value="ALL">Tất cả Công ty QL</option>
           <option value="ASSIGNED">Đã gán Công ty QL</option>
@@ -632,7 +632,7 @@ export default function InvoiceProductsPage() {
             setMappingFilter(e.target.value as typeof mappingFilter);
             setCurrentPage(1);
           }}
-          className={`${inputCls} w-auto min-w-[170px]`}
+          className="w-auto shrink-0 min-w-[165px] max-w-[220px] rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
         >
           <option value="ALL">Tất cả trạng thái gán</option>
           <option value="MAPPED_BOTH">Đã gán đủ CQT &amp; DMS</option>

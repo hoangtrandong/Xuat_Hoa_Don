@@ -220,6 +220,8 @@ export default function CreateOrderForm({
   const [staffName, setStaffName] = useState("");
   const [staffCodeOpen, setStaffCodeOpen] = useState(false);
   const [staffNameOpen, setStaffNameOpen] = useState(false);
+  const [staffCodeSearching, setStaffCodeSearching] = useState(false);
+  const [staffNameSearching, setStaffNameSearching] = useState(false);
   const hasOwnStaffRef = useRef(false);
   const [allEmployees, setAllEmployees] = useState<EmployeeOption[]>([]);
   const [deliveryEmployeeCode, setDeliveryEmployeeCode] = useState("");
@@ -231,6 +233,7 @@ export default function CreateOrderForm({
   const [deliveryDate, setDeliveryDate] = useState(todayStr());
   const [salesRoute, setSalesRoute] = useState("");
   const [routeOpen, setRouteOpen] = useState(false);
+  const [routeSearching, setRouteSearching] = useState(false);
   const [orderNumber, setOrderNumber] = useState(editOrderNumber ?? "");
   const [orderNumberError, setOrderNumberError] = useState("");
   const [promotions, setPromotions] = useState<PromotionOption[]>([]);
@@ -256,7 +259,7 @@ export default function CreateOrderForm({
           apiFetch(`${API_URL}/product-groups/distributor-products`),
           apiFetch(`${API_URL}/inventory/warehouses/`),
           apiFetch(`${API_URL}/auth/me`),
-          apiFetch(`${API_URL}/employees/?status=active&limit=1000`),
+          apiFetch(`${API_URL}/employees/?limit=1000`),
         ];
         if (editOrderNumber) {
           requests.push(apiFetch(`${API_URL}/sync/vinamilk-orders/manual/${encodeURIComponent(editOrderNumber)}`));
@@ -286,10 +289,10 @@ export default function CreateOrderForm({
           }
         }
         setCreatedBy(me?.full_name || me?.username || "");
-        // Danh sach tat ca nhan vien dang hoat dong (phuc vu chon NVBH & NVGH)
+        // Danh sach tat ca nhan vien dang hoat dong (chi loai inactive, khong phan biet hoa/thuong)
         setAllEmployees(
           (Array.isArray(empRows) ? empRows : []).filter(
-            (e) => e.status?.toLowerCase() === "active" && Boolean(e.code?.trim())
+            (e) => e.status?.trim().toLowerCase() !== "inactive" && Boolean(e.code?.trim())
           )
         );
         const loadedCustomers = custRows
@@ -498,6 +501,8 @@ export default function CreateOrderForm({
     setStaffName(emp.name);
     setStaffCodeOpen(false);
     setStaffNameOpen(false);
+    setStaffCodeSearching(false);
+    setStaffNameSearching(false);
     if (codeChanged) {
       setPromotions([]);
       setPromotionsLoaded(false);
@@ -593,39 +598,33 @@ export default function CreateOrderForm({
   }, [deliveryEmployeeCode, deliveryEmployeeName, deliveryEmployees]);
 
   const filteredStaffByCode = useMemo(() => {
-    const q = normalizeText(staffCode.trim());
-    const list = q
-      ? salesStaffOptions.filter((emp) =>
-          [emp.code, emp.vinamilk_code || "", emp.name, emp.nickname || "", emp.position || ""].some((v) =>
-            normalizeText(v).includes(q)
-          )
-        )
-      : salesStaffOptions;
-    return list.slice(0, 25);
-  }, [staffCode, salesStaffOptions]);
+    const q = staffCodeSearching ? normalizeText(staffCode.trim()) : "";
+    if (!q) return salesStaffOptions;
+    return salesStaffOptions.filter((emp) =>
+      [emp.code, emp.vinamilk_code || "", emp.name, emp.nickname || "", emp.position || ""].some((v) =>
+        normalizeText(v).includes(q)
+      )
+    );
+  }, [staffCode, staffCodeSearching, salesStaffOptions]);
 
   const filteredStaffByName = useMemo(() => {
-    const q = normalizeText(staffName.trim());
-    const list = q
-      ? salesStaffOptions.filter((emp) =>
-          [emp.name, emp.nickname || "", emp.code, emp.vinamilk_code || "", emp.position || ""].some((v) =>
-            normalizeText(v).includes(q)
-          )
-        )
-      : salesStaffOptions;
-    return list.slice(0, 25);
-  }, [staffName, salesStaffOptions]);
+    const q = staffNameSearching ? normalizeText(staffName.trim()) : "";
+    if (!q) return salesStaffOptions;
+    return salesStaffOptions.filter((emp) =>
+      [emp.name, emp.nickname || "", emp.code, emp.vinamilk_code || "", emp.position || ""].some((v) =>
+        normalizeText(v).includes(q)
+      )
+    );
+  }, [staffName, staffNameSearching, salesStaffOptions]);
 
   const filteredDeliveryEmployees = useMemo(() => {
     const q = normalizeText(deliveryQuery.trim());
-    const list = q
-      ? deliveryEmployees.filter((emp) =>
-          [emp.code, emp.name, emp.nickname || "", emp.position || ""].some((v) =>
-            normalizeText(v).includes(q)
-          )
-        )
-      : deliveryEmployees;
-    return list.slice(0, 25);
+    if (!q) return deliveryEmployees;
+    return deliveryEmployees.filter((emp) =>
+      [emp.code, emp.name, emp.nickname || "", emp.position || ""].some((v) =>
+        normalizeText(v).includes(q)
+      )
+    );
   }, [deliveryQuery, deliveryEmployees]);
 
   // Danh sach Tuyen ban hang tong hop tu danh muc khach hang
@@ -642,12 +641,10 @@ export default function CreateOrderForm({
   }, [customers]);
 
   const filteredRoutes = useMemo(() => {
-    const q = normalizeText(salesRoute.trim());
-    const list = q
-      ? routeOptions.filter((r) => normalizeText(r.name).includes(q))
-      : routeOptions;
-    return list.slice(0, 30);
-  }, [salesRoute, routeOptions]);
+    const q = routeSearching ? normalizeText(salesRoute.trim()) : "";
+    if (!q) return routeOptions;
+    return routeOptions.filter((r) => normalizeText(r.name).includes(q));
+  }, [salesRoute, routeSearching, routeOptions]);
 
   const filteredCustomers = useMemo(() => {
     const q = normalizeText(customerQuery.trim());
@@ -1153,9 +1150,9 @@ export default function CreateOrderForm({
                 <Search size={12} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   value={salesRoute}
-                  onChange={(e) => { setSalesRoute(e.target.value); setRouteOpen(true); }}
-                  onFocus={() => setRouteOpen(true)}
-                  onBlur={() => setTimeout(() => setRouteOpen(false), 150)}
+                  onChange={(e) => { setSalesRoute(e.target.value); setRouteSearching(true); setRouteOpen(true); }}
+                  onFocus={() => { setRouteSearching(false); setRouteOpen(true); }}
+                  onBlur={() => setTimeout(() => { setRouteOpen(false); setRouteSearching(false); }, 150)}
                   className={cn(inputCls, "pl-6 pr-6")}
                   placeholder={routeOptions.length > 0 ? `Chọn hoặc nhập tuyến (${routeOptions.length})` : "Tuyến bán hàng"}
                 />
@@ -1163,7 +1160,7 @@ export default function CreateOrderForm({
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => { setSalesRoute(""); setRouteOpen(true); }}
+                    onClick={() => { setSalesRoute(""); setRouteSearching(false); setRouteOpen(true); }}
                     className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-red-600"
                     aria-label="Xóa tuyến"
                     title="Xóa tuyến"
@@ -1173,7 +1170,12 @@ export default function CreateOrderForm({
                 )}
               </div>
               {routeOpen && !loading && (
-                <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-56 overflow-y-auto border border-slate-200 bg-white shadow-xl">
+                <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-72 overflow-y-auto border border-slate-200 bg-white shadow-xl">
+                  {filteredRoutes.length > 0 && (
+                    <div className="sticky top-0 border-b border-slate-100 bg-slate-50 px-2.5 py-1 text-[10px] font-normal text-slate-500">
+                      Hiển thị {filteredRoutes.length} / {routeOptions.length} tuyến
+                    </div>
+                  )}
                   {filteredRoutes.length === 0 ? (
                     <p className="px-2.5 py-2 text-[11px] font-normal text-slate-400">
                       {salesRoute.trim() ? `Dùng tuyến mới: "${salesRoute.trim()}"` : "Chưa có dữ liệu tuyến."}
@@ -1184,7 +1186,7 @@ export default function CreateOrderForm({
                         key={route.name}
                         type="button"
                         onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => { setSalesRoute(route.name); setRouteOpen(false); }}
+                        onClick={() => { setSalesRoute(route.name); setRouteSearching(false); setRouteOpen(false); }}
                         className={cn(
                           "flex w-full items-center justify-between gap-2 border-b border-slate-100 px-2.5 py-1.5 text-left hover:bg-sky-50",
                           salesRoute.trim() === route.name && "bg-sky-50/70"
@@ -1208,14 +1210,15 @@ export default function CreateOrderForm({
                   onChange={(e) => {
                     const val = e.target.value;
                     changeStaffCode(val);
+                    setStaffCodeSearching(true);
                     setStaffCodeOpen(true);
                     const exact = salesStaffOptions.find(
                       (emp) => emp.code.trim().toUpperCase() === val.trim().toUpperCase()
                     );
                     if (exact) setStaffName(exact.name);
                   }}
-                  onFocus={() => setStaffCodeOpen(true)}
-                  onBlur={() => setTimeout(() => setStaffCodeOpen(false), 150)}
+                  onFocus={() => { setStaffCodeSearching(false); setStaffCodeOpen(true); }}
+                  onBlur={() => setTimeout(() => { setStaffCodeOpen(false); setStaffCodeSearching(false); }, 150)}
                   placeholder="Tìm mã hoặc tên NVBH"
                   className={cn(inputCls, "pl-6 pr-6")}
                 />
@@ -1223,7 +1226,7 @@ export default function CreateOrderForm({
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => { clearSalesStaff(); setStaffCodeOpen(true); }}
+                    onClick={() => { clearSalesStaff(); setStaffCodeSearching(false); setStaffCodeOpen(true); }}
                     className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-red-600"
                     aria-label="Xóa NV đặt đơn"
                     title="Xóa NV đặt đơn"
@@ -1233,7 +1236,12 @@ export default function CreateOrderForm({
                 )}
               </div>
               {staffCodeOpen && !loading && (
-                <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-56 overflow-y-auto border border-slate-200 bg-white shadow-xl">
+                <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-72 overflow-y-auto border border-slate-200 bg-white shadow-xl">
+                  {filteredStaffByCode.length > 0 && (
+                    <div className="sticky top-0 border-b border-slate-100 bg-slate-50 px-2.5 py-1 text-[10px] font-normal text-slate-500">
+                      Hiển thị {filteredStaffByCode.length} / {salesStaffOptions.length} nhân viên
+                    </div>
+                  )}
                   {filteredStaffByCode.length === 0 ? (
                     <p className="px-2.5 py-2 text-[11px] font-normal text-slate-400">Không tìm thấy nhân viên bán hàng.</p>
                   ) : (
@@ -1271,9 +1279,9 @@ export default function CreateOrderForm({
                 <Search size={12} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   value={staffName}
-                  onChange={(e) => { setStaffName(e.target.value); setStaffNameOpen(true); }}
-                  onFocus={() => setStaffNameOpen(true)}
-                  onBlur={() => setTimeout(() => setStaffNameOpen(false), 150)}
+                  onChange={(e) => { setStaffName(e.target.value); setStaffNameSearching(true); setStaffNameOpen(true); }}
+                  onFocus={() => { setStaffNameSearching(false); setStaffNameOpen(true); }}
+                  onBlur={() => setTimeout(() => { setStaffNameOpen(false); setStaffNameSearching(false); }, 150)}
                   placeholder="Tìm tên hoặc mã NVBH"
                   className={cn(inputCls, "pl-6 pr-6")}
                 />
@@ -1281,7 +1289,7 @@ export default function CreateOrderForm({
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => { clearSalesStaff(); setStaffNameOpen(true); }}
+                    onClick={() => { clearSalesStaff(); setStaffNameSearching(false); setStaffNameOpen(true); }}
                     className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-red-600"
                     aria-label="Xóa NV đặt đơn"
                     title="Xóa NV đặt đơn"
@@ -1291,7 +1299,12 @@ export default function CreateOrderForm({
                 )}
               </div>
               {staffNameOpen && !loading && (
-                <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-56 overflow-y-auto border border-slate-200 bg-white shadow-xl">
+                <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-72 overflow-y-auto border border-slate-200 bg-white shadow-xl">
+                  {filteredStaffByName.length > 0 && (
+                    <div className="sticky top-0 border-b border-slate-100 bg-slate-50 px-2.5 py-1 text-[10px] font-normal text-slate-500">
+                      Hiển thị {filteredStaffByName.length} / {salesStaffOptions.length} nhân viên
+                    </div>
+                  )}
                   {filteredStaffByName.length === 0 ? (
                     <p className="px-2.5 py-2 text-[11px] font-normal text-slate-400">Không tìm thấy nhân viên bán hàng.</p>
                   ) : (
@@ -1359,7 +1372,12 @@ export default function CreateOrderForm({
                 </div>
               )}
               {deliveryOpen && !loading && !selectedDeliveryEmployee && (
-                <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-56 overflow-y-auto border border-slate-200 bg-white shadow-xl">
+                <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-72 overflow-y-auto border border-slate-200 bg-white shadow-xl">
+                  {filteredDeliveryEmployees.length > 0 && (
+                    <div className="sticky top-0 border-b border-slate-100 bg-slate-50 px-2.5 py-1 text-[10px] font-normal text-slate-500">
+                      Hiển thị {filteredDeliveryEmployees.length} / {deliveryEmployees.length} nhân viên
+                    </div>
+                  )}
                   {filteredDeliveryEmployees.length === 0 ? (
                     <p className="px-2.5 py-2 text-[11px] font-normal text-slate-400">Không tìm thấy nhân viên giao nhận.</p>
                   ) : (

@@ -208,6 +208,50 @@ def is_admin_or_accountant_user(user: User | None) -> bool:
     return bool(role_names & _ADMIN_OR_ACCOUNTANT_ROLES)
 
 
+_FULL_CATALOG_ROLES = {
+    "admin",
+    "super_admin",
+    "superadmin",
+    "accountant",
+    "ke_toan",
+    "ketoan",
+    "sales_admin",
+    "warehouse",
+    "thu_kho",
+    "manager",
+    "quan_ly",
+}
+
+
+def resolve_staff_order_scope_codes(db: Session, user: User | None) -> set[str] | None:
+    """Trả về tập mã định danh viết hoa (employee.code, employee.vinamilk_code) nếu tài khoản
+    là nhân viên bán hàng (staff) cần giới hạn chỉ thấy Khách hàng & Sản phẩm mình quản lý.
+    Trả về None đối với Admin / Kế toán / Sales Admin / Thủ kho (xem toàn bộ danh mục của NPP)."""
+    if user is None:
+        return None
+    if is_admin_or_accountant_user(user):
+        return None
+    role_names = {
+        (r.name or "").strip().lower() for r in (user.roles or []) if r and r.name
+    }
+    if role_names & _FULL_CATALOG_ROLES:
+        return None
+    emp_id = getattr(user, "employee_id", None)
+    if not emp_id:
+        return None
+    from app.models.employee import Employee
+
+    emp = db.get(Employee, emp_id)
+    if emp is None:
+        return None
+    codes: set[str] = set()
+    if (emp.code or "").strip():
+        codes.add(emp.code.strip().upper())
+    if (emp.vinamilk_code or "").strip():
+        codes.add(emp.vinamilk_code.strip().upper())
+    return codes or None
+
+
 def require_admin_or_accountant(
     current_user: User = Depends(get_current_user),
 ) -> User:

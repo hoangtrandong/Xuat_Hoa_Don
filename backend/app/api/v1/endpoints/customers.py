@@ -5,7 +5,7 @@ import re
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from zipfile import BadZipFile
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 from typing import List, Literal
@@ -15,6 +15,7 @@ from app.core.auth import (
     get_current_user,
     require_admin_or_accountant,
     resolve_distributor_scope,
+    resolve_staff_order_scope_codes,
 )
 from app.core.database import get_db
 from app.schemas.customer import Customer, CustomerCreate, CustomerUpdate
@@ -837,6 +838,14 @@ def list_customer_options(
     )
     if effective_dist_id is not None:
         stmt = stmt.where(CustomerModel.distributor_id == effective_dist_id)
+    staff_codes = resolve_staff_order_scope_codes(db, current_user)
+    if staff_codes:
+        stmt = stmt.where(
+            or_(
+                func.upper(func.trim(CustomerModel.manager_code)).in_(staff_codes),
+                func.upper(func.trim(CustomerModel.staff_code)).in_(staff_codes),
+            )
+        )
     rows = db.execute(stmt).all()
     return [
         {
@@ -867,7 +876,7 @@ def list_customers(
     current_user: User = Depends(get_current_user),
 ):
     effective_dist_id = resolve_distributor_scope(current_user, distributor_id, require_for_write=False)
-    return crud.list_(
+    rows = crud.list_(
         db,
         skip=skip,
         limit=limit,
@@ -876,6 +885,15 @@ def list_customers(
         company_id=company_id,
         q=q,
     )
+    staff_codes = resolve_staff_order_scope_codes(db, current_user)
+    if staff_codes:
+        rows = [
+            c
+            for c in rows
+            if (c.manager_code or "").strip().upper() in staff_codes
+            or (c.staff_code or "").strip().upper() in staff_codes
+        ]
+    return rows
 
 
 @router.post("/", response_model=Customer, status_code=201)

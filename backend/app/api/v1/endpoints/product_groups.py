@@ -534,6 +534,7 @@ def list_distributor_product_options(
             DistributorProduct.supplier,
             DistributorProduct.unit_price,
             DistributorProduct.boxes_per_carton,
+            DistributorProduct.sales_manager_codes,
             DistributorProduct.status,
         )
         .where((DistributorProduct.status.is_(None)) | (DistributorProduct.status != "inactive"))
@@ -545,6 +546,15 @@ def list_distributor_product_options(
             | (DistributorProduct.distributor_id.is_(None))
         )
     rows = db.execute(stmt).all()
+    from app.core.auth import resolve_staff_order_scope_codes
+
+    staff_codes = resolve_staff_order_scope_codes(db, current_user)
+    if staff_codes:
+        rows = [
+            r
+            for r in rows
+            if set(_parse_sales_manager_codes(r.sales_manager_codes)) & staff_codes
+        ]
     return [
         {
             "id": r.id,
@@ -582,6 +592,15 @@ def list_distributor_products(
             | (DistributorProduct.distributor_id.is_(None))
         )
     items = db.scalars(stmt).all()
+    from app.core.auth import resolve_staff_order_scope_codes
+
+    staff_codes = resolve_staff_order_scope_codes(db, current_user)
+    if staff_codes:
+        items = [
+            it
+            for it in items
+            if set(_parse_sales_manager_codes(it.sales_manager_codes)) & staff_codes
+        ]
     emp_lookup = _load_employee_lookup(db)
 
     # Batch-enrich đơn giá & quy cách từ bảng Product (nếu DistributorProduct chưa lưu tay)

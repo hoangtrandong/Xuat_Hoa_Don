@@ -1643,12 +1643,15 @@ export default function ProductsPage() {
               </Link>
             </div>
 
-            <div className="flex items-center justify-between rounded border border-slate-300 bg-white px-2.5 py-1.5">
-              <div>
-                <p className="text-[10px] font-semibold uppercase text-slate-500">
+            <div className="flex min-w-0 items-center justify-between gap-2 overflow-hidden rounded border border-slate-300 bg-white px-2.5 py-1.5">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[10px] font-semibold uppercase text-slate-500">
                   Nhà cung cấp ({stats.supplierCount})
                 </p>
-                <p className="truncate text-xs font-bold text-slate-800">
+                <p
+                  className="truncate text-xs font-bold text-slate-800"
+                  title={supplierOptions.map((s) => s.name).join(", ") || "Vinamilk"}
+                >
                   {supplierOptions.map((s) => s.name).join(", ") || "Vinamilk"}
                 </p>
               </div>
@@ -1659,8 +1662,8 @@ export default function ProductsPage() {
 
         {/* 3. BỘ LỌC TRA CỨU ĐA CHIỀU */}
         <section className="border-b border-slate-200 px-3 py-2.5">
-          <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2 xl:grid-cols-6">
-            <div className="sm:col-span-2 xl:col-span-2">
+          <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="sm:col-span-2">
               <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
                 Tìm kiếm Mã sản phẩm (SKU) / Tên hàng hóa / Mã SP XHĐ
               </label>
@@ -1690,28 +1693,6 @@ export default function ProductsPage() {
                     <X size={13} />
                   </button>
                 )}
-              </div>
-            </div>
-
-            <div>
-              <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
-                Nhà phân phối (theo Phạm vi NPP)
-              </label>
-              <div
-                className="w-full min-w-0 rounded border border-sky-200 bg-sky-50/60 px-2 py-1 text-xs font-semibold text-sky-900 truncate"
-                title={
-                  effectiveDistributor
-                    ? `[${effectiveDistributor.code}] ${effectiveDistributor.name}`
-                    : isSuperAdmin
-                    ? "Tất cả Nhà phân phối"
-                    : authSession.distributorName || authSession.distributorCode
-                }
-              >
-                {effectiveDistributor
-                  ? `[${effectiveDistributor.code}] ${effectiveDistributor.name}`
-                  : isSuperAdmin
-                  ? "Tất cả Nhà phân phối"
-                  : authSession.distributorName || authSession.distributorCode}
               </div>
             </div>
 
@@ -2065,11 +2046,15 @@ export default function ProductsPage() {
         </section>
 
         {/* 4. BẢNG DỮ LIỆU DANH SÁCH SẢN PHẨM (SKU) */}
+        {(() => {
+          const showDistributorCol = isSuperAdmin && !effectiveDistributor;
+          const totalCols = showDistributorCol ? 13 : 12;
+          return (
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left">
             <thead className="bg-slate-100 text-[10px] font-semibold text-slate-600 uppercase">
               <tr className="border-b border-slate-300">
-                <th className="w-8 px-2 py-2 text-center">
+                <th className="w-8 px-2 py-2 text-center whitespace-nowrap">
                   <input
                     type="checkbox"
                     checked={allPageChecked}
@@ -2078,31 +2063,33 @@ export default function ProductsPage() {
                     title="Chọn tất cả trên trang"
                   />
                 </th>
-                <th className="w-10 px-2 py-2 text-center">STT</th>
-                <th className="px-2.5 py-2">Nhà phân phối</th>
-                <th className="min-w-[200px] px-2.5 py-2" title="Công ty quản lý & Mã số thuế đầu vào trên Hóa đơn CQT">
+                <th className="w-10 px-2 py-2 text-center whitespace-nowrap">STT</th>
+                {showDistributorCol && (
+                  <th className="px-2.5 py-2 whitespace-nowrap">Nhà phân phối</th>
+                )}
+                <th className="min-w-[180px] px-2.5 py-2 whitespace-nowrap" title="Công ty quản lý & Mã số thuế đầu vào trên Hóa đơn CQT">
                   Công ty / MST (CQT)
                 </th>
-                <th className="px-2.5 py-2">
+                <th className="px-2.5 py-2 whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => handleSort("code")}
                     className="inline-flex items-center gap-1 font-semibold uppercase text-slate-700 hover:text-sky-700"
                   >
-                    Mã sản phẩm (SKU) {renderSortIcon("code")}
+                    Mã SKU {renderSortIcon("code")}
                   </button>
                 </th>
-                <th className="px-2.5 py-2">
+                <th className="px-2.5 py-2 whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => handleSort("nppCode")}
                     className="inline-flex items-center gap-1 font-semibold uppercase text-slate-700 hover:text-sky-700"
                     title="Mã sản phẩm xuất hóa đơn chuẩn (chọn trực tiếp từ Danh sách SP xuất hóa đơn)"
                   >
-                    Mã SP xuất HĐ {renderSortIcon("nppCode")}
+                    Mã SP XHĐ {renderSortIcon("nppCode")}
                   </button>
                 </th>
-                <th className="px-2.5 py-2">
+                <th className="min-w-[260px] px-2.5 py-2 whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => handleSort("name")}
@@ -2111,7 +2098,7 @@ export default function ProductsPage() {
                     Tên sản phẩm / Hàng hóa {renderSortIcon("name")}
                   </button>
                 </th>
-                <th className="px-2.5 py-2">
+                <th className="px-2.5 py-2 whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => handleSort("category")}
@@ -2120,7 +2107,7 @@ export default function ProductsPage() {
                     Ngành hàng {renderSortIcon("category")}
                   </button>
                 </th>
-                <th className="px-2 py-2 text-center">
+                <th className="px-2 py-2 text-center whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => handleSort("unit")}
@@ -2129,16 +2116,16 @@ export default function ProductsPage() {
                     ĐVT {renderSortIcon("unit")}
                   </button>
                 </th>
-                <th className="px-2.5 py-2">
+                <th className="px-2.5 py-2 whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => handleSort("supplier")}
                     className="inline-flex items-center gap-1 font-semibold uppercase text-slate-700 hover:text-sky-700"
                   >
-                    Nhà cung cấp {renderSortIcon("supplier")}
+                    NCC {renderSortIcon("supplier")}
                   </button>
                 </th>
-                <th className="px-2.5 py-2 text-right">
+                <th className="px-2.5 py-2 text-right whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => handleSort("price")}
@@ -2147,15 +2134,15 @@ export default function ProductsPage() {
                     Giá bán / ĐVT {renderSortIcon("price")}
                   </button>
                 </th>
-                <th className="px-2 py-2 text-center">Trạng thái</th>
-                <th className="w-24 px-2 py-2 text-center">Thao tác</th>
+                <th className="px-2 py-2 text-center whitespace-nowrap">Trạng thái</th>
+                <th className="w-24 px-2 py-2 text-center whitespace-nowrap">Thao tác</th>
               </tr>
             </thead>
 
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={13} className="px-4 py-10 text-center text-xs text-slate-500">
+                  <td colSpan={totalCols} className="px-4 py-10 text-center text-xs text-slate-500">
                     <span className="inline-flex items-center gap-2">
                       <Loader2 size={15} className="animate-spin text-sky-600" />
                       Đang đồng bộ và tải danh sách mã sản phẩm (SKU) từ hệ thống...
@@ -2164,7 +2151,7 @@ export default function ProductsPage() {
                 </tr>
               ) : pagedProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={13} className="px-4 py-10 text-center text-xs text-slate-500">
+                  <td colSpan={totalCols} className="px-4 py-10 text-center text-xs text-slate-500">
                     Không tìm thấy mã sản phẩm (SKU) nào khớp với điều kiện lọc hiện tại.
                   </td>
                 </tr>
@@ -2197,7 +2184,8 @@ export default function ProductsPage() {
                         {stt}
                       </td>
 
-                      {/* CỘT NHÀ PHÂN PHỐI HIỂN THỊ ĐẦU TIÊN (MỖI DÒNG CHỈ 1 NPP) */}
+                      {/* CỘT NHÀ PHÂN PHỐI CHỈ HIỂN THỊ KHI CHỌN TẤT CẢ NPP */}
+                      {showDistributorCol && (
                       <td className="px-2.5 py-1.5 whitespace-nowrap">
                         {(() => {
                           const activeCode = !isSuperAdmin
@@ -2219,6 +2207,7 @@ export default function ProductsPage() {
                           );
                         })()}
                       </td>
+                      )}
 
                       {/* CỘT CÔNG TY QUẢN LÝ & MST ĐẦU VÀO (CỐ ĐỊNH 2 DÒNG GỌN GÀNG) */}
                       <td className="min-w-[200px] max-w-[240px] px-2.5 py-1.5">
@@ -2428,10 +2417,12 @@ export default function ProductsPage() {
                         )}
                       </td>
 
-                      <td className="px-2.5 py-1.5">
-                        <div className="font-semibold text-slate-800">{row.name}</div>
+                      <td className="min-w-[260px] max-w-[360px] px-2.5 py-1.5">
+                        <div className="font-semibold text-slate-800 line-clamp-2" title={row.name}>
+                          {row.name}
+                        </div>
                         {row.representative_sku && row.representative_sku !== row.code && (
-                          <div className="text-[10px] text-slate-500">
+                          <div className="truncate text-[10px] text-slate-500">
                             SKU đại diện: <span className="font-mono font-semibold">{row.representative_sku}</span>
                             {row.representative_name ? ` · ${row.representative_name}` : ""}
                           </div>
@@ -2590,13 +2581,15 @@ export default function ProductsPage() {
                     </span>
                   )}
                 </td>
-                <td colSpan={4} className="px-3 py-2 text-right text-slate-500">
+                <td colSpan={showDistributorCol ? 4 : 3} className="px-3 py-2 text-right text-slate-500">
                   Hiển thị {pagedProducts.length} / {filteredProducts.length} SKU
                 </td>
               </tr>
             </tfoot>
           </table>
         </div>
+          );
+        })()}
 
         {/* 5. THANH TÁC VỤ DƯỚI CÙNG (FOOTER ACTION BAR) */}
         <footer className="border-t border-slate-300 bg-slate-100 px-3 py-2 flex flex-wrap items-center justify-between gap-3">

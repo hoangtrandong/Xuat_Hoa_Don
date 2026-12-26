@@ -517,6 +517,49 @@ def _serialize_distributor_product(
     )
 
 
+@router.get("/distributor-products/options")
+def list_distributor_product_options(
+    distributor_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Danh sách mã sản phẩm DMS gọn nhẹ phục vụ dropdown tạo đơn (1 câu SQL phẳng, Single Source of Truth từ distributor_products)."""
+    scoped_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    stmt = (
+        select(
+            DistributorProduct.id,
+            DistributorProduct.distributor_sku,
+            DistributorProduct.distributor_product_name,
+            DistributorProduct.unit,
+            DistributorProduct.supplier,
+            DistributorProduct.unit_price,
+            DistributorProduct.boxes_per_carton,
+            DistributorProduct.status,
+        )
+        .where((DistributorProduct.status.is_(None)) | (DistributorProduct.status != "inactive"))
+        .order_by(DistributorProduct.id.desc())
+    )
+    if scoped_dist_id is not None:
+        stmt = stmt.where(
+            (DistributorProduct.distributor_id == scoped_dist_id)
+            | (DistributorProduct.distributor_id.is_(None))
+        )
+    rows = db.execute(stmt).all()
+    return [
+        {
+            "id": r.id,
+            "distributor_sku": r.distributor_sku or "",
+            "distributor_product_name": r.distributor_product_name or "",
+            "unit": r.unit or "HOP",
+            "supplier": r.supplier or "",
+            "unit_price": round(float(r.unit_price or 0.0), 4),
+            "boxes_per_carton": max(1, int(r.boxes_per_carton or 1)),
+            "status": r.status or "active",
+        }
+        for r in rows
+    ]
+
+
 @router.get("/distributor-products", response_model=list[DistributorProductItem])
 def list_distributor_products(
     distributor_id: int | None = None,

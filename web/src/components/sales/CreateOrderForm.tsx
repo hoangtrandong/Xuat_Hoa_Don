@@ -189,6 +189,140 @@ function defaultUnitPricePerBaseUnit(basePrice: number, unit: string, boxesPerCa
   return basePrice;
 }
 
+interface CreateOrderBootstrapData {
+  customers: SystemCustomer[];
+  products: SystemProduct[];
+  warehouses: WarehouseOption[];
+  employees: EmployeeOption[];
+  me: CurrentUser | null;
+  fetchedAt: number;
+  authKey: string;
+}
+
+const BOOTSTRAP_CACHE_TTL_MS = 3 * 60 * 1000;
+const BOOTSTRAP_STALE_MS = 45 * 1000;
+let bootstrapCache: CreateOrderBootstrapData | null = null;
+let bootstrapInFlight: Promise<CreateOrderBootstrapData> | null = null;
+
+function currentAuthCacheKey(): string {
+  if (typeof window === "undefined") return "";
+  return window.localStorage.getItem("dms_access_token")
+    || window.localStorage.getItem("access_token")
+    || window.localStorage.getItem("token")
+    || "session";
+}
+
+function getValidBootstrapCache(): CreateOrderBootstrapData | null {
+  if (!bootstrapCache) return null;
+  if (bootstrapCache.authKey !== currentAuthCacheKey()) {
+    bootstrapCache = null;
+    return null;
+  }
+  if (Date.now() - bootstrapCache.fetchedAt > BOOTSTRAP_CACHE_TTL_MS) {
+    return null;
+  }
+  return bootstrapCache;
+}
+
+async function fetchWithFallback(primaryUrl: string, fallbackUrl: string): Promise<Response> {
+  const res = await apiFetch(primaryUrl);
+  if (res.ok || (res.status !== 404 && res.status !== 405)) return res;
+  return apiFetch(fallbackUrl);
+}
+
+async function fetchCreateOrderBootstrap(force = false): Promise<CreateOrderBootstrapData> {
+  const cached = !force ? getValidBootstrapCache() : null;
+  if (cached && Date.now() - cached.fetchedAt < BOOTSTRAP_STALE_MS) {
+    return cached;
+  }
+  if (bootstrapInFlight) return bootstrapInFlight;
+  const authKey = currentAuthCacheKey();
+  bootstrapInFlight = (async () => {
+    const [custRes, dmsProdRes, whRes, meRes, empRes] = await Promise.all([
+      fetchWithFallback(`${API_URL}/customers/options?limit=5000`, `${API_URL}/customers/?limit=5000`),
+      fetchWithFallback(`${API_URL}/product-groups/distributor-products/options`, `${API_URL}/product-groups/distributor-products`),
+      apiFetch(`${API_URL}/inventory/warehouses/`),
+      apiFetch(`${API_URL}/auth/me`),
+      apiFetch(`${API_URL}/employees/?limit=1000`),
+    ]);
+    if (!custRes.ok) throw new Error("Không thể tải danh sách khách hàng.");
+    if (!dmsProdRes.ok) throw new Error("Không thể tải danh sách Sản phẩm DMS.");
+    if (!whRes.ok) throw new Error("Không thể tải danh sách kho.");
+
+    const [custRows, dmsProdRows, whRows, me, empRows] = await Promise.all([
+      custRes.json() as Promise<Array<Record<string, unknown>>>,
+      dmsProdRes.json() as Promise<Array<Record<string, unknown>>>,
+      whRes.json() as Promise<Array<{ id: number; name: string }>>,
+      meRes.ok ? (meRes.json() as Promise<CurrentUser>) : Promise.resolve(null),
+      empRes.ok ? (empRes.json() as Promise<EmployeeOption[]>) : Promise.resolve([]),
+    ]);
+
+    const loadedCustomers: SystemCustomer[] = custRows
+      .filter((row) => row.status !== "inactive")
+      .map((row) => ({
+        id: Number(row.id),
+        code: String(row.code ?? ""),
+        name: String(row.name ?? ""),
+        type: customerTypeLabel[String(row.type ?? "")] ?? String(row.type ?? ""),
+        tier: String(row.tier ?? ""),
+        status: String(row.status ?? "active"),
+        staffCode: String(row.staff_code ?? ""),
+        staffName: String(row.staff_name ?? ""),
+        storeName: String(row.store_name ?? ""),
+        salesRoute: String(row.store_route ?? ""),
+      }));
+
+    const seenSkus = new Set<string>();
+    const loadedProducts: SystemProduct[] = [];
+    for (const dp of dmsProdRows) {
+      if (dp.status === "inactive") continue;
+      const sku = String(dp.distributor_sku ?? "").trim();
+      const skuKey = sku.toUpperCase();
+      if (!skuKey || seenSkus.has(skuKey)) continue;
+      seenSkus.add(skuKey);
+      const unit = String(dp.unit ?? "").trim() || "HOP";
+      const bpc = Math.max(1, Number(dp.boxes_per_carton ?? 1));
+      const rawPrice = Number(dp.unit_price ?? 0);
+      loadedProducts.push({
+        id: Number(dp.id),
+        sku,
+        nppCode: sku,
+        name: String(dp.distributor_product_name ?? sku).trim() || sku,
+        unit,
+        supplier: String(dp.supplier ?? "").trim(),
+        basePrice: defaultUnitPricePerBaseUnit(rawPrice, unit, bpc),
+        boxesPerCarton: bpc,
+      });
+    }
+
+    const loadedEmployees = (Array.isArray(empRows) ? empRows : []).filter(
+      (e) => e.status?.trim().toLowerCase() !== "inactive" && Boolean(e.code?.trim())
+    );
+    const loadedWarehouses = whRows.map((w) => ({ id: w.id, name: w.name }));
+
+    const data: CreateOrderBootstrapData = {
+      customers: loadedCustomers,
+      products: loadedProducts,
+      warehouses: loadedWarehouses,
+      employees: loadedEmployees,
+      me,
+      fetchedAt: Date.now(),
+      authKey,
+    };
+    bootstrapCache = data;
+    return data;
+  })().finally(() => {
+    bootstrapInFlight = null;
+  });
+  return bootstrapInFlight;
+}
+
+export function prefetchCreateOrderData(): void {
+  void fetchCreateOrderBootstrap().catch(() => {
+    // Non-blocking warm-up
+  });
+}
+
 export default function CreateOrderForm({
   editOrderNumber,
   onClose,
@@ -200,14 +334,15 @@ export default function CreateOrderForm({
 }) {
   const isEditMode = Boolean(editOrderNumber);
   const router = useRouter();
-  const [customers, setCustomers] = useState<SystemCustomer[]>([]);
-  const [products, setProducts] = useState<SystemProduct[]>([]);
-  const [warehouses, setWarehouses] = useState<WarehouseOption[]>([]);
-  const [warehouseId, setWarehouseId] = useState<number | null>(null);
+  const initialCache = getValidBootstrapCache();
+  const [customers, setCustomers] = useState<SystemCustomer[]>(() => initialCache?.customers ?? []);
+  const [products, setProducts] = useState<SystemProduct[]>(() => initialCache?.products ?? []);
+  const [warehouses, setWarehouses] = useState<WarehouseOption[]>(() => initialCache?.warehouses ?? []);
+  const [warehouseId, setWarehouseId] = useState<number | null>(() => initialCache?.warehouses[0]?.id ?? null);
   const [stockMap, setStockMap] = useState<Map<string, number>>(new Map());
   const [stockError, setStockError] = useState("");
   const [stockLoading, setStockLoading] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialCache || Boolean(editOrderNumber));
   const [loadError, setLoadError] = useState("");
   const [editBlockedReason, setEditBlockedReason] = useState("");
 
@@ -215,15 +350,15 @@ export default function CreateOrderForm({
   const [customerOpen, setCustomerOpen] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<SystemCustomer | null>(null);
   const [orderType, setOrderType] = useState<string>("001-Xuất hàng");
-  const [createdBy, setCreatedBy] = useState("");
-  const [staffCode, setStaffCode] = useState("");
-  const [staffName, setStaffName] = useState("");
+  const [createdBy, setCreatedBy] = useState(() => initialCache?.me?.full_name || initialCache?.me?.username || "");
+  const [staffCode, setStaffCode] = useState(() => (!editOrderNumber && initialCache?.me?.employee_code) ? initialCache.me.employee_code : "");
+  const [staffName, setStaffName] = useState(() => (!editOrderNumber && initialCache?.me?.employee_code) ? (initialCache.me.employee_name ?? "") : "");
   const [staffCodeOpen, setStaffCodeOpen] = useState(false);
   const [staffNameOpen, setStaffNameOpen] = useState(false);
   const [staffCodeSearching, setStaffCodeSearching] = useState(false);
   const [staffNameSearching, setStaffNameSearching] = useState(false);
-  const hasOwnStaffRef = useRef(false);
-  const [allEmployees, setAllEmployees] = useState<EmployeeOption[]>([]);
+  const hasOwnStaffRef = useRef(Boolean(initialCache?.me?.employee_code));
+  const [allEmployees, setAllEmployees] = useState<EmployeeOption[]>(() => initialCache?.employees ?? []);
   const [deliveryEmployeeCode, setDeliveryEmployeeCode] = useState("");
   const [deliveryEmployeeName, setDeliveryEmployeeName] = useState("");
   const [deliveryQuery, setDeliveryQuery] = useState("");
@@ -249,92 +384,65 @@ export default function CreateOrderForm({
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  // Tai du lieu that tu he thong: khach hang, Danh sach SKU, kho
+  // Tai du lieu that tu he thong: khach hang, Danh sach SKU, kho (su dung endpoint nhe + SWR cache)
   useEffect(() => {
     let cancelled = false;
+    function applyBootstrap(data: CreateOrderBootstrapData, isEdit: boolean) {
+      if (data.me?.employee_code) {
+        hasOwnStaffRef.current = true;
+        if (!isEdit) {
+          setStaffCode((prev) => prev || data.me?.employee_code || "");
+          setStaffName((prev) => prev || data.me?.employee_name || "");
+        }
+      }
+      setCreatedBy(data.me?.full_name || data.me?.username || "");
+      setAllEmployees(data.employees);
+      setCustomers(data.customers);
+      setProducts(data.products);
+      setWarehouses(data.warehouses);
+      if (data.warehouses.length > 0) {
+        setWarehouseId((prev) => prev ?? data.warehouses[0].id);
+      }
+    }
+
     async function load() {
       try {
-        const requests: Array<Promise<Response>> = [
-          apiFetch(`${API_URL}/customers/?limit=5000`),
-          apiFetch(`${API_URL}/product-groups/distributor-products`),
-          apiFetch(`${API_URL}/inventory/warehouses/`),
-          apiFetch(`${API_URL}/auth/me`),
-          apiFetch(`${API_URL}/employees/?limit=1000`),
-        ];
-        if (editOrderNumber) {
-          requests.push(apiFetch(`${API_URL}/sync/vinamilk-orders/manual/${encodeURIComponent(editOrderNumber)}`));
+        const cached = getValidBootstrapCache();
+        if (cached && !editOrderNumber) {
+          applyBootstrap(cached, false);
+          setLoading(false);
+          const key = new URLSearchParams(window.location.search).get("customer");
+          if (key) {
+            const c = cached.customers.find((x) => x.code === key);
+            if (c) selectCustomer(c);
+          }
+          // Neu cache cu hon 45s thi am tham lam moi o nen (stale-while-revalidate)
+          if (Date.now() - cached.fetchedAt >= BOOTSTRAP_STALE_MS) {
+            void fetchCreateOrderBootstrap(true)
+              .then((fresh) => {
+                if (!cancelled) applyBootstrap(fresh, false);
+              })
+              .catch(() => { /* giu du lieu cache */ });
+          }
+          return;
         }
-        const [custRes, dmsProdRes, whRes, meRes, empRes, editRes] = await Promise.all(requests);
-        if (!custRes.ok) throw new Error("Không thể tải danh sách khách hàng.");
-        if (!dmsProdRes.ok) throw new Error("Không thể tải danh sách Sản phẩm DMS.");
-        if (!whRes.ok) throw new Error("Không thể tải danh sách kho.");
+
+        const editReq = editOrderNumber
+          ? apiFetch(`${API_URL}/sync/vinamilk-orders/manual/${encodeURIComponent(editOrderNumber)}`)
+          : Promise.resolve(null);
+        const [data, editRes] = await Promise.all([fetchCreateOrderBootstrap(), editReq]);
         if (editOrderNumber && editRes && !editRes.ok) {
           const errPayload = (await editRes.json().catch(() => ({}))) as { detail?: string };
           throw new Error(errPayload.detail || `Không thể tải thông tin đơn ${editOrderNumber}.`);
         }
-        const custRows = (await custRes.json()) as Array<Record<string, unknown>>;
-        const dmsProdRows = (await dmsProdRes.json()) as Array<Record<string, unknown>>;
-        const whRows = (await whRes.json()) as Array<{ id: number; name: string }>;
-        const me = meRes.ok ? ((await meRes.json()) as CurrentUser) : null;
-        const empRows = empRes.ok ? ((await empRes.json()) as EmployeeOption[]) : [];
-        const editDetail = editOrderNumber && editRes ? ((await editRes.json()) as ManualOrderDetailResponse) : null;
+        const editDetail = editOrderNumber && editRes
+          ? ((await editRes.json()) as ManualOrderDetailResponse)
+          : null;
         if (cancelled) return;
-        // NVBH mac dinh = nhan vien gan voi tai khoan dang dang nhap.
-        // Tai khoan quan tri (vd: admin) khong gan nhan vien -> NVBH lay theo khach hang khi chon KH.
-        if (me?.employee_code) {
-          hasOwnStaffRef.current = true;
-          if (!editDetail) {
-            setStaffCode(me.employee_code);
-            setStaffName(me.employee_name ?? "");
-          }
-        }
-        setCreatedBy(me?.full_name || me?.username || "");
-        // Danh sach tat ca nhan vien dang hoat dong (chi loai inactive, khong phan biet hoa/thuong)
-        setAllEmployees(
-          (Array.isArray(empRows) ? empRows : []).filter(
-            (e) => e.status?.trim().toLowerCase() !== "inactive" && Boolean(e.code?.trim())
-          )
-        );
-        const loadedCustomers = custRows
-          .filter((row) => row.status !== "inactive")
-          .map((row) => ({
-            id: Number(row.id),
-            code: String(row.code ?? ""),
-            name: String(row.name ?? ""),
-            type: customerTypeLabel[String(row.type ?? "")] ?? String(row.type ?? ""),
-            tier: String(row.tier ?? ""),
-            status: String(row.status ?? "active"),
-            staffCode: String(row.staff_code ?? ""),
-            staffName: String(row.staff_name ?? ""),
-            storeName: String(row.store_name ?? ""),
-            salesRoute: String(row.store_route ?? ""),
-          }));
-        const seenSkus = new Set<string>();
-        const loadedProducts: SystemProduct[] = [];
-        for (const dp of dmsProdRows) {
-          if (dp.status === "inactive") continue;
-          const sku = String(dp.distributor_sku ?? "").trim();
-          const skuKey = sku.toUpperCase();
-          if (!skuKey || seenSkus.has(skuKey)) continue;
-          seenSkus.add(skuKey);
-          const unit = String(dp.unit ?? "").trim() || "HOP";
-          const bpc = Math.max(1, Number(dp.boxes_per_carton ?? 1));
-          const rawPrice = Number(dp.unit_price ?? 0);
-          loadedProducts.push({
-            id: Number(dp.id),
-            sku,
-            nppCode: sku,
-            name: String(dp.distributor_product_name ?? sku).trim() || sku,
-            unit,
-            supplier: String(dp.supplier ?? "").trim(),
-            basePrice: defaultUnitPricePerBaseUnit(rawPrice, unit, bpc),
-            boxesPerCarton: bpc,
-          });
-        }
-        setCustomers(loadedCustomers);
-        setProducts(loadedProducts);
-        setWarehouses(whRows.map((w) => ({ id: w.id, name: w.name })));
-        if (whRows.length > 0) setWarehouseId(whRows[0].id);
+
+        applyBootstrap(data, Boolean(editDetail));
+        const loadedCustomers = data.customers;
+        const loadedProducts = data.products;
 
         if (editDetail) {
           setOrderNumber(editDetail.order_number);

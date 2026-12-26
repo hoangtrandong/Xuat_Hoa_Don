@@ -808,6 +808,53 @@ def bulk_delete_customers(
     }
 
 
+@router.get("/options")
+def list_customer_options(
+    limit: int = 5000,
+    distributor_id: int | None = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Danh sách khách hàng gọn nhẹ phục vụ dropdown tạo đơn (1 câu SQL phẳng, không load addresses/companies)."""
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id, require_for_write=False)
+    stmt = (
+        select(
+            CustomerModel.id,
+            CustomerModel.code,
+            CustomerModel.name,
+            CustomerModel.type,
+            CustomerModel.tier,
+            CustomerModel.status,
+            CustomerModel.staff_code,
+            CustomerModel.staff_name,
+            StoreModel.name.label("store_name"),
+            StoreModel.route.label("store_route"),
+        )
+        .outerjoin(StoreModel, CustomerModel.store_id == StoreModel.id)
+        .where((CustomerModel.status.is_(None)) | (CustomerModel.status != "inactive"))
+        .order_by(CustomerModel.distributor_id, CustomerModel.code)
+        .limit(limit)
+    )
+    if effective_dist_id is not None:
+        stmt = stmt.where(CustomerModel.distributor_id == effective_dist_id)
+    rows = db.execute(stmt).all()
+    return [
+        {
+            "id": r.id,
+            "code": r.code or "",
+            "name": r.name or "",
+            "type": r.type or "",
+            "tier": r.tier or "",
+            "status": r.status or "active",
+            "staff_code": r.staff_code or "",
+            "staff_name": r.staff_name or "",
+            "store_name": r.store_name or "",
+            "store_route": r.store_route or "",
+        }
+        for r in rows
+    ]
+
+
 @router.get("/", response_model=List[Customer])
 def list_customers(
     skip: int = 0,

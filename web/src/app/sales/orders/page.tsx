@@ -32,7 +32,7 @@ import PageHeader from "@/components/ui/PageHeader";
 import DataTable, { Column } from "@/components/ui/DataTable";
 import Drawer from "@/components/ui/Drawer";
 import OrderActionModal from "@/components/ui/OrderActionModal";
-import CreateOrderForm from "@/components/sales/CreateOrderForm";
+import CreateOrderForm, { prefetchCreateOrderData } from "@/components/sales/CreateOrderForm";
 import FullOrderVarianceModal, {
   type VarianceOrderOption,
 } from "@/components/sales/FullOrderVarianceModal";
@@ -3930,7 +3930,7 @@ return Array.from(map.values());
               <RefreshCw size={14} />
               Gán đơn thay thế
             </button>
-            <button type="button" onClick={() => setIsCreateOrderOpen(true)} className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700">
+            <button type="button" onMouseEnter={prefetchCreateOrderData} onFocus={prefetchCreateOrderData} onClick={() => setIsCreateOrderOpen(true)} className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700">
               <Plus size={14} />
               Tạo đơn hàng
             </button>

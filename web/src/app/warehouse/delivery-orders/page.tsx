@@ -1480,9 +1480,9 @@ export default function DeliveryOrdersPage() {
                 onChange={(e) => setDateField(e.target.value as DateFieldType)}
                 className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
               >
-                <option value="order_date">Ngày đơn hàng</option>
+                <option value="order_date">Ngày tạo đơn hàng</option>
                 <option value="created_at">Ngày tạo DO</option>
-                <option value="planned_date">Ngày dự kiến giao</option>
+                <option value="planned_date">Ngày giao hàng</option>
               </select>
             </div>
 

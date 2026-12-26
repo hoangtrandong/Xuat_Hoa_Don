@@ -97,6 +97,7 @@ export default function EmployeesPage() {
   const [showAccountPassword, setShowAccountPassword] = useState<boolean>(false);
   const [accountIsActive, setAccountIsActive] = useState<boolean>(true);
   const [savingAccount, setSavingAccount] = useState<boolean>(false);
+  const [revokingAccount, setRevokingAccount] = useState<boolean>(false);
   const [accountError, setAccountError] = useState<string>("");
 
   // Thông tin tài khoản vừa khởi tạo (nếu chọn create_account)
@@ -287,6 +288,38 @@ export default function EmployeesPage() {
       setAccountError(err instanceof Error ? err.message : "Lỗi khi cập nhật tài khoản.");
     } finally {
       setSavingAccount(false);
+    }
+  }
+
+  async function handleRevokeAccount() {
+    if (!accountRow || !accountRow.account_username) return;
+    if (
+      !window.confirm(
+        `Thu hồi tài khoản đăng nhập '${accountRow.account_username}' của nhân viên '${accountRow.name}'?\nNhân viên sẽ không thể đăng nhập hệ thống nữa (hồ sơ nhân viên và dữ liệu cũ vẫn được giữ nguyên).`
+      )
+    ) {
+      return;
+    }
+    setRevokingAccount(true);
+    setAccountError("");
+    try {
+      const res = await apiFetch(`${API_URL}/employees/${accountRow.id}/account`, {
+        method: "DELETE",
+      });
+      const data = (await res.json().catch(() => ({}))) as { detail?: string; message?: string };
+      if (!res.ok) {
+        throw new Error(data.detail || "Không thể thu hồi tài khoản nhân viên.");
+      }
+      setAccountRow(null);
+      showToast(
+        data.message ||
+          `Đã thu hồi tài khoản '${accountRow.account_username}' của nhân viên '${accountRow.name}'.`
+      );
+      await loadData();
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : "Lỗi khi thu hồi tài khoản.");
+    } finally {
+      setRevokingAccount(false);
     }
   }
 
@@ -1329,18 +1362,35 @@ export default function EmployeesPage() {
                         <span className="font-bold text-red-700">Đang khóa</span>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setAccountIsActive((v) => !v)}
-                      className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold text-white transition-colors ${
-                        accountIsActive
-                          ? "bg-amber-600 hover:bg-amber-700"
-                          : "bg-emerald-600 hover:bg-emerald-700"
-                      }`}
-                    >
-                      {accountIsActive ? <Lock size={11} /> : <Unlock size={11} />}
-                      {accountIsActive ? "Khóa TK" : "Mở khóa TK"}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={savingAccount || revokingAccount}
+                        onClick={() => setAccountIsActive((v) => !v)}
+                        className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold text-white transition-colors disabled:opacity-50 ${
+                          accountIsActive
+                            ? "bg-amber-600 hover:bg-amber-700"
+                            : "bg-emerald-600 hover:bg-emerald-700"
+                        }`}
+                      >
+                        {accountIsActive ? <Lock size={11} /> : <Unlock size={11} />}
+                        {accountIsActive ? "Khóa TK" : "Mở khóa TK"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingAccount || revokingAccount}
+                        onClick={() => void handleRevokeAccount()}
+                        className="inline-flex items-center gap-1 rounded bg-red-700 hover:bg-red-800 px-2 py-1 text-[11px] font-semibold text-white transition-colors disabled:opacity-50"
+                        title="Thu hồi và gỡ tài khoản đăng nhập khỏi nhân viên này"
+                      >
+                        {revokingAccount ? (
+                          <Loader2 size={11} className="animate-spin" />
+                        ) : (
+                          <Trash2 size={11} />
+                        )}
+                        Thu hồi TK
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>

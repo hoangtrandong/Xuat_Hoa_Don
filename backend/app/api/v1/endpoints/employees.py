@@ -632,6 +632,68 @@ def setup_or_update_employee_account(
     )
 
 
+@router.delete("/{employee_id}/account")
+def revoke_employee_account(
+    employee_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Thu hồi (xóa/gỡ) tài khoản đăng nhập hệ thống đã cấp cho nhân viên, giữ nguyên hồ sơ nhân viên."""
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import selectinload
+
+    employee = crud.get(db, employee_id)
+    if not employee:
+        raise HTTPException(status_code=404, detail="Không tìm thấy nhân viên.")
+    ensure_entity_in_distributor_scope(current_user, employee.distributor_id)
+
+    linked_user = db.scalar(
+        select(User)
+        .options(selectinload(User.roles))
+        .where(User.employee_id == employee.id)
+    )
+    if linked_user is None:
+        raise HTTPException(status_code=404, detail="Nhân viên này chưa được cấp tài khoản đăng nhập.")
+
+    if linked_user.id == current_user.id:
+        raise HTTPException(status_code=400, detail="Không thể tự thu hồi tài khoản đang đăng nhập.")
+
+    is_admin_account = (linked_user.username or "").strip().lower() == "admin" or any(
+        (r.name or "").strip().lower() == "admin" for r in (linked_user.roles or [])
+    )
+    if is_admin_account:
+        raise HTTPException(
+            status_code=409,
+            detail="Không thể thu hồi tài khoản quản trị (Admin). Hãy khóa tài khoản nếu cần tạm ngưng.",
+        )
+
+    revoked_username = linked_user.username
+    try:
+        linked_user.roles.clear()
+        db.delete(linked_user)
+        db.commit()
+        return {
+            "revoked": True,
+            "mode": "DELETED",
+            "username": revoked_username,
+            "message": f"Đã thu hồi và xóa tài khoản '{revoked_username}' của nhân viên '{employee.name}'.",
+        }
+    except IntegrityError:
+        # Nếu user đã có bản ghi lịch sử tham chiếu FK chặt -> gỡ khỏi nhân viên & khóa vĩnh viễn
+        db.rollback()
+        refetched = db.get(User, linked_user.id)
+        if refetched is not None:
+            refetched.employee_id = None
+            refetched.is_active = False
+            db.commit()
+        return {
+            "revoked": True,
+            "mode": "UNLINKED_LOCKED",
+            "username": revoked_username,
+            "message": f"Đã thu hồi tài khoản '{revoked_username}' khỏi nhân viên '{employee.name}' và khóa vĩnh viễn (giữ lịch sử hệ thống).",
+        }
+
+
 @router.get("/{employee_id}", response_model=Employee)
 def get_employee(
     employee_id: int,

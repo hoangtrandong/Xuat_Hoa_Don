@@ -1780,10 +1780,10 @@ export default function DeliveryOrdersPage() {
                     className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600"
                   />
                 </th>
-                <th className="px-3 py-2">Mã Lệnh (DO)</th>
+                <th className="px-3 py-2 whitespace-nowrap">Mã Lệnh (DO)</th>
                 <th className="px-3 py-2 whitespace-nowrap">Ngày tạo đơn</th>
                 <th className="px-3 py-2 whitespace-nowrap">Ngày tạo DO</th>
-                <th className="px-3 py-2">Cửa hàng / Khách hàng</th>
+                <th className="px-3 py-2 min-w-[200px] whitespace-nowrap">Cửa hàng / Khách hàng</th>
                 <th className="px-3 py-2 whitespace-nowrap">
                   <button
                     type="button"
@@ -1807,12 +1807,12 @@ export default function DeliveryOrdersPage() {
                     )}
                   </button>
                 </th>
-                <th className="px-3 py-2">Đơn hàng con (SO)</th>
-                <th className="px-3 py-2">NVGH / Phiếu xuất kho</th>
-                <th className="px-3 py-2 text-center">Thùng / Lẻ</th>
-                <th className="px-3 py-2 text-right">Tiền COD</th>
-                <th className="px-3 py-2">Trạng thái</th>
-                <th className="px-3 py-2 text-right">Thao tác</th>
+                <th className="px-3 py-2 whitespace-nowrap">Đơn hàng (SO)</th>
+                <th className="px-3 py-2 whitespace-nowrap">NVGH / PXK</th>
+                <th className="px-3 py-2 text-center whitespace-nowrap">Thùng / Lẻ</th>
+                <th className="px-3 py-2 text-right whitespace-nowrap">Tiền COD</th>
+                <th className="px-3 py-2 whitespace-nowrap">Trạng thái</th>
+                <th className="px-3 py-2 text-right whitespace-nowrap">Thao tác</th>
               </tr>
             </thead>
             <tbody>
@@ -1849,8 +1849,8 @@ export default function DeliveryOrdersPage() {
                           className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600"
                         />
                       </td>
-                      <td className="px-3 py-2">
-                        <div className="flex items-center gap-1.5">
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5 whitespace-nowrap">
                           <span className="font-mono font-bold text-slate-800">{d.code}</span>
                           {d.is_master && (
                             <span className="inline-flex items-center gap-0.5 rounded bg-sky-100 px-1.5 py-0.5 text-[9px] font-bold uppercase text-sky-800">
@@ -1950,18 +1950,18 @@ export default function DeliveryOrdersPage() {
                           ))}
                         </div>
                       </td>
-                      <td className="px-3 py-2">
-                        <div className="font-medium text-slate-800">
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        <div className="font-medium text-slate-800 whitespace-nowrap">
                           {d.employee_code
                             ? `${d.employee_code} - ${d.employee_name || ""}`
                             : "Chưa xếp xe"}
                         </div>
                         {d.delivery_request_code ? (
-                          <div className="text-[10px] text-sky-700">
+                          <div className="text-[10px] text-sky-700 whitespace-nowrap">
                             PXK: {d.delivery_request_code}
                           </div>
                         ) : d.employee_code && d.status === "DRAFT" ? (
-                          <div className="text-[10px] text-slate-400">
+                          <div className="text-[10px] text-slate-400 whitespace-nowrap">
                             NVGH dự kiến (chưa tạo PXK)
                           </div>
                         ) : null}
@@ -1996,15 +1996,15 @@ export default function DeliveryOrdersPage() {
                           );
                         })()}
                       </td>
-                      <td className="px-3 py-2 text-right font-bold text-slate-800">
+                      <td className="px-3 py-2 text-right font-bold text-slate-800 whitespace-nowrap tabular-nums">
                         {formatVNDFull(d.total_amount)}
                       </td>
-                      <td className="px-3 py-2">{renderStatusBadge(d)}</td>
-                      <td className="px-3 py-2 text-right">
+                      <td className="px-3 py-2 whitespace-nowrap">{renderStatusBadge(d)}</td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => setDetailDO(d)}
-                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                          className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
                         >
                           <Eye size={12} />
                           Chi tiết / In

@@ -4416,14 +4416,19 @@ def list_purchase_invoices(
         net_fee += fee_val * mult
         net_total += float(r.total_amount or 0) * mult
 
+        meta = r.raw_metadata if isinstance(r.raw_metadata, dict) else {}
+        is_manual_inv = str(meta.get("source") or "").upper() == "MANUAL"
         serialized_invoices.append(
             {
                 "id": r.id,
                 "distributor_id": r.distributor_id,
                 "tax_credential_id": r.tax_credential_id,
                 "tax_account_username": (
-                    r.tax_credential.username if r.tax_credential else ""
+                    r.tax_credential.username if r.tax_credential else ("Nhập tay" if is_manual_inv else "")
                 ),
+                "is_manual": is_manual_inv,
+                "seller_cccd": str(meta.get("seller_cccd") or ""),
+                "note": str(meta.get("note") or ""),
                 "invoice_template": r.invoice_template,
                 "invoice_symbol": r.invoice_symbol,
                 "invoice_number": r.invoice_number,
@@ -4436,7 +4441,7 @@ def list_purchase_invoices(
                 "buyer_name": r.buyer_name or "",
                 "invoice_category": r.invoice_category,
                 "ttxly": ttxly_code,
-                "kqkt_label": KQKT_LABELS.get(ttxly_code, "Đã cấp mã hóa đơn"),
+                "kqkt_label": "Nhập thủ công" if is_manual_inv else KQKT_LABELS.get(ttxly_code, "Đã cấp mã hóa đơn"),
                 "tthai": tthai_code,
                 "tthai_label": TTHAI_LABELS.get(tthai_code, "Hóa đơn mới"),
                 "is_mtt": r.is_mtt,
@@ -4458,6 +4463,7 @@ def list_purchase_invoices(
                     {
                         "id": it.id,
                         "line_number": it.line_number,
+                        "item_nature": int(it.item_nature or 1),
                         "product_code": it.product_code or "",
                         "product_name": it.product_name,
                         "unit_name": it.unit_name or "",
@@ -4508,29 +4514,36 @@ def get_purchase_invoice_detail(
     )
     if not inv:
         raise HTTPException(status_code=404, detail="Không tìm thấy hóa đơn mua vào.")
-    inv_dist_id = inv.tax_credential.distributor_id if inv.tax_credential else None
+    inv_dist_id = inv.tax_credential.distributor_id if inv.tax_credential else inv.distributor_id
     if inv_dist_id is not None:
         ensure_entity_in_distributor_scope(current_user, inv_dist_id)
     disc_val, fee_val = _extract_invoice_discount_and_fee(inv)
     tthai_code = _resolve_tthai_code(inv, False)
     ttxly_code = (inv.ttxly or ("8" if inv.is_mtt else "5")).strip()
+    meta = inv.raw_metadata if isinstance(inv.raw_metadata, dict) else {}
+    is_manual_inv = str(meta.get("source") or "").upper() == "MANUAL"
     return {
         "id": inv.id,
+        "distributor_id": inv.distributor_id,
         "tax_credential_id": inv.tax_credential_id,
         "tax_account_username": (
-            inv.tax_credential.username if inv.tax_credential else ""
+            inv.tax_credential.username if inv.tax_credential else ("Nhập tay" if is_manual_inv else "")
         ),
+        "is_manual": is_manual_inv,
+        "seller_cccd": str(meta.get("seller_cccd") or ""),
+        "note": str(meta.get("note") or ""),
         "invoice_template": inv.invoice_template,
         "invoice_symbol": inv.invoice_symbol,
         "invoice_number": inv.invoice_number,
         "invoice_date": inv.invoice_date.strftime("%d/%m/%Y") if inv.invoice_date else "",
+        "invoice_date_iso": inv.invoice_date.date().isoformat() if inv.invoice_date else "",
         "seller_tax_code": inv.seller_tax_code,
         "seller_name": inv.seller_name,
         "seller_address": inv.seller_address or "",
         "buyer_tax_code": inv.buyer_tax_code or "",
         "buyer_name": inv.buyer_name or "",
         "ttxly": ttxly_code,
-        "kqkt_label": KQKT_LABELS.get(ttxly_code, "Đã cấp mã hóa đơn"),
+        "kqkt_label": "Nhập thủ công" if is_manual_inv else KQKT_LABELS.get(ttxly_code, "Đã cấp mã hóa đơn"),
         "tthai": tthai_code,
         "tthai_label": TTHAI_LABELS.get(tthai_code, "Hóa đơn mới"),
         "replaced_invoice_number": inv.replaced_invoice_number or "",
@@ -4546,6 +4559,7 @@ def get_purchase_invoice_detail(
             {
                 "id": it.id,
                 "line_number": it.line_number,
+                "item_nature": int(it.item_nature or 1),
                 "product_code": it.product_code or "",
                 "product_name": it.product_name,
                 "unit_name": it.unit_name or "",
@@ -4618,6 +4632,358 @@ def download_purchase_invoices_zip(
             "Content-Disposition": f'attachment; filename="{filename}"',
         },
     )
+
+
+class ManualPurchaseInvoiceLineIn(BaseModel):
+    item_nature: int = Field(default=1, ge=1, le=4)  # 1=HHDV, 2=Khuyến mãi, 3=CKTM, 4=Ghi chú
+    product_code: str | None = Field(default="", max_length=100)
+    product_name: str = Field(..., min_length=1, max_length=500)
+    unit_name: str | None = Field(default="", max_length=60)
+    quantity: float = Field(default=0.0)
+    unit_price: float = Field(default=0.0)
+    discount_amount: float = Field(default=0.0)
+    amount_before_tax: float | None = None
+    vat_rate: str | None = Field(default="8%", max_length=30)
+
+
+class ManualPurchaseInvoiceIn(BaseModel):
+    distributor_id: int | None = None
+    buyer_tax_code: str = Field(..., min_length=1, max_length=40)
+    buyer_name: str | None = Field(default="", max_length=255)
+    seller_tax_code: str | None = Field(default="", max_length=40)
+    seller_cccd: str | None = Field(default="", max_length=40)
+    seller_name: str | None = Field(default="", max_length=255)
+    seller_address: str | None = Field(default="", max_length=500)
+    invoice_template: str | None = Field(default="1", max_length=40)
+    invoice_symbol: str | None = Field(default="", max_length=40)
+    invoice_number: str | None = Field(default="", max_length=40)
+    invoice_date: date | None = None
+    note: str | None = Field(default="", max_length=500)
+    lines: list[ManualPurchaseInvoiceLineIn] = Field(min_length=1)
+
+
+def _parse_manual_vat_pct(vat_rate_raw: str | None) -> float:
+    text = (vat_rate_raw or "").strip().upper().replace("%", "").replace(",", ".")
+    if not text or text in ("KCT", "KKKNT", "KHONG CHIU THUE", "KHÔNG CHỊU THUẾ"):
+        return 0.0
+    try:
+        val = float(text)
+        return max(0.0, min(100.0, val))
+    except ValueError:
+        return 0.0
+
+
+def _generate_manual_purchase_invoice_number(db: Session, distributor_id: int, inv_date: date) -> str:
+    prefix = f"HDV-{inv_date.strftime('%y%m%d')}-"
+    existing_nums = db.scalars(
+        select(PurchaseInvoice.invoice_number).where(
+            PurchaseInvoice.distributor_id == distributor_id,
+            PurchaseInvoice.invoice_number.like(f"{prefix}%"),
+        )
+    ).all()
+    max_seq = 0
+    for num in existing_nums:
+        tail = (num or "")[len(prefix):]
+        if tail.isdigit():
+            max_seq = max(max_seq, int(tail))
+    return f"{prefix}{max_seq + 1:03d}"
+
+
+def _build_manual_purchase_items_and_totals(
+    lines: list[ManualPurchaseInvoiceLineIn],
+) -> tuple[list[PurchaseInvoiceItem], float, float, float, float]:
+    items: list[PurchaseInvoiceItem] = []
+    total_before_tax = 0.0
+    total_tax = 0.0
+    total_discount = 0.0
+
+    for idx, line in enumerate(lines, start=1):
+        nature = int(line.item_nature or 1)
+        qty = float(line.quantity or 0.0)
+        price = float(line.unit_price or 0.0)
+        disc = float(line.discount_amount or 0.0)
+        if line.amount_before_tax is not None:
+            amt_before = round(float(line.amount_before_tax), 2)
+        elif nature == 2 or nature == 4:
+            amt_before = 0.0
+        elif nature == 3:
+            raw_amt = round(qty * price - disc, 2) if (qty and price) else round(disc, 2)
+            amt_before = -abs(raw_amt)
+        else:
+            amt_before = round(qty * price - disc, 2)
+
+        vat_str = (line.vat_rate or "").strip()
+        vat_pct = _parse_manual_vat_pct(vat_str)
+        vat_amt = round(amt_before * vat_pct / 100.0, 2)
+
+        total_before_tax += amt_before
+        total_tax += vat_amt
+        total_discount += max(0.0, disc)
+
+        items.append(
+            PurchaseInvoiceItem(
+                line_number=idx,
+                item_nature=nature,
+                product_code=(line.product_code or "").strip().upper() or None,
+                product_name=line.product_name.strip(),
+                unit_name=(line.unit_name or "").strip() or None,
+                quantity=qty,
+                unit_price=round(price, 2),
+                discount_amount=round(disc, 2),
+                amount_before_tax=amt_before,
+                vat_rate=vat_str or None,
+                vat_amount=vat_amt,
+            )
+        )
+
+    total_before_tax = round(total_before_tax, 2)
+    total_tax = round(total_tax, 2)
+    total_amount = round(total_before_tax + total_tax, 2)
+    total_discount = round(total_discount, 2)
+    return items, total_before_tax, total_tax, total_amount, total_discount
+
+
+@router.post("/purchase-invoices/manual", status_code=201)
+def create_manual_purchase_invoice(
+    payload: ManualPurchaseInvoiceIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Tạo mới hóa đơn đầu vào thủ công (cập nhật trực tiếp vào Sổ Kho Thuế theo MST bên mua)."""
+    from app.core.auth import is_admin_or_accountant_user
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    if not is_admin_or_accountant_user(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Quản trị viên hoặc Kế toán mới được tạo hóa đơn đầu vào thủ công.",
+        )
+
+    effective_dist_id = _enforce_user_distributor_scope(current_user, payload.distributor_id)
+    if effective_dist_id is None:
+        effective_dist_id = payload.distributor_id or getattr(current_user, "distributor_id", None) or 1
+
+    inv_date = payload.invoice_date or date.today()
+    inv_dt = datetime.combine(inv_date, datetime.min.time())
+    ensure_period_not_locked(
+        db,
+        inv_dt,
+        distributor_id=effective_dist_id,
+        action_label="tạo hóa đơn đầu vào thủ công",
+    )
+
+    buyer_mst = (payload.buyer_tax_code or "").strip()
+    if not buyer_mst:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn MST pháp nhân bên mua.")
+
+    buyer_name = (payload.buyer_name or "").strip()
+    if not buyer_name:
+        comp = db.scalar(
+            select(Company).where(
+                Company.tax_code == buyer_mst,
+                Company.distributor_id == effective_dist_id,
+            )
+        )
+        if comp:
+            buyer_name = (comp.name or comp.short_name or "").strip()
+
+    seller_mst = (payload.seller_tax_code or "").strip()
+    seller_cccd = (payload.seller_cccd or "").strip()
+    seller_name = (payload.seller_name or "").strip()
+    seller_address = (payload.seller_address or "").strip() or None
+    template = (payload.invoice_template or "1").strip() or "1"
+    symbol = (payload.invoice_symbol or "").strip().upper()
+    inv_number = (payload.invoice_number or "").strip()
+    if not inv_number:
+        inv_number = _generate_manual_purchase_invoice_number(db, effective_dist_id, inv_date)
+
+    # Kiểm tra trùng nếu đã có hóa đơn cùng (NPP, MST mua, MST bán, Mẫu số, Ký hiệu, Số HĐ)
+    dup = db.scalar(
+        select(PurchaseInvoice).where(
+            PurchaseInvoice.distributor_id == effective_dist_id,
+            PurchaseInvoice.buyer_tax_code == buyer_mst,
+            PurchaseInvoice.seller_tax_code == seller_mst,
+            PurchaseInvoice.invoice_template == template,
+            PurchaseInvoice.invoice_symbol == symbol,
+            PurchaseInvoice.invoice_number == inv_number,
+        )
+    )
+    if dup is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Hóa đơn đầu vào số {inv_number} (Ký hiệu {symbol or '—'}) của MST mua {buyer_mst} đã tồn tại.",
+        )
+
+    items, amt_before, tax_amt, total_amt, total_disc = _build_manual_purchase_items_and_totals(payload.lines)
+    now = datetime.utcnow()
+    inv = PurchaseInvoice(
+        distributor_id=effective_dist_id,
+        tax_credential_id=None,
+        external_id=None,
+        invoice_template=template,
+        invoice_symbol=symbol,
+        invoice_number=inv_number,
+        invoice_date=inv_dt,
+        seller_tax_code=seller_mst,
+        seller_name=seller_name,
+        seller_address=seller_address,
+        buyer_tax_code=buyer_mst,
+        buyer_name=buyer_name or None,
+        invoice_category="CO_MA",
+        ttxly="5",
+        is_mtt=False,
+        amount_before_tax=amt_before,
+        tax_amount=tax_amt,
+        total_amount=total_amt,
+        currency="VND",
+        xml_downloaded=False,
+        raw_metadata={
+            "source": "MANUAL",
+            "tthai": "1",
+            "seller_cccd": seller_cccd,
+            "note": (payload.note or "").strip(),
+            "ttcktmai": total_disc,
+            "created_by": current_user.username,
+            "created_at": now.isoformat(),
+        },
+        synced_at=now,
+        items=items,
+    )
+    db.add(inv)
+    db.commit()
+    db.refresh(inv)
+    return {
+        "id": inv.id,
+        "invoice_number": inv.invoice_number,
+        "buyer_tax_code": inv.buyer_tax_code,
+        "total_amount": float(inv.total_amount or 0),
+        "item_count": len(items),
+    }
+
+
+@router.put("/purchase-invoices/manual/{invoice_id}")
+def update_manual_purchase_invoice(
+    invoice_id: int,
+    payload: ManualPurchaseInvoiceIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Chỉnh sửa hóa đơn đầu vào thủ công (chỉ áp dụng cho hóa đơn nguồn MANUAL)."""
+    from app.core.auth import is_admin_or_accountant_user
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    if not is_admin_or_accountant_user(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Quản trị viên hoặc Kế toán mới được sửa hóa đơn đầu vào thủ công.",
+        )
+
+    inv = db.scalar(
+        select(PurchaseInvoice)
+        .options(selectinload(PurchaseInvoice.items))
+        .where(PurchaseInvoice.id == invoice_id)
+    )
+    if not inv:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hóa đơn mua vào.")
+    ensure_entity_in_distributor_scope(current_user, inv.distributor_id)
+
+    meta = inv.raw_metadata if isinstance(inv.raw_metadata, dict) else {}
+    if str(meta.get("source") or "").upper() != "MANUAL":
+        raise HTTPException(
+            status_code=400,
+            detail="Chỉ được chỉnh sửa hóa đơn đầu vào tạo thủ công (không sửa hóa đơn đồng bộ từ CQT).",
+        )
+
+    ensure_period_not_locked(
+        db,
+        inv.invoice_date,
+        distributor_id=inv.distributor_id,
+        action_label="sửa hóa đơn đầu vào thủ công",
+    )
+    inv_date = payload.invoice_date or (inv.invoice_date.date() if inv.invoice_date else date.today())
+    inv_dt = datetime.combine(inv_date, datetime.min.time())
+    ensure_period_not_locked(
+        db,
+        inv_dt,
+        distributor_id=inv.distributor_id,
+        action_label="sửa hóa đơn đầu vào thủ công",
+    )
+
+    buyer_mst = (payload.buyer_tax_code or "").strip()
+    if not buyer_mst:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn MST pháp nhân bên mua.")
+
+    buyer_name = (payload.buyer_name or "").strip()
+    if not buyer_name:
+        comp = db.scalar(
+            select(Company).where(
+                Company.tax_code == buyer_mst,
+                Company.distributor_id == inv.distributor_id,
+            )
+        )
+        if comp:
+            buyer_name = (comp.name or comp.short_name or "").strip()
+
+    seller_mst = (payload.seller_tax_code or "").strip()
+    seller_cccd = (payload.seller_cccd or "").strip()
+    seller_name = (payload.seller_name or "").strip()
+    seller_address = (payload.seller_address or "").strip() or None
+    template = (payload.invoice_template or "1").strip() or "1"
+    symbol = (payload.invoice_symbol or "").strip().upper()
+    inv_number = (payload.invoice_number or "").strip() or inv.invoice_number
+
+    dup = db.scalar(
+        select(PurchaseInvoice).where(
+            PurchaseInvoice.id != inv.id,
+            PurchaseInvoice.distributor_id == inv.distributor_id,
+            PurchaseInvoice.buyer_tax_code == buyer_mst,
+            PurchaseInvoice.seller_tax_code == seller_mst,
+            PurchaseInvoice.invoice_template == template,
+            PurchaseInvoice.invoice_symbol == symbol,
+            PurchaseInvoice.invoice_number == inv_number,
+        )
+    )
+    if dup is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Hóa đơn đầu vào số {inv_number} (Ký hiệu {symbol or '—'}) của MST mua {buyer_mst} đã tồn tại.",
+        )
+
+    items, amt_before, tax_amt, total_amt, total_disc = _build_manual_purchase_items_and_totals(payload.lines)
+    inv.buyer_tax_code = buyer_mst
+    inv.buyer_name = buyer_name or None
+    inv.seller_tax_code = seller_mst
+    inv.seller_name = seller_name
+    inv.seller_address = seller_address
+    inv.invoice_template = template
+    inv.invoice_symbol = symbol
+    inv.invoice_number = inv_number
+    inv.invoice_date = inv_dt
+    inv.amount_before_tax = amt_before
+    inv.tax_amount = tax_amt
+    inv.total_amount = total_amt
+    inv.raw_metadata = {
+        **meta,
+        "source": "MANUAL",
+        "tthai": "1",
+        "seller_cccd": seller_cccd,
+        "note": (payload.note or "").strip(),
+        "ttcktmai": total_disc,
+        "updated_by": current_user.username,
+        "updated_at": datetime.utcnow().isoformat(),
+    }
+    inv.items.clear()
+    db.flush()
+    inv.items.extend(items)
+    db.commit()
+    db.refresh(inv)
+    return {
+        "id": inv.id,
+        "invoice_number": inv.invoice_number,
+        "buyer_tax_code": inv.buyer_tax_code,
+        "total_amount": float(inv.total_amount or 0),
+        "item_count": len(items),
+    }
 
 
 @router.delete("/purchase-invoices/{invoice_id}")

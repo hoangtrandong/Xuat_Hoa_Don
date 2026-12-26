@@ -26,12 +26,17 @@ import {
   ChevronRight,
   FileArchive,
   FileSpreadsheet,
+  Pencil,
+  Plus,
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
 import { useDistributorContext } from "@/lib/distributor-context";
 import { formatNumber } from "@/lib/format";
 import { downloadExcel } from "@/lib/excel";
+import CreateManualPurchaseInvoiceModal, {
+  type EditableManualPurchaseInvoice,
+} from "@/components/sales/CreateManualPurchaseInvoiceModal";
 
 const inputCls =
   "w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:bg-slate-100";
@@ -127,6 +132,7 @@ interface SellerOption {
 interface PurchaseInvoiceLine {
   id: number;
   line_number: number;
+  item_nature?: number;
   product_code: string;
   product_name: string;
   unit_name: string;
@@ -142,6 +148,9 @@ interface PurchaseInvoiceRow {
   distributor_id: number;
   tax_credential_id: number | null;
   tax_account_username: string;
+  is_manual?: boolean;
+  seller_cccd?: string;
+  note?: string;
   invoice_template: string;
   invoice_symbol: string;
   invoice_number: string;
@@ -297,6 +306,9 @@ export default function PurchaseInvoicesPage() {
   const [goodsSummary, setGoodsSummary] = useState<GoodsSummaryRow[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [syncing, setSyncing] = useState<boolean>(false);
+  const [manualModalOpen, setManualModalOpen] = useState<boolean>(false);
+  const [editingManualInvoice, setEditingManualInvoice] =
+    useState<EditableManualPurchaseInvoice | null>(null);
   const [bannerMsg, setBannerMsg] = useState<BannerMessage | null>(null);
   const [syncProgress, setSyncProgress] = useState<SyncProgressState>({
     open: false,
@@ -1453,6 +1465,18 @@ export default function PurchaseInvoicesPage() {
 
             <button
               type="button"
+              onClick={() => {
+                setEditingManualInvoice(null);
+                setManualModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+            >
+              <Plus size={12} />
+              Tạo HĐ thủ công
+            </button>
+
+            <button
+              type="button"
               onClick={handleSyncFromGdt}
               disabled={syncing}
               className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-400"
@@ -2119,7 +2143,13 @@ export default function PurchaseInvoicesPage() {
                           {stt}
                         </td>
                         <td className="border-r border-slate-200 px-2 py-2 text-center font-mono font-semibold text-sky-800">
-                          {inv.tax_account_username || "—"}
+                          {inv.is_manual ? (
+                            <span className="inline-flex items-center rounded bg-amber-100 border border-amber-300 px-1.5 py-0.5 font-sans text-[10px] font-bold text-amber-800">
+                              Nhập tay
+                            </span>
+                          ) : (
+                            inv.tax_account_username || "—"
+                          )}
                         </td>
                         <td className="border-r border-slate-200 px-2.5 py-2 text-center font-mono text-slate-700">
                           {inv.buyer_tax_code || "—"}
@@ -2137,15 +2167,21 @@ export default function PurchaseInvoicesPage() {
                           {inv.invoice_date}
                         </td>
                         <td className="border-r border-slate-200 px-2.5 py-2 text-slate-800">
-                          <div className="text-[11px] text-slate-600">
-                            MST người bán:{" "}
-                            <span className="font-mono font-semibold text-slate-800">
-                              {inv.seller_tax_code}
-                            </span>
-                          </div>
-                          <div className="font-semibold text-slate-900">
-                            Tên người bán: {inv.seller_name}
-                          </div>
+                          {(inv.seller_tax_code || inv.seller_cccd) && (
+                            <div className="text-[11px] text-slate-600">
+                              {inv.seller_tax_code ? "MST người bán: " : "CCCD người bán: "}
+                              <span className="font-mono font-semibold text-slate-800">
+                                {inv.seller_tax_code || inv.seller_cccd}
+                              </span>
+                            </div>
+                          )}
+                          {inv.seller_name ? (
+                            <div className="font-semibold text-slate-900">
+                              Tên người bán: {inv.seller_name}
+                            </div>
+                          ) : !inv.seller_tax_code && !inv.seller_cccd ? (
+                            <span className="text-[11px] italic text-slate-400">—</span>
+                          ) : null}
                         </td>
                         <td className="border-r border-slate-200 px-2.5 py-2 text-right font-medium text-slate-700">
                           {formatNumber(inv.amount_before_tax)}
@@ -2196,15 +2232,46 @@ export default function PurchaseInvoicesPage() {
                               <Eye size={11} />
                               Chi tiết
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadZip([inv.id], "xml")}
-                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white hover:bg-sky-50 px-1.5 py-1 text-[10px] font-semibold text-sky-700 transition-colors"
-                              title="Tải riêng file .XML gốc của hóa đơn này"
-                            >
-                              <Download size={11} />
-                              XML
-                            </button>
+                            {inv.is_manual && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingManualInvoice({
+                                    id: inv.id,
+                                    distributor_id: inv.distributor_id,
+                                    buyer_tax_code: inv.buyer_tax_code,
+                                    buyer_name: inv.buyer_name,
+                                    seller_tax_code: inv.seller_tax_code,
+                                    seller_cccd: inv.seller_cccd,
+                                    seller_name: inv.seller_name,
+                                    seller_address: inv.seller_address,
+                                    invoice_template: inv.invoice_template,
+                                    invoice_symbol: inv.invoice_symbol,
+                                    invoice_number: inv.invoice_number,
+                                    invoice_date_iso: inv.invoice_date_iso,
+                                    note: inv.note,
+                                    items: inv.items,
+                                  });
+                                  setManualModalOpen(true);
+                                }}
+                                className="inline-flex items-center gap-1 rounded bg-amber-600 hover:bg-amber-700 px-2 py-1 text-[10px] font-semibold text-white transition-colors"
+                                title="Chỉnh sửa hóa đơn đầu vào thủ công"
+                              >
+                                <Pencil size={11} />
+                                Sửa
+                              </button>
+                            )}
+                            {!inv.is_manual && (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadZip([inv.id], "xml")}
+                                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white hover:bg-sky-50 px-1.5 py-1 text-[10px] font-semibold text-sky-700 transition-colors"
+                                title="Tải riêng file .XML gốc của hóa đơn này"
+                              >
+                                <Download size={11} />
+                                XML
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleDownloadZip([inv.id], "html")}
@@ -3301,6 +3368,27 @@ export default function PurchaseInvoicesPage() {
             </div>
           </div>
         </div>
+      )}
+      {manualModalOpen && (
+        <CreateManualPurchaseInvoiceModal
+          distributorId={selectedDistId}
+          editInvoice={editingManualInvoice}
+          onClose={() => {
+            setManualModalOpen(false);
+            setEditingManualInvoice(null);
+          }}
+          onSaved={(savedNum, isEdit) => {
+            setManualModalOpen(false);
+            setEditingManualInvoice(null);
+            setBannerMsg({
+              type: "success",
+              text: isEdit
+                ? `Đã cập nhật hóa đơn đầu vào thủ công #${savedNum} và đồng bộ vào Sổ Kho Thuế.`
+                : `Đã tạo hóa đơn đầu vào thủ công #${savedNum} và cộng vào Sổ Kho Thuế theo MST bên mua.`,
+            });
+            void loadPurchaseInvoices();
+          }}
+        />
       )}
     </div>
   );

@@ -85,7 +85,7 @@ interface MergeSuggestionGroup {
 
 type StatusTab = "ALL" | "DRAFT" | "ASSIGNED" | "IN_TRANSIT" | "DELIVERED" | "ISSUES" | "MASTER";
 type DatePreset = "TODAY" | "YESTERDAY" | "7D" | "THIS_MONTH" | "ALL" | "CUSTOM";
-type DateFieldType = "planned_date" | "created_at";
+type DateFieldType = "order_date" | "planned_date" | "created_at";
 
 function toLocalISODate(d: Date): string {
   const y = d.getFullYear();
@@ -102,9 +102,17 @@ function formatISODateVN(isoDate: string | null | undefined): string {
 }
 
 function getDOMergeDate(
-  o: { planned_date?: string | null; created_at?: string | null },
-  dateField: DateFieldType = "planned_date"
+  o: {
+    planned_date?: string | null;
+    created_at?: string | null;
+    orders?: Array<{ order_date?: string | null }>;
+  },
+  dateField: DateFieldType = "order_date"
 ): string {
+  if (dateField === "order_date" && Array.isArray(o.orders)) {
+    const firstOrderDate = o.orders.find((ord) => ord.order_date)?.order_date;
+    if (firstOrderDate) return firstOrderDate.slice(0, 10);
+  }
   if (dateField === "created_at" && o.created_at) {
     const raw =
       o.created_at.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(o.created_at)
@@ -410,7 +418,7 @@ export default function DeliveryOrdersPage() {
 
   const [activeTab, setActiveTab] = useState<StatusTab>("ALL");
   const [datePreset, setDatePreset] = useState<DatePreset>("7D");
-  const [dateField, setDateField] = useState<DateFieldType>("created_at");
+  const [dateField, setDateField] = useState<DateFieldType>("order_date");
   const [dateFrom, setDateFrom] = useState<string>(() => getDatePresetRange("7D").from);
   const [dateTo, setDateTo] = useState<string>(() => getDatePresetRange("7D").to);
   const [includeBacklog, setIncludeBacklog] = useState<boolean>(false);
@@ -681,7 +689,7 @@ export default function DeliveryOrdersPage() {
     search.trim() !== "" ||
     orderNumberSearch.trim() !== "" ||
     datePreset !== "7D" ||
-    dateField !== "created_at" ||
+    dateField !== "order_date" ||
     includeBacklog;
 
   function handleApplyPreset(preset: Exclude<DatePreset, "CUSTOM">) {
@@ -696,7 +704,7 @@ export default function DeliveryOrdersPage() {
     const def = getDatePresetRange("7D");
     setActiveTab("ALL");
     setDatePreset("7D");
-    setDateField("created_at");
+    setDateField("order_date");
     setDateFrom(def.from);
     setDateTo(def.to);
     setIncludeBacklog(false);
@@ -1472,8 +1480,9 @@ export default function DeliveryOrdersPage() {
                 onChange={(e) => setDateField(e.target.value as DateFieldType)}
                 className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
               >
-                <option value="planned_date">Ngày dự kiến giao</option>
+                <option value="order_date">Ngày đơn hàng</option>
                 <option value="created_at">Ngày tạo DO</option>
+                <option value="planned_date">Ngày dự kiến giao</option>
               </select>
             </div>
 
@@ -1904,6 +1913,25 @@ export default function DeliveryOrdersPage() {
                         <div className="max-w-[200px] truncate font-mono text-[10px] text-slate-700">
                           {d.sources.map((s) => s.order_number).join(", ")}
                         </div>
+                        {(() => {
+                          const orderDates = Array.from(
+                            new Set(
+                              (d.sources || [])
+                                .map((s) => s.order_date?.slice(0, 10))
+                                .filter((v): v is string => Boolean(v)),
+                            ),
+                          ).sort();
+                          if (orderDates.length === 0) return null;
+                          const label =
+                            orderDates.length === 1
+                              ? formatISODateVN(orderDates[0])
+                              : `${formatISODateVN(orderDates[0])} – ${formatISODateVN(orderDates[orderDates.length - 1])}`;
+                          return (
+                            <div className="text-[10px] text-slate-500">
+                              Ngày đơn: {label}
+                            </div>
+                          );
+                        })()}
                         <div className="mt-0.5 flex flex-wrap gap-1">
                           {d.code.startsWith("DO-TT-") && (
                             <span className="rounded border border-emerald-200 bg-emerald-50 px-1 py-0.2 text-[9px] font-semibold text-emerald-700">

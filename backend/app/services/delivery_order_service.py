@@ -329,6 +329,7 @@ def list_delivery_orders(
 
     # Khi tìm trực tiếp theo số đơn hàng, bỏ qua khoảng ngày để tìm xuyên toàn bộ lịch sử DO
     if (date_from or date_to) and not order_tokens:
+        from sqlalchemy import and_
         date_conditions = []
         if date_field == "created_at":
             vn_offset = timedelta(hours=7)
@@ -340,13 +341,28 @@ def list_delivery_orders(
                 date_conditions.append(
                     DeliveryOrder.created_at < datetime.combine(date_to + timedelta(days=1), datetime.min.time()) - vn_offset
                 )
+        elif date_field == "order_date":
+            src_conds = []
+            fallback_conds = []
+            if date_from:
+                src_conds.append(DeliveryOrderSource.order_date >= date_from)
+                fallback_conds.append(DeliveryOrder.planned_date >= date_from)
+            if date_to:
+                src_conds.append(DeliveryOrderSource.order_date <= date_to)
+                fallback_conds.append(DeliveryOrder.planned_date <= date_to)
+            if src_conds:
+                date_conditions.append(
+                    or_(
+                        DeliveryOrder.sources.any(and_(*src_conds)),
+                        and_(~DeliveryOrder.sources.any(), *fallback_conds),
+                    )
+                )
         else:
             if date_from:
                 date_conditions.append(DeliveryOrder.planned_date >= date_from)
             if date_to:
                 date_conditions.append(DeliveryOrder.planned_date <= date_to)
         if date_conditions:
-            from sqlalchemy import and_
             in_range = and_(*date_conditions)
             if include_backlog:
                 backlog_statuses = ("DRAFT", "ASSIGNED", "IN_TRANSIT", "PARTIAL_DELIVERED", "FAILED")
@@ -357,6 +373,19 @@ def list_delivery_orders(
                         backlog_clause = and_(
                             backlog_clause,
                             DeliveryOrder.created_at < datetime.combine(date_to + timedelta(days=1), datetime.min.time()) - timedelta(hours=7),
+                        )
+                    elif date_field == "order_date":
+                        backlog_clause = and_(
+                            backlog_clause,
+                            or_(
+                                DeliveryOrder.sources.any(
+                                    or_(DeliveryOrderSource.order_date.is_(None), DeliveryOrderSource.order_date <= date_to)
+                                ),
+                                and_(
+                                    ~DeliveryOrder.sources.any(),
+                                    or_(DeliveryOrder.planned_date.is_(None), DeliveryOrder.planned_date <= date_to),
+                                ),
+                            ),
                         )
                     else:
                         backlog_clause = and_(
@@ -890,7 +919,11 @@ def create_dos_from_orders(
 
 
 def _do_date_for_field(d: DeliveryOrder, date_field: str = "planned_date") -> date:
-    """Lấy ngày của DO theo trường lọc (created_at theo giờ VN UTC+7 hoặc planned_date)."""
+    """Lấy ngày của DO theo trường lọc (order_date, created_at theo giờ VN UTC+7, hoặc planned_date)."""
+    if date_field == "order_date":
+        for src in d.sources or []:
+            if src.order_date is not None:
+                return src.order_date
     if date_field == "created_at" and d.created_at is not None:
         return (d.created_at + VN_OFFSET).date()
     return _do_merge_date(d)
@@ -2234,7 +2267,7 @@ def auto_create_dos_for_orders(
                     db,
                     order_numbers=[num],
                     auto_merge_by_store=False,
-                    planned_date=_vn_today(),
+                    planned_date=None,
                     note="Tự động tạo từ đơn hàng mới",
                     created_by=performed_by,
                     commit=False,

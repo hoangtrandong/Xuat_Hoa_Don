@@ -249,3 +249,31 @@ def test_backfill_do_and_employee_distributors_repairs_null_records(db_session):
     # Chạy lại lần 2 -> idempotent (0 thay đổi)
     fixed_again = backfill_do_and_employee_distributors(session.connection())
     assert fixed_again == {"employees": 0, "delivery_requests": 0, "delivery_orders": 0}
+
+
+def test_list_do_by_order_date_finds_orders_synced_next_day(db_session):
+    session, dist = db_session
+    # Đơn SO-24 có order_created_date = 2026-12-24 nhưng mới được tạo DO vào ngày 2026-12-26
+    created = create_dos_from_orders(
+        session,
+        order_numbers=["SO-24", "SO-26"],
+        auto_merge_by_store=False,
+        created_by="admin",
+    )
+    do_24, do_26 = created[0], created[1]
+    # Cả 2 DO đều có created_at = 26/12/2026 11:15 VN (04:15 UTC)
+    do_24.created_at = datetime(2026, 12, 26, 4, 15, 0)
+    do_26.created_at = datetime(2026, 12, 26, 4, 15, 0)
+    session.commit()
+
+    # Lọc theo Ngày đơn hàng (order_date) = 24/12 phải tìm đúng do_24 (không kéo do_26)
+    res_24 = list_delivery_orders(
+        session,
+        date_from=date(2026, 12, 24),
+        date_to=date(2026, 12, 24),
+        date_field="order_date",
+        include_backlog=False,
+        distributor_id=dist.id,
+    )
+    assert [d.id for d in res_24] == [do_24.id]
+    assert do_24.planned_date == date(2026, 12, 24)

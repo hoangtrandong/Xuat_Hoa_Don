@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Users, CheckCircle2, Wallet, AlertTriangle, Plus, Download, Upload,
-  X, FileSpreadsheet, Loader2, Trash2,
+  X, FileSpreadsheet, Loader2, Trash2, UserX, Store as StoreIcon,
 } from "lucide-react";
 import PageHeader from "@/components/ui/PageHeader";
 import AuthenticatedDownloadLink from "@/components/ui/AuthenticatedDownloadLink";
@@ -136,6 +136,7 @@ export default function CustomersPage() {
   const [statusFilter, setStatusFilter] = useState("Tất cả");
   const [companyFilter, setCompanyFilter] = useState("ALL");
   const [storeFilter, setStoreFilter] = useState("ALL");
+  const [managerFilter, setManagerFilter] = useState("ALL");
   const [bulkCompanyId, setBulkCompanyId] = useState("");
   const [bulkAssigning, setBulkAssigning] = useState(false);
   const [bulkStoreId, setBulkStoreId] = useState("");
@@ -234,26 +235,29 @@ export default function CustomersPage() {
   }, [loadCustomersAndCompanies]);
 
   useEffect(() => {
-    apiFetch(`${API_URL}/employees/?limit=5000`)
+    const params = new URLSearchParams({ limit: "5000" });
+    if (effectiveDistributorId !== null) {
+      params.set("distributor_id", String(effectiveDistributorId));
+    }
+    apiFetch(`${API_URL}/employees/?${params.toString()}`)
       .then(async (response) => {
         if (!response.ok) throw new Error("Không thể tải danh sách nhân viên.");
         return response.json() as Promise<Array<Record<string, unknown>>>;
       })
-      .then((rows) =>
-        setManagerOptions(
-          rows
-            .filter((row) => String(row.status ?? "active").trim().toLowerCase() === "active" && String(row.code ?? "").trim() !== "")
-            .map((row) => ({
-              code: String(row.code).trim(),
-              name: String(row.name ?? "").trim(),
-            }))
-            .sort((a, b) => a.code.localeCompare(b.code)),
-        ),
-      )
+      .then((rows) => {
+        const mapped = rows
+          .filter((row) => String(row.status ?? "active").trim().toLowerCase() === "active" && String(row.code ?? "").trim() !== "")
+          .map((row) => ({
+            code: String(row.code).trim(),
+            name: String(row.name ?? "").trim(),
+          }))
+          .sort((a, b) => a.code.localeCompare(b.code));
+        setManagerOptions(mapped);
+      })
       .catch((error: unknown) =>
         setCreateError(error instanceof Error ? error.message : "Không thể tải danh sách nhân viên."),
       );
-  }, []);
+  }, [effectiveDistributorId]);
 
   function openUploadModal() {
     setUploadError("");
@@ -570,6 +574,66 @@ export default function CustomersPage() {
     return out;
   }, [customerRows]);
 
+  const getCustomerManagerKey = useCallback((c: Pick<Customer, "managerCode" | "managerName">): string => {
+    const code = (c.managerCode || "").trim().toUpperCase();
+    if (code) return code;
+    const name = (c.managerName || "").trim().toLowerCase();
+    return name ? `NAME:${name}` : "";
+  }, []);
+
+  const managerFilterOptions = useMemo(() => {
+    const map = new Map<string, { value: string; label: string; count: number }>();
+    for (const m of managerOptions) {
+      const key = m.code.trim().toUpperCase();
+      if (!key) continue;
+      map.set(key, {
+        value: key,
+        label: m.name ? `${m.code} · ${m.name}` : m.code,
+        count: 0,
+      });
+    }
+    for (const c of customerRows) {
+      const key = getCustomerManagerKey(c);
+      if (!key) continue;
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+        if (!existing.label.includes("·") && (c.managerName || "").trim()) {
+          existing.label = `${(c.managerCode || key).trim()} · ${(c.managerName || "").trim()}`;
+        }
+      } else {
+        const code = (c.managerCode || "").trim();
+        const name = (c.managerName || "").trim();
+        map.set(key, {
+          value: key,
+          label: code && name ? `${code} · ${name}` : code || name,
+          count: 1,
+        });
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => b.count - a.count || a.label.localeCompare(b.label, "vi"),
+    );
+  }, [managerOptions, customerRows, getCustomerManagerKey]);
+
+  const { unassignedManagerCount, unassignedStoreCount, unassignedBothCount } = useMemo(() => {
+    let noMgr = 0;
+    let noStore = 0;
+    let noBoth = 0;
+    for (const c of customerRows) {
+      const missingMgr = !getCustomerManagerKey(c);
+      const missingStore = !c.storeId;
+      if (missingMgr) noMgr += 1;
+      if (missingStore) noStore += 1;
+      if (missingMgr && missingStore) noBoth += 1;
+    }
+    return {
+      unassignedManagerCount: noMgr,
+      unassignedStoreCount: noStore,
+      unassignedBothCount: noBoth,
+    };
+  }, [customerRows, getCustomerManagerKey]);
+
   const filtered = useMemo(
     () =>
       expandedRows.filter((row) => {
@@ -585,9 +649,16 @@ export default function CustomersPage() {
         } else if (storeFilter !== "ALL" && row.storeId !== storeFilter) {
           return false;
         }
+        if (managerFilter === "UNASSIGNED") {
+          if (getCustomerManagerKey(row)) return false;
+        } else if (managerFilter !== "ALL") {
+          if (getCustomerManagerKey(row) !== managerFilter) {
+            return false;
+          }
+        }
         return true;
       }),
-    [expandedRows, typeFilter, statusFilter, companyFilter, storeFilter],
+    [expandedRows, typeFilter, statusFilter, companyFilter, storeFilter, managerFilter, getCustomerManagerKey],
   );
 
   // Thống kê KPI tính theo khách hàng duy nhất (tránh cộng đúp công nợ khi 1 KH có nhiều công ty quản lý)
@@ -833,10 +904,48 @@ export default function CustomersPage() {
         </div>
       )}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
         <StatCard label="Tổng khách hàng" value={uniqueFilteredCustomers.length} icon={<Users size={20} />} color="bg-sky-50 text-sky-600" />
         <StatCard label="Đang hoạt động" value={activeCount} icon={<CheckCircle2 size={20} />} color="bg-emerald-50 text-emerald-600" />
-        <StatCard label="Khách đang nợ" value={debtCount} icon={<AlertTriangle size={20} />} color="bg-amber-50 text-amber-600" />
+        <button
+          type="button"
+          onClick={() =>
+            setManagerFilter((prev) => (prev === "UNASSIGNED" ? "ALL" : "UNASSIGNED"))
+          }
+          className={cn(
+            "text-left rounded-xl transition-all",
+            managerFilter === "UNASSIGNED" ? "ring-2 ring-amber-500 ring-offset-1" : "hover:opacity-95",
+          )}
+          title="Bấm để lọc khách hàng chưa gán nhân viên quản lý"
+        >
+          <StatCard
+            label="Chưa gán NVQL"
+            value={unassignedManagerCount}
+            sub={unassignedBothCount > 0 ? `${unassignedBothCount} thiếu cả CH` : "Bấm để lọc"}
+            icon={<UserX size={20} />}
+            color="bg-amber-50 text-amber-600"
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            setStoreFilter((prev) => (prev === "UNASSIGNED" ? "ALL" : "UNASSIGNED"))
+          }
+          className={cn(
+            "text-left rounded-xl transition-all",
+            storeFilter === "UNASSIGNED" ? "ring-2 ring-indigo-500 ring-offset-1" : "hover:opacity-95",
+          )}
+          title="Bấm để lọc khách hàng chưa gắn cửa hàng"
+        >
+          <StatCard
+            label="Chưa gắn cửa hàng"
+            value={unassignedStoreCount}
+            sub={unassignedBothCount > 0 ? `${unassignedBothCount} thiếu cả NVQL` : "Bấm để lọc"}
+            icon={<StoreIcon size={20} />}
+            color="bg-indigo-50 text-indigo-600"
+          />
+        </button>
+        <StatCard label="Khách đang nợ" value={debtCount} icon={<AlertTriangle size={20} />} color="bg-orange-50 text-orange-600" />
         <StatCard label="Tổng công nợ" value={formatVND(totalDebt)} icon={<Wallet size={20} />} color="bg-rose-50 text-rose-600" />
       </div>
 
@@ -873,13 +982,27 @@ export default function CustomersPage() {
           <div className="grid w-full min-w-0 grid-cols-1 gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <select
+                value={managerFilter}
+                onChange={(e) => setManagerFilter(e.target.value)}
+                aria-label="Lọc theo nhân viên quản lý"
+                className="max-w-[230px] rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="ALL">Tất cả NV quản lý ({managerFilterOptions.length})</option>
+                <option value="UNASSIGNED">Chưa gán NV quản lý ({unassignedManagerCount})</option>
+                {managerFilterOptions.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label} ({m.count})
+                  </option>
+                ))}
+              </select>
+              <select
                 value={storeFilter}
                 onChange={(e) => setStoreFilter(e.target.value)}
                 aria-label="Lọc theo cửa hàng"
                 className="max-w-[230px] rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
               >
                 <option value="ALL">Tất cả cửa hàng ({storeOptions.length})</option>
-                <option value="UNASSIGNED">Chưa ghép cửa hàng</option>
+                <option value="UNASSIGNED">Chưa gắn cửa hàng ({unassignedStoreCount})</option>
                 {storeOptions.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.code} · {s.name}
@@ -923,26 +1046,33 @@ export default function CustomersPage() {
                 <option value="active">Hoạt động</option>
                 <option value="inactive">Ngưng giao</option>
               </select>
+              {(managerFilter !== "ALL" ||
+                storeFilter !== "ALL" ||
+                companyFilter !== "ALL" ||
+                typeFilter !== "Tất cả" ||
+                statusFilter !== "Tất cả") && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManagerFilter("ALL");
+                    setStoreFilter("ALL");
+                    setCompanyFilter("ALL");
+                    setTypeFilter("Tất cả");
+                    setStatusFilter("Tất cả");
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <X size={12} />
+                  Xóa lọc
+                </button>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 dark:border-slate-700">
-              <div className="flex flex-wrap items-center gap-2">
-                {filtered.length > 0 && selectedRowKeys.size < filtered.length && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedRowKeys(new Set(filtered.map((r) => r.rowKey)))}
-                    className="rounded border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-700 hover:bg-sky-100 transition-colors dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
-                  >
-                    Chọn tất cả ({uniqueFilteredCustomers.length} KH)
-                  </button>
-                )}
-                {selectedCustomerIds.length > 0 && (
-                  <span className="text-[11px] text-slate-600 dark:text-slate-300">
-                    Đã chọn {selectedCustomerIds.length} khách hàng
-                  </span>
-                )}
-              </div>
-              {selectedCustomerIds.length > 0 && (
+            {selectedCustomerIds.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 dark:border-slate-700">
+                <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Đã chọn {selectedCustomerIds.length} khách hàng
+                </span>
                 <div className="flex flex-wrap items-center gap-1">
                   <button
                     type="button"
@@ -962,8 +1092,8 @@ export default function CustomersPage() {
                     Bỏ chọn
                   </button>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             {filtered.length > 0 && (
               <div className="flex flex-wrap items-center gap-2">

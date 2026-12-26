@@ -465,3 +465,77 @@ class TaxInventoryMonthlySnapshot(Base):
     closing_qty: Mapped[float] = mapped_column(Float, default=0.0)
     closing_amount: Mapped[float] = mapped_column(Numeric(16, 2), default=0)
     computed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
+class ManualInvoiceRequest(Base):
+    """Lệnh xuất hóa đơn điện tử thủ công (không đi qua đơn hàng DMS)."""
+
+    __tablename__ = "manual_invoice_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_id: Mapped[int] = mapped_column(
+        ForeignKey("distributors.id", ondelete="CASCADE"), index=True
+    )
+    request_code: Mapped[str] = mapped_column(String(60), unique=True, index=True)
+    invoice_date: Mapped[date] = mapped_column(Date, index=True)
+    company_id: Mapped[int] = mapped_column(
+        ForeignKey("companies.id", ondelete="RESTRICT"), index=True
+    )
+    seller_tax_code: Mapped[str] = mapped_column(String(40), index=True)
+    seller_company_name: Mapped[str] = mapped_column(String(255), default="")
+    buyer_customer_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    buyer_name: Mapped[str] = mapped_column(String(255))
+    buyer_tax_code: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    buyer_cccd: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    buyer_address: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    buyer_email: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    payment_method: Mapped[str] = mapped_column(String(40), default="TM/CK")
+    is_retail_no_invoice: Mapped[bool] = mapped_column(Boolean, default=False)
+    amount_before_tax: Mapped[float] = mapped_column(Numeric(16, 2), default=0)
+    vat_amount: Mapped[float] = mapped_column(Numeric(16, 2), default=0)
+    total_amount: Mapped[float] = mapped_column(Numeric(16, 2), default=0)
+    status: Mapped[str] = mapped_column(
+        String(30), default="PENDING", index=True
+    )  # PENDING | EXPORTED | CANCELLED
+    issued_invoice_id: Mapped[int | None] = mapped_column(
+        ForeignKey("issued_invoices.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+    items: Mapped[List["ManualInvoiceRequestItem"]] = relationship(
+        back_populates="request",
+        cascade="all, delete-orphan",
+        order_by="ManualInvoiceRequestItem.line_number.asc()",
+    )
+
+
+class ManualInvoiceRequestItem(Base):
+    """Dòng hàng hóa chi tiết của Lệnh xuất hóa đơn thủ công."""
+
+    __tablename__ = "manual_invoice_request_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(
+        ForeignKey("manual_invoice_requests.id", ondelete="CASCADE"), index=True
+    )
+    line_number: Mapped[int] = mapped_column(Integer, default=1)
+    item_type: Mapped[str] = mapped_column(
+        String(20), default="NORMAL"
+    )  # NORMAL | PROMOTION | DISCOUNT | NOTE
+    product_code: Mapped[str] = mapped_column(String(100), default="")
+    product_name: Mapped[str] = mapped_column(String(500))
+    unit_name: Mapped[str] = mapped_column(String(60), default="")
+    quantity: Mapped[float] = mapped_column(Float, default=0.0)
+    unit_price: Mapped[float] = mapped_column(Numeric(16, 2), default=0)
+    discount_amount: Mapped[float] = mapped_column(Numeric(16, 2), default=0)
+    amount_before_tax: Mapped[float] = mapped_column(Numeric(16, 2), default=0)
+    vat_rate: Mapped[float] = mapped_column(Float, default=8.0)
+    vat_amount: Mapped[float] = mapped_column(Numeric(16, 2), default=0)
+    total_amount: Mapped[float] = mapped_column(Numeric(16, 2), default=0)
+
+    request: Mapped["ManualInvoiceRequest"] = relationship(back_populates="items")

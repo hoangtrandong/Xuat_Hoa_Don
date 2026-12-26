@@ -17,13 +17,19 @@ import {
   Layers,
   Loader2,
   Package,
+  Pencil,
+  Plus,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  Trash2,
   Users,
   X,
 } from "lucide-react";
 import Badge from "@/components/ui/Badge";
+import CreateManualInvoiceRequestModal, {
+  type EditableManualInvoiceRequest,
+} from "@/components/sales/CreateManualInvoiceRequestModal";
 import {
   API_URL,
   apiFetch,
@@ -66,6 +72,12 @@ interface ConsolidatedItem {
 
 interface ConsolidatedGroup {
   group_key: string;
+  source_type?: "DMS_SYNC" | "MANUAL_ORDER" | "MANUAL_INVOICE";
+  source_label?: string;
+  manual_request_id?: number | null;
+  manual_request_code?: string | null;
+  manual_note?: string | null;
+  manual_payment_method?: string | null;
   is_valid: boolean;
   validation_errors: string[];
   warnings?: string[];
@@ -247,8 +259,15 @@ export default function DmsInvoiceConsolidationPanel({
   const [exportStatusFilter, setExportStatusFilter] = useState<
     "ALL" | "PENDING" | "EXPORTED" | "CANCELLED_TAX_STOCK"
   >("ALL");
+  const [sourceFilter, setSourceFilter] = useState<
+    "ALL" | "DMS_SYNC" | "MANUAL_ORDER" | "MANUAL_INVOICE"
+  >("ALL");
   const [missingFlagFilter, setMissingFlagFilter] = useState<string>("ALL");
   const [restoringIds, setRestoringIds] = useState<Record<number, boolean>>({});
+  const [manualModalOpen, setManualModalOpen] = useState<boolean>(false);
+  const [editingManualRequest, setEditingManualRequest] =
+    useState<EditableManualInvoiceRequest | null>(null);
+  const [deletingManualId, setDeletingManualId] = useState<number | null>(null);
 
   const [companyOptions, setCompanyOptions] = useState<CompanySummaryOption[]>([]);
   const [supplierOptions, setSupplierOptions] = useState<string[]>(["VINAMILK"]);
@@ -401,6 +420,16 @@ export default function DmsInvoiceConsolidationPanel({
     return counts;
   }, [data]);
 
+  const sourceCounts = useMemo(() => {
+    const counts = { DMS_SYNC: 0, MANUAL_ORDER: 0, MANUAL_INVOICE: 0 };
+    if (!data) return counts;
+    for (const g of data.groups) {
+      const st = g.source_type || "DMS_SYNC";
+      if (st in counts) counts[st as keyof typeof counts] += 1;
+    }
+    return counts;
+  }, [data]);
+
   const visibleGroups = useMemo(() => {
     if (!data) return [];
     let list = data.groups;
@@ -409,11 +438,35 @@ export default function DmsInvoiceConsolidationPanel({
     if (exportStatusFilter !== "ALL") {
       list = list.filter((g) => (g.export_status || "PENDING") === exportStatusFilter);
     }
+    if (sourceFilter !== "ALL") {
+      list = list.filter((g) => (g.source_type || "DMS_SYNC") === sourceFilter);
+    }
     if (missingFlagFilter !== "ALL") {
       list = list.filter((g) => (g.missing_flags || []).includes(missingFlagFilter));
     }
     return list;
-  }, [data, validityFilter, exportStatusFilter, missingFlagFilter]);
+  }, [data, validityFilter, exportStatusFilter, sourceFilter, missingFlagFilter]);
+
+  async function handleDeleteManualRequest(reqId: number, reqCode: string) {
+    if (!window.confirm(`Xóa lệnh xuất hóa đơn thủ công ${reqCode}?`)) return;
+    setDeletingManualId(reqId);
+    setError("");
+    try {
+      const res = await apiFetch(`${API_URL}/einvoice/manual-invoice-requests/${reqId}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        const payload = (await res.json().catch(() => ({}))) as { detail?: string };
+        throw new Error(payload.detail || "Không thể xóa lệnh xuất hóa đơn thủ công.");
+      }
+      setMessage(`Đã xóa lệnh xuất hóa đơn thủ công ${reqCode}.`);
+      await fetchConsolidation();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Lỗi khi xóa lệnh xuất hóa đơn thủ công.");
+    } finally {
+      setDeletingManualId(null);
+    }
+  }
 
   const validGroups = useMemo(
     () =>
@@ -1251,8 +1304,43 @@ export default function DmsInvoiceConsolidationPanel({
                 </button>
               ))}
             </div>
+            <div className="flex flex-wrap items-center gap-1 ml-1 border-l border-slate-300 pl-2">
+              <span className="text-[10px] font-semibold text-slate-500">Nguồn:</span>
+              {(
+                [
+                  ["ALL", "Tất cả", "bg-[#14263d] text-white"],
+                  ["DMS_SYNC", `Đồng bộ DMS (${sourceCounts.DMS_SYNC})`, "bg-sky-700 text-white"],
+                  ["MANUAL_ORDER", `Đơn tự tạo (${sourceCounts.MANUAL_ORDER})`, "bg-violet-700 text-white"],
+                  ["MANUAL_INVOICE", `Xuất thủ công (${sourceCounts.MANUAL_INVOICE})`, "bg-amber-700 text-white"],
+                ] as const
+              ).map(([k, lbl, activeCls]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setSourceFilter(k)}
+                  className={`rounded px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                    sourceFilter === k
+                      ? activeCls
+                      : "bg-white border border-slate-300 text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingManualRequest(null);
+                setManualModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded bg-violet-600 hover:bg-violet-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+              title="Tạo lệnh xuất hóa đơn thủ công trực tiếp (không cần tạo đơn hàng DMS)"
+            >
+              <Plus size={13} /> Tạo lệnh xuất HĐ thủ công
+            </button>
             <span className="text-[11px] text-slate-600">
               Đã chọn: <strong>{selectedGroups.length}</strong> nhóm hợp lệ ({formatNumber(selectedTotalPayment)})
             </span>
@@ -1312,6 +1400,7 @@ export default function DmsInvoiceConsolidationPanel({
                 </th>
                 <th className="px-2 py-2 w-7"></th>
                 <th className="px-2.5 py-2">Công ty quản lý</th>
+                <th className="px-2.5 py-2">Nguồn</th>
                 <th className="px-2.5 py-2">Nhà cung cấp</th>
                 <th className="px-2.5 py-2">Khách hàng / Định danh gom</th>
                 <th className="px-2.5 py-2 text-center">Mã KH gom</th>
@@ -1327,7 +1416,7 @@ export default function DmsInvoiceConsolidationPanel({
             <tbody>
               {loading && (
                 <tr>
-                  <td colSpan={13} className="px-4 py-8 text-center text-xs text-slate-500">
+                  <td colSpan={14} className="px-4 py-8 text-center text-xs text-slate-500">
                     <Loader2 size={18} className="animate-spin inline mr-2 text-sky-600" />
                     Đang tổng hợp và gom nhóm đơn hàng DMS...
                   </td>
@@ -1335,8 +1424,8 @@ export default function DmsInvoiceConsolidationPanel({
               )}
               {!loading && visibleGroups.length === 0 && (
                 <tr>
-                  <td colSpan={13} className="px-4 py-8 text-center text-xs text-slate-500">
-                    Không có đơn hàng DMS nào trong khoảng ngày {fromDate} → {toDate}.
+                  <td colSpan={14} className="px-4 py-8 text-center text-xs text-slate-500">
+                    Không có hóa đơn / lệnh xuất nào trong khoảng ngày {fromDate} → {toDate}.
                   </td>
                 </tr>
               )}
@@ -1412,6 +1501,28 @@ export default function DmsInvoiceConsolidationPanel({
                             </div>
                           ) : (
                             <Badge variant="danger">Chưa gán Công ty QL</Badge>
+                          )}
+                        </td>
+                        <td className="px-2.5 py-2 whitespace-nowrap">
+                          {grp.source_type === "MANUAL_INVOICE" ? (
+                            <div className="flex flex-col gap-0.5">
+                              <span className="inline-flex w-fit items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                Xuất thủ công
+                              </span>
+                              {grp.manual_request_code && (
+                                <span className="font-mono text-[9px] text-slate-500">
+                                  {grp.manual_request_code}
+                                </span>
+                              )}
+                            </div>
+                          ) : grp.source_type === "MANUAL_ORDER" ? (
+                            <span className="inline-flex w-fit items-center rounded border border-violet-300 bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800">
+                              Đơn tự tạo
+                            </span>
+                          ) : (
+                            <span className="inline-flex w-fit items-center rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800">
+                              Đồng bộ DMS
+                            </span>
                           )}
                         </td>
                         <td className="px-2.5 py-2">
@@ -1584,23 +1695,131 @@ export default function DmsInvoiceConsolidationPanel({
                               </span>
                             </div>
                           ) : grp.has_tax_stock_shortage ? (
-                            <span
-                              title={(grp.tax_shortage_reasons || []).join("\n")}
-                              className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
-                            >
-                              <AlertTriangle size={10} /> Chờ xuất (Thiếu tồn thuế)
-                            </span>
+                            <div className="flex flex-col gap-1">
+                              <span
+                                title={(grp.tax_shortage_reasons || []).join("\n")}
+                                className="inline-flex w-fit items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
+                              >
+                                <AlertTriangle size={10} /> Chờ xuất (Thiếu tồn thuế)
+                              </span>
+                              {grp.source_type === "MANUAL_INVOICE" && grp.manual_request_id && (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingManualRequest({
+                                        id: grp.manual_request_id!,
+                                        request_code: grp.manual_request_code || "",
+                                        invoice_date: grp.order_dates?.[0] || fromDate,
+                                        company_id: grp.company_id,
+                                        buyer_customer_code: grp.customer_codes?.[0] || "",
+                                        buyer_name: grp.buyer_name,
+                                        buyer_tax_code: grp.buyer_tax_code,
+                                        buyer_cccd: grp.buyer_citizen_id,
+                                        buyer_address: grp.buyer_address,
+                                        buyer_email: grp.buyer_email,
+                                        payment_method: grp.manual_payment_method || "TM/CK",
+                                        is_retail_no_invoice: Boolean(grp.is_no_invoice_retail),
+                                        note: grp.manual_note || "",
+                                        items: grp.items.map((it) => ({
+                                          item_type: it.is_promo ? "PROMOTION" : "NORMAL",
+                                          product_code: it.product_code,
+                                          product_name: it.product_name,
+                                          unit_name: it.unit_name,
+                                          quantity: it.quantity,
+                                          unit_price: it.unit_price,
+                                          discount_amount: it.discount_amount,
+                                          vat_rate: it.vat_rate,
+                                        })),
+                                      });
+                                      setManualModalOpen(true);
+                                    }}
+                                    className="inline-flex items-center gap-0.5 rounded bg-amber-600 hover:bg-amber-700 px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                                  >
+                                    <Pencil size={9} /> Sửa
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingManualId === grp.manual_request_id}
+                                    onClick={() =>
+                                      void handleDeleteManualRequest(
+                                        grp.manual_request_id!,
+                                        grp.manual_request_code || `#${grp.manual_request_id}`
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-0.5 rounded bg-red-700 hover:bg-red-800 px-1.5 py-0.5 text-[9px] font-semibold text-white disabled:opacity-50"
+                                  >
+                                    <Trash2 size={9} /> Xóa
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           ) : (
-                            <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                              Chờ xuất
-                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                                Chờ xuất
+                              </span>
+                              {grp.source_type === "MANUAL_INVOICE" && grp.manual_request_id && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingManualRequest({
+                                        id: grp.manual_request_id!,
+                                        request_code: grp.manual_request_code || "",
+                                        invoice_date: grp.order_dates?.[0] || fromDate,
+                                        company_id: grp.company_id,
+                                        buyer_customer_code: grp.customer_codes?.[0] || "",
+                                        buyer_name: grp.buyer_name,
+                                        buyer_tax_code: grp.buyer_tax_code,
+                                        buyer_cccd: grp.buyer_citizen_id,
+                                        buyer_address: grp.buyer_address,
+                                        buyer_email: grp.buyer_email,
+                                        payment_method: grp.manual_payment_method || "TM/CK",
+                                        is_retail_no_invoice: Boolean(grp.is_no_invoice_retail),
+                                        note: grp.manual_note || "",
+                                        items: grp.items.map((it) => ({
+                                          item_type: it.is_promo ? "PROMOTION" : "NORMAL",
+                                          product_code: it.product_code,
+                                          product_name: it.product_name,
+                                          unit_name: it.unit_name,
+                                          quantity: it.quantity,
+                                          unit_price: it.unit_price,
+                                          discount_amount: it.discount_amount,
+                                          vat_rate: it.vat_rate,
+                                        })),
+                                      });
+                                      setManualModalOpen(true);
+                                    }}
+                                    className="inline-flex items-center gap-0.5 rounded bg-amber-600 hover:bg-amber-700 px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                                    title="Chỉnh sửa lệnh xuất thủ công"
+                                  >
+                                    <Pencil size={9} /> Sửa
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingManualId === grp.manual_request_id}
+                                    onClick={() =>
+                                      void handleDeleteManualRequest(
+                                        grp.manual_request_id!,
+                                        grp.manual_request_code || `#${grp.manual_request_id}`
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-0.5 rounded bg-red-700 hover:bg-red-800 px-1.5 py-0.5 text-[9px] font-semibold text-white disabled:opacity-50"
+                                    title="Xóa lệnh xuất thủ công"
+                                  >
+                                    <Trash2 size={9} /> Xóa
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           )}
                         </td>
                       </tr>
 
                       {isExpanded && (
                         <tr className="bg-slate-50/90 border-b border-slate-200">
-                          <td colSpan={13} className="px-4 py-3 space-y-2.5">
+                          <td colSpan={14} className="px-4 py-3 space-y-2.5">
                             {(!grp.is_valid || (grp.warnings && grp.warnings.length > 0)) && (
                               <div
                                 className={`grid gap-2.5 ${
@@ -2279,6 +2498,27 @@ export default function DmsInvoiceConsolidationPanel({
             </div>
           </div>
         </div>
+      )}
+      {manualModalOpen && (
+        <CreateManualInvoiceRequestModal
+          distributorId={distributorId}
+          defaultDate={toDate}
+          editRequest={editingManualRequest}
+          onClose={() => {
+            setManualModalOpen(false);
+            setEditingManualRequest(null);
+          }}
+          onSaved={(reqCode, isEdit) => {
+            setManualModalOpen(false);
+            setEditingManualRequest(null);
+            setMessage(
+              isEdit
+                ? `Đã cập nhật lệnh xuất hóa đơn thủ công ${reqCode}.`
+                : `Đã tạo lệnh xuất hóa đơn thủ công ${reqCode}.`
+            );
+            void fetchConsolidation();
+          }}
+        />
       )}
     </div>
   );

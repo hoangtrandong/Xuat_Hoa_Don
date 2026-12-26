@@ -29,6 +29,8 @@ from app.models.multi_tenant_invoice import (
     DistributorSupplierConfig,
     IssuedInvoice,
     IssuedInvoiceItem,
+    ManualInvoiceRequest,
+    ManualInvoiceRequestItem,
     PurchaseInvoice,
     PurchaseInvoiceItem,
     TaxAuthorityCredential,
@@ -5010,6 +5012,257 @@ def delete_purchase_invoice(
     return {"deleted": True, "id": invoice_id}
 
 
+class ManualInvoiceRequestLineIn(BaseModel):
+    item_type: str = Field(default="NORMAL")  # NORMAL | PROMOTION | DISCOUNT | NOTE
+    product_code: str = Field(default="", max_length=100)
+    product_name: str = Field(..., min_length=1, max_length=500)
+    unit_name: str = Field(default="", max_length=60)
+    quantity: float = Field(default=0.0)
+    unit_price: float = Field(default=0.0)
+    discount_amount: float = Field(default=0.0)
+    vat_rate: float = Field(default=8.0)
+
+
+class ManualInvoiceRequestIn(BaseModel):
+    distributor_id: int | None = None
+    invoice_date: date | None = None
+    company_id: int
+    buyer_customer_code: str | None = Field(default="", max_length=60)
+    buyer_name: str = Field(..., min_length=1, max_length=255)
+    buyer_tax_code: str | None = Field(default="", max_length=40)
+    buyer_cccd: str | None = Field(default="", max_length=40)
+    buyer_address: str | None = Field(default="", max_length=500)
+    buyer_email: str | None = Field(default="", max_length=160)
+    payment_method: str = Field(default="TM/CK", max_length=40)
+    is_retail_no_invoice: bool = False
+    note: str | None = Field(default="", max_length=500)
+    lines: list[ManualInvoiceRequestLineIn] = Field(min_length=1)
+
+
+def _generate_manual_invoice_request_code(db: Session, distributor_id: int, inv_date: date) -> str:
+    prefix = f"LXH-{inv_date.strftime('%y%m%d')}-"
+    existing = db.scalars(
+        select(ManualInvoiceRequest.request_code).where(
+            ManualInvoiceRequest.distributor_id == distributor_id,
+            ManualInvoiceRequest.request_code.like(f"{prefix}%"),
+        )
+    ).all()
+    max_seq = 0
+    for code in existing:
+        tail = (code or "")[len(prefix):]
+        if tail.isdigit():
+            max_seq = max(max_seq, int(tail))
+    return f"{prefix}{max_seq + 1:03d}"
+
+
+def _build_manual_invoice_request_items(
+    lines: list[ManualInvoiceRequestLineIn],
+) -> tuple[list[ManualInvoiceRequestItem], float, float, float]:
+    items: list[ManualInvoiceRequestItem] = []
+    tot_before = 0.0
+    tot_vat = 0.0
+    for idx, line in enumerate(lines, start=1):
+        itype = (line.item_type or "NORMAL").strip().upper()
+        if itype not in ("NORMAL", "PROMOTION", "DISCOUNT", "NOTE"):
+            itype = "NORMAL"
+        qty = float(line.quantity or 0.0)
+        price = float(line.unit_price or 0.0)
+        disc = float(line.discount_amount or 0.0)
+        if itype in ("PROMOTION", "NOTE"):
+            amt_before = 0.0
+        elif itype == "DISCOUNT":
+            raw = round(qty * price - disc, 2) if (qty and price) else round(disc, 2)
+            amt_before = -abs(raw)
+        else:
+            amt_before = round(qty * price - disc, 2)
+        vat_r = float(line.vat_rate or 0.0)
+        vat_pct = max(0.0, vat_r) if vat_r > 0 else 0.0
+        vat_amt = round(amt_before * vat_pct / 100.0, 2)
+        tot_amt = round(amt_before + vat_amt, 2)
+        tot_before += amt_before
+        tot_vat += vat_amt
+        items.append(
+            ManualInvoiceRequestItem(
+                line_number=idx,
+                item_type=itype,
+                product_code=(line.product_code or "").strip().upper(),
+                product_name=line.product_name.strip(),
+                unit_name=(line.unit_name or "").strip(),
+                quantity=qty,
+                unit_price=round(price, 2),
+                discount_amount=round(disc, 2),
+                amount_before_tax=amt_before,
+                vat_rate=vat_r,
+                vat_amount=vat_amt,
+                total_amount=tot_amt,
+            )
+        )
+    tot_before = round(tot_before, 2)
+    tot_vat = round(tot_vat, 2)
+    return items, tot_before, tot_vat, round(tot_before + tot_vat, 2)
+
+
+@router.post("/manual-invoice-requests", status_code=201)
+def create_manual_invoice_request(
+    payload: ManualInvoiceRequestIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Tạo mới Lệnh xuất hóa đơn thủ công (không đi qua đơn hàng DMS)."""
+    from app.core.auth import is_admin_or_accountant_user
+    from app.models.customer import Company
+
+    if not is_admin_or_accountant_user(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Quản trị viên hoặc Kế toán mới được tạo lệnh xuất hóa đơn thủ công.",
+        )
+
+    effective_dist_id = _enforce_user_distributor_scope(current_user, payload.distributor_id)
+    if effective_dist_id is None:
+        effective_dist_id = payload.distributor_id or getattr(current_user, "distributor_id", None) or 1
+
+    comp = db.get(Company, payload.company_id)
+    if not comp or not (comp.tax_code or "").strip():
+        raise HTTPException(status_code=400, detail="Công ty xuất hóa đơn không hợp lệ hoặc thiếu MST.")
+
+    buyer_mst = (payload.buyer_tax_code or "").strip()
+    buyer_cccd = (payload.buyer_cccd or "").strip()
+    if buyer_mst and buyer_cccd:
+        raise HTTPException(status_code=400, detail="Chỉ được nhập MST hoặc CCCD người mua, không nhập đồng thời cả hai.")
+
+    inv_date = payload.invoice_date or date.today()
+    req_code = _generate_manual_invoice_request_code(db, effective_dist_id, inv_date)
+    items, amt_before, vat_amt, tot_amt = _build_manual_invoice_request_items(payload.lines)
+    is_retail = bool(payload.is_retail_no_invoice or (not buyer_mst and not buyer_cccd))
+
+    req = ManualInvoiceRequest(
+        distributor_id=effective_dist_id,
+        request_code=req_code,
+        invoice_date=inv_date,
+        company_id=comp.id,
+        seller_tax_code=comp.tax_code.strip(),
+        seller_company_name=(comp.name or comp.short_name or "").strip(),
+        buyer_customer_code=(payload.buyer_customer_code or "").strip() or None,
+        buyer_name=payload.buyer_name.strip(),
+        buyer_tax_code=buyer_mst or None,
+        buyer_cccd=buyer_cccd or None,
+        buyer_address=(payload.buyer_address or "").strip() or None,
+        buyer_email=(payload.buyer_email or "").strip() or None,
+        payment_method=(payload.payment_method or "TM/CK").strip() or "TM/CK",
+        is_retail_no_invoice=is_retail,
+        amount_before_tax=amt_before,
+        vat_amount=vat_amt,
+        total_amount=tot_amt,
+        status="PENDING",
+        note=(payload.note or "").strip() or None,
+        created_by=current_user.username,
+        items=items,
+    )
+    db.add(req)
+    db.commit()
+    db.refresh(req)
+    return {
+        "id": req.id,
+        "request_code": req.request_code,
+        "group_key": f"MANUAL:{req.id}",
+        "total_amount": float(req.total_amount or 0),
+    }
+
+
+@router.put("/manual-invoice-requests/{request_id}")
+def update_manual_invoice_request(
+    request_id: int,
+    payload: ManualInvoiceRequestIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Chỉnh sửa Lệnh xuất hóa đơn thủ công khi đang ở trạng thái Chờ xuất."""
+    from app.core.auth import is_admin_or_accountant_user
+    from app.models.customer import Company
+
+    if not is_admin_or_accountant_user(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Quản trị viên hoặc Kế toán mới được sửa lệnh xuất hóa đơn thủ công.",
+        )
+
+    req = db.scalar(
+        select(ManualInvoiceRequest)
+        .options(selectinload(ManualInvoiceRequest.items))
+        .where(ManualInvoiceRequest.id == request_id)
+    )
+    if not req:
+        raise HTTPException(status_code=404, detail="Không tìm thấy lệnh xuất hóa đơn thủ công.")
+    ensure_entity_in_distributor_scope(current_user, req.distributor_id)
+    if req.status == "EXPORTED":
+        raise HTTPException(status_code=400, detail="Lệnh xuất hóa đơn này đã được xuất HĐĐT, không thể sửa.")
+
+    comp = db.get(Company, payload.company_id)
+    if not comp or not (comp.tax_code or "").strip():
+        raise HTTPException(status_code=400, detail="Công ty xuất hóa đơn không hợp lệ hoặc thiếu MST.")
+
+    buyer_mst = (payload.buyer_tax_code or "").strip()
+    buyer_cccd = (payload.buyer_cccd or "").strip()
+    if buyer_mst and buyer_cccd:
+        raise HTTPException(status_code=400, detail="Chỉ được nhập MST hoặc CCCD người mua, không nhập đồng thời cả hai.")
+
+    items, amt_before, vat_amt, tot_amt = _build_manual_invoice_request_items(payload.lines)
+    req.invoice_date = payload.invoice_date or req.invoice_date
+    req.company_id = comp.id
+    req.seller_tax_code = comp.tax_code.strip()
+    req.seller_company_name = (comp.name or comp.short_name or "").strip()
+    req.buyer_customer_code = (payload.buyer_customer_code or "").strip() or None
+    req.buyer_name = payload.buyer_name.strip()
+    req.buyer_tax_code = buyer_mst or None
+    req.buyer_cccd = buyer_cccd or None
+    req.buyer_address = (payload.buyer_address or "").strip() or None
+    req.buyer_email = (payload.buyer_email or "").strip() or None
+    req.payment_method = (payload.payment_method or "TM/CK").strip() or "TM/CK"
+    req.is_retail_no_invoice = bool(payload.is_retail_no_invoice or (not buyer_mst and not buyer_cccd))
+    req.amount_before_tax = amt_before
+    req.vat_amount = vat_amt
+    req.total_amount = tot_amt
+    req.note = (payload.note or "").strip() or None
+    req.items.clear()
+    db.flush()
+    req.items.extend(items)
+    db.commit()
+    db.refresh(req)
+    return {
+        "id": req.id,
+        "request_code": req.request_code,
+        "group_key": f"MANUAL:{req.id}",
+        "total_amount": float(req.total_amount or 0),
+    }
+
+
+@router.delete("/manual-invoice-requests/{request_id}")
+def delete_manual_invoice_request(
+    request_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Xóa Lệnh xuất hóa đơn thủ công khi chưa phát hành HĐĐT."""
+    from app.core.auth import is_admin_or_accountant_user
+
+    if not is_admin_or_accountant_user(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Quản trị viên hoặc Kế toán mới được xóa lệnh xuất hóa đơn thủ công.",
+        )
+
+    req = db.get(ManualInvoiceRequest, request_id)
+    if not req:
+        raise HTTPException(status_code=404, detail="Không tìm thấy lệnh xuất hóa đơn thủ công.")
+    ensure_entity_in_distributor_scope(current_user, req.distributor_id)
+    if req.status == "EXPORTED":
+        raise HTTPException(status_code=400, detail="Lệnh xuất hóa đơn này đã phát hành HĐĐT, không thể xóa.")
+    db.delete(req)
+    db.commit()
+    return {"deleted": True, "id": request_id}
+
+
 class DmsConsolidationExportRequest(BaseModel):
     from_date: date
     to_date: date
@@ -5369,6 +5622,11 @@ def export_dms_consolidated_invoices_batch(
                     conversion_ratio=str(it.get("conversion_ratio") or "")[:30] or None,
                 )
             )
+        if grp.get("manual_request_id"):
+            mreq_obj = db.get(ManualInvoiceRequest, int(grp["manual_request_id"]))
+            if mreq_obj is not None:
+                mreq_obj.status = "EXPORTED"
+                mreq_obj.issued_invoice_id = inv_rec.id
         exported_group_keys.append(str(grp["group_key"]))
         exported_total_payment += float(grp.get("total_payment") or 0.0)
 
@@ -6466,6 +6724,11 @@ def issue_consolidated_groups_via_intrust(
                         total_amount=line.total_amount,
                     )
                 )
+            if grp.get("manual_request_id"):
+                mreq_obj = db.get(ManualInvoiceRequest, int(grp["manual_request_id"]))
+                if mreq_obj is not None:
+                    mreq_obj.status = "EXPORTED"
+                    mreq_obj.issued_invoice_id = inv.id
             db.commit()
             issued_count += 1
             results.append(

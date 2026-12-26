@@ -15,7 +15,12 @@ import xlrd
 from xlutils.copy import copy as xl_copy
 
 from app.models.customer import Company, Customer, CustomerCompany
-from app.models.multi_tenant_invoice import Distributor, IssuedInvoice
+from app.models.multi_tenant_invoice import (
+    Distributor,
+    IssuedInvoice,
+    ManualInvoiceRequest,
+    ManualInvoiceRequestItem,
+)
 from app.models.product import (
     CqtProductMapping,
     DistributorProduct,
@@ -1560,9 +1565,18 @@ def consolidate_dms_orders_for_invoicing(
 
         require_bank_transfer = round(grp_payment, 2) >= 20_000_000.0
 
+        all_tc_orders = bool(ord_nums) and all(o.upper().startswith("TC-") for o in ord_nums)
+        grp_source_type = "MANUAL_ORDER" if all_tc_orders else "DMS_SYNC"
+        grp_source_label = "Đơn tự tạo" if all_tc_orders else "Đồng bộ DMS"
+
         result_groups.append(
             {
                 "group_key": grp["group_key"],
+                "source_type": grp_source_type,
+                "source_label": grp_source_label,
+                "manual_request_id": None,
+                "manual_request_code": None,
+                "manual_note": None,
                 "is_valid": is_valid,
                 "validation_errors": validation_errors,
                 "warnings": sorted(grp["warnings"]),
@@ -1626,6 +1640,273 @@ def consolidate_dms_orders_for_invoicing(
             }
         )
 
+    # 5b. Nạp các Lệnh xuất hóa đơn thủ công (không qua đơn hàng DMS) vào cùng danh sách chờ xuất
+    manual_requests_count = 0
+    if not supplier_code or not supplier_code.strip():
+        try:
+            mreq_stmt = (
+                select(ManualInvoiceRequest)
+                .options(selectinload(ManualInvoiceRequest.items))
+                .where(
+                    ManualInvoiceRequest.invoice_date >= from_date,
+                    ManualInvoiceRequest.invoice_date <= to_date,
+                    ManualInvoiceRequest.status != "CANCELLED",
+                )
+                .order_by(ManualInvoiceRequest.invoice_date.asc(), ManualInvoiceRequest.id.asc())
+            )
+            if distributor_id is not None:
+                mreq_stmt = mreq_stmt.where(ManualInvoiceRequest.distributor_id == distributor_id)
+            if company_id is not None:
+                mreq_stmt = mreq_stmt.where(ManualInvoiceRequest.company_id == company_id)
+            if exclude_invoiced:
+                mreq_stmt = mreq_stmt.where(ManualInvoiceRequest.status != "EXPORTED")
+            manual_reqs = list(db.scalars(mreq_stmt).all())
+        except Exception:
+            manual_reqs = []
+
+        if manual_reqs:
+            mreq_comp_ids = {int(r.company_id) for r in manual_reqs if r.company_id}
+            mreq_companies = {
+                c.id: c
+                for c in db.scalars(select(Company).where(Company.id.in_(mreq_comp_ids))).all()
+            } if mreq_comp_ids else {}
+            mreq_issued_ids = {int(r.issued_invoice_id) for r in manual_reqs if r.issued_invoice_id}
+            mreq_issued_map = {
+                inv.id: inv
+                for inv in db.scalars(select(IssuedInvoice).where(IssuedInvoice.id.in_(mreq_issued_ids))).all()
+            } if mreq_issued_ids else {}
+
+            for req in manual_reqs:
+                manual_requests_count += 1
+                comp = mreq_companies.get(req.company_id)
+                comp_mst = (req.seller_tax_code or (comp.tax_code if comp else "") or "").strip()
+                comp_code = (comp.code if comp else comp_mst) or ""
+                comp_name = (req.seller_company_name or (comp.name if comp else "") or "").strip()
+                if comp and comp.id not in companies_seen:
+                    companies_seen[comp.id] = {
+                        "id": comp.id,
+                        "code": comp.code,
+                        "name": comp.name,
+                        "tax_code": comp.tax_code or "",
+                    }
+
+                issued_rec = mreq_issued_map.get(req.issued_invoice_id) if req.issued_invoice_id else None
+                if req.status == "EXPORTED" and issued_rec and (issued_rec.status or "").upper() not in ("CANCELLED", "REPLACED"):
+                    m_export_status = "EXPORTED"
+                else:
+                    m_export_status = "PENDING"
+
+                m_validation_errors: list[str] = []
+                m_warnings: list[str] = []
+                m_missing_flags: list[str] = []
+                if not comp_mst:
+                    m_missing_flags.append("COMPANY")
+                    m_validation_errors.append("Chưa chọn Công ty / MST xuất hóa đơn.")
+                if not (req.buyer_name or "").strip():
+                    m_missing_flags.append("CUSTOMER")
+                    m_validation_errors.append("Thiếu tên người mua.")
+                has_mst = bool((req.buyer_tax_code or "").strip())
+                has_cccd = bool((req.buyer_cccd or "").strip())
+                m_is_retail = bool(req.is_retail_no_invoice or (not has_mst and not has_cccd))
+                if not has_mst and not has_cccd and not m_is_retail and not allow_missing_tax_as_retail:
+                    m_missing_flags.append("TAX_OR_CCCD")
+                    m_validation_errors.append("Thiếu MST hoặc CCCD người mua.")
+                if has_mst and has_cccd:
+                    m_missing_flags.append("BOTH_TAX_AND_CCCD")
+                    m_validation_errors.append("Đang có đồng thời cả MST và CCCD người mua.")
+
+                m_is_valid = len(m_validation_errors) == 0
+
+                # Đối chiếu tồn kho thuế theo MST bên bán
+                m_sku_needed: dict[tuple[str, str], float] = defaultdict(float)
+                m_sku_unit: dict[tuple[str, str], str] = {}
+                if m_export_status != "EXPORTED" and comp_mst:
+                    for it in req.items:
+                        if (it.item_type or "NORMAL").upper() in ("DISCOUNT", "NOTE"):
+                            continue
+                        sku_u = (it.product_code or "").strip().upper()
+                        qty_v = float(it.quantity or 0.0)
+                        if sku_u and qty_v > 0:
+                            key = (comp_mst, sku_u)
+                            m_sku_needed[key] += qty_v
+                            m_sku_unit.setdefault(key, it.unit_name or "")
+
+                m_shortage_keys: set[tuple[str, str]] = set()
+                m_shortage_reasons: list[str] = []
+                m_avail_snap: dict[tuple[str, str], float] = {}
+                if m_export_status != "EXPORTED":
+                    for sku_key, total_needed in m_sku_needed.items():
+                        avail_qty = round(float(tax_balance_lookup.get(sku_key, 0.0)), 4)
+                        m_avail_snap[sku_key] = avail_qty
+                        projected_bal = round(avail_qty - total_needed, 4)
+                        if projected_bal < -1e-6:
+                            m_shortage_keys.add(sku_key)
+                            inv_sku_u = sku_key[1]
+                            others = [
+                                f"{x['tax_code']} (+{_fmt_qty(x['balance_qty'])})"
+                                for x in sku_positive_by_mst.get(inv_sku_u, [])
+                                if x["tax_code"] != comp_mst
+                            ]
+                            other_hint = f" | MST khác đang tồn: {', '.join(others[:2])}" if others else ""
+                            reason = (
+                                f"Âm kho thuế MST {comp_mst} - Mã SP xuất HĐ {inv_sku_u}: "
+                                f"tồn khả dụng {_fmt_qty(avail_qty)}, cần xuất {_fmt_qty(total_needed)} "
+                                f"{m_sku_unit.get(sku_key, '')} (thiếu {_fmt_qty(abs(projected_bal))}){other_hint}."
+                            )
+                            m_shortage_reasons.append(reason)
+                            m_warnings.append(reason)
+
+                m_has_shortage = len(m_shortage_keys) > 0
+                if m_is_valid and m_export_status == "PENDING" and not m_has_shortage:
+                    for sku_key, total_needed in m_sku_needed.items():
+                        tax_balance_lookup[sku_key] = round(
+                            tax_balance_lookup.get(sku_key, 0.0) - total_needed, 4
+                        )
+
+                m_items_list: list[dict[str, Any]] = []
+                m_before_tax = 0.0
+                m_vat = 0.0
+                m_payment = 0.0
+                for idx, it in enumerate(req.items, start=1):
+                    itype = (it.item_type or "NORMAL").upper()
+                    is_promo = itype == "PROMOTION"
+                    sku_u = (it.product_code or "").strip().upper()
+                    sku_key = (comp_mst, sku_u)
+                    amt_bt = round(float(it.amount_before_tax or 0.0), 2)
+                    vat_r = float(it.vat_rate or 0.0)
+                    vat_a = round(float(it.vat_amount or 0.0), 2)
+                    tot_a = round(float(it.total_amount or (amt_bt + vat_a)), 2)
+                    m_before_tax += amt_bt
+                    m_vat += vat_a
+                    m_payment += tot_a
+                    is_neg = sku_key in m_shortage_keys
+                    avail_val = m_avail_snap.get(sku_key) if sku_key in m_avail_snap else (
+                        round(float(tax_balance_lookup.get(sku_key, 0.0)), 4) if (comp_mst and sku_u) else None
+                    )
+                    m_items_list.append(
+                        {
+                            "line_number": idx,
+                            "item_type": itype,
+                            "product_code": sku_u,
+                            "source_product_code": sku_u,
+                            "product_name": it.product_name,
+                            "unit_name": it.unit_name or "",
+                            "source_unit": it.unit_name or "",
+                            "conversion_num": 1,
+                            "conversion_den": 1,
+                            "conversion_ratio": "1:1",
+                            "is_converted": False,
+                            "is_promo": is_promo,
+                            "is_registered": True,
+                            "is_missing_info": False,
+                            "is_tax_negative": is_neg,
+                            "will_be_excluded": bool(exclude_shortage_items and is_neg),
+                            "exclude_reason": "Thiếu tồn kho thuế theo MST" if (exclude_shortage_items and is_neg) else None,
+                            "tax_available_qty": avail_val,
+                            "source_quantity": round(float(it.quantity or 0.0), 4),
+                            "quantity": round(float(it.quantity or 0.0), 4),
+                            "unit_price": round(float(it.unit_price or 0.0), 4),
+                            "discount_amount": round(float(it.discount_amount or 0.0), 2),
+                            "amount_before_tax": amt_bt,
+                            "vat_rate": vat_r,
+                            "vat_label": f"{int(vat_r)}%" if vat_r == int(vat_r) else f"{vat_r}%",
+                            "vat_amount": vat_a,
+                            "total_amount": tot_a,
+                            "promo_codes": [],
+                            "promo_names": [],
+                        }
+                    )
+
+                if m_is_valid:
+                    valid_count += 1
+                else:
+                    invalid_count += 1
+                if m_export_status == "EXPORTED":
+                    exported_groups_count += 1
+                else:
+                    pending_groups_count += 1
+                    if m_is_valid and not m_has_shortage:
+                        ready_with_tax_stock_count += 1
+                    elif m_has_shortage:
+                        shortage_pending_count += 1
+
+                grand_before_tax += m_before_tax
+                grand_vat += m_vat
+                grand_payment += m_payment
+
+                m_use_retail_m = bool(m_is_retail)
+                m_ident_type = "TAX_CODE" if has_mst else ("CITIZEN_ID" if has_cccd else "RETAIL")
+                m_ident_val = (req.buyer_tax_code or req.buyer_cccd or req.buyer_customer_code or req.request_code).strip()
+                m_cust_codes = [req.buyer_customer_code] if req.buyer_customer_code else []
+
+                result_groups.append(
+                    {
+                        "group_key": f"MANUAL:{req.id}",
+                        "source_type": "MANUAL_INVOICE",
+                        "source_label": "Xuất thủ công",
+                        "manual_request_id": req.id,
+                        "manual_request_code": req.request_code,
+                        "manual_note": req.note or "",
+                        "manual_payment_method": req.payment_method or "TM/CK",
+                        "is_valid": m_is_valid,
+                        "validation_errors": m_validation_errors,
+                        "warnings": m_warnings,
+                        "missing_flags": m_missing_flags,
+                        "is_no_invoice_retail": m_is_retail,
+                        "use_retail_m_template": m_use_retail_m,
+                        "retail_template_label": "Mẫu M (Bán lẻ)" if m_use_retail_m else None,
+                        "retail_m_config_id": retail_m_cfg.id if (m_use_retail_m and retail_m_cfg) else None,
+                        "retail_m_template_code": (
+                            retail_m_cfg.invoice_template_code
+                            if (m_use_retail_m and retail_m_cfg)
+                            else ("1/001" if m_use_retail_m else None)
+                        ),
+                        "retail_m_series": (
+                            retail_m_cfg.invoice_series
+                            if (m_use_retail_m and retail_m_cfg)
+                            else ("1C26M" if m_use_retail_m else None)
+                        ),
+                        "retail_m_configured": retail_m_cfg is not None,
+                        "eligible_item_count": sum(1 for x in m_items_list if not x["will_be_excluded"]),
+                        "excluded_item_count": sum(1 for x in m_items_list if x["will_be_excluded"]),
+                        "require_bank_transfer": round(m_payment, 2) >= 5_000_000.0,
+                        "export_status": m_export_status,
+                        "export_invoice_id": issued_rec.id if issued_rec else None,
+                        "export_invoice_number": issued_rec.invoice_number if issued_rec else None,
+                        "export_provider": issued_rec.provider if issued_rec else None,
+                        "export_provider_status": issued_rec.provider_status if issued_rec else None,
+                        "export_cancel_reason": None,
+                        "exported_at": issued_rec.created_at.isoformat() if (issued_rec and issued_rec.created_at) else None,
+                        "has_tax_stock_shortage": m_has_shortage,
+                        "tax_shortage_reasons": m_shortage_reasons,
+                        "company_id": req.company_id,
+                        "company_code": comp_code,
+                        "company_invoice_item_mode": "DIRECT",
+                        "allocation_source": "MANUAL",
+                        "company_name": comp_name,
+                        "company_tax_code": comp_mst,
+                        "identity_type": m_ident_type,
+                        "identity_value": m_ident_val,
+                        "buyer_name": req.buyer_name,
+                        "buyer_tax_code": req.buyer_tax_code or "",
+                        "buyer_citizen_id": req.buyer_cccd or "",
+                        "buyer_address": req.buyer_address or "",
+                        "buyer_email": req.buyer_email or "",
+                        "buyer_phone": "",
+                        "customer_codes": m_cust_codes,
+                        "customer_count": len(m_cust_codes),
+                        "order_numbers": [req.request_code],
+                        "order_count": 0,
+                        "order_dates": [req.invoice_date.isoformat()],
+                        "suppliers": ["THỦ CÔNG"],
+                        "item_count": len(m_items_list),
+                        "items": m_items_list,
+                        "subtotal_before_tax": round(m_before_tax, 2),
+                        "vat_amount": round(m_vat, 2),
+                        "total_payment": round(m_payment, 2),
+                    }
+                )
+
     # Sắp xếp: nhóm thiếu thông tin lên trước hoặc sắp theo Công ty quản lý -> giá trị
     result_groups.sort(
         key=lambda g: (
@@ -1635,15 +1916,18 @@ def consolidate_dms_orders_for_invoicing(
         )
     )
 
+    # Đối soát DMS <-> HĐĐT chỉ tính trên các nhóm xuất từ đơn DMS (tách riêng lệnh xuất thủ công)
+    dms_result_groups = [g for g in result_groups if g.get("source_type") != "MANUAL_INVOICE"]
+    dms_before_tax_total = sum(float(g["subtotal_before_tax"]) for g in dms_result_groups)
     inv_sale_qty = sum(
         float(it["quantity"])
-        for g in result_groups
+        for g in dms_result_groups
         for it in g["items"]
         if not it.get("is_promo")
     )
     inv_promo_qty = sum(
         float(it["quantity"])
-        for g in result_groups
+        for g in dms_result_groups
         for it in g["items"]
         if it.get("is_promo")
     )
@@ -1661,7 +1945,7 @@ def consolidate_dms_orders_for_invoicing(
     )
     diff_sale_qty = round(inv_sale_qty - expected_sale_qty, 4)
     diff_promo_qty = round(inv_promo_qty - expected_promo_qty, 4)
-    diff_before_tax = round(grand_before_tax - expected_before_tax, 2)
+    diff_before_tax = round(dms_before_tax_total - expected_before_tax, 2)
     is_reconciled = (
         abs(diff_sale_qty) < 1e-4
         and abs(diff_promo_qty) < 1e-4
@@ -1687,6 +1971,7 @@ def consolidate_dms_orders_for_invoicing(
             "ready_with_tax_stock_groups": ready_with_tax_stock_count,
             "shortage_pending_groups": shortage_pending_count,
             "total_orders": len(total_orders_set),
+            "manual_requests_count": manual_requests_count,
             "total_customers": len(total_customers_set),
             "total_before_tax": round(grand_before_tax, 2),
             "total_vat": round(grand_vat, 2),

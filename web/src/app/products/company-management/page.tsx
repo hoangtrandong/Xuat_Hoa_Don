@@ -1194,18 +1194,18 @@ export default function DmsProductCatalogPage() {
                     className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 text-sky-600 focus:ring-sky-500"
                   />
                 </th>
-                <th className="w-10 px-2 py-2 text-center">STT</th>
-                <th className="px-2.5 py-2">Mã SP DMS</th>
-                <th className="px-2.5 py-2">Tên Sản Phẩm DMS</th>
-                <th className="px-2 py-2 text-center">ĐVT DMS</th>
-                <th className="px-2 py-2 text-center">Quy cách</th>
-                <th className="px-2.5 py-2 text-right">Đơn giá</th>
-                <th className="px-2.5 py-2">SP Xuất Hóa Đơn (Đã gán)</th>
-                <th className="w-20 px-2 py-2 text-center" title="Nhân viên quản lý bán hàng">NV QL</th>
-                <th className="px-2 py-2">Nhà cung cấp</th>
-                <th className="px-2 py-2">Mã Cty QL</th>
-                <th className="px-2.5 py-2">Tên Công ty quản lý</th>
-                <th className="w-24 px-2 py-2 text-center">Thao tác</th>
+                <th className="w-10 px-2 py-2 text-center whitespace-nowrap">STT</th>
+                <th className="px-2.5 py-2 whitespace-nowrap">Mã SP DMS</th>
+                <th className="min-w-[230px] px-2.5 py-2 whitespace-nowrap">Tên Sản Phẩm DMS</th>
+                <th className="px-2 py-2 text-center whitespace-nowrap">ĐVT</th>
+                <th className="px-2 py-2 text-center whitespace-nowrap">Quy cách</th>
+                <th className="px-2.5 py-2 text-right whitespace-nowrap">Đơn giá</th>
+                <th className="px-2.5 py-2 whitespace-nowrap">SP Xuất HĐ</th>
+                <th className="w-20 px-2 py-2 text-center whitespace-nowrap" title="Nhân viên quản lý bán hàng">NV QL</th>
+                <th className="px-2 py-2 whitespace-nowrap">NCC</th>
+                <th className="px-2 py-2 whitespace-nowrap">Mã Cty QL</th>
+                <th className="px-2.5 py-2 whitespace-nowrap">Công ty quản lý</th>
+                <th className="w-24 px-2 py-2 text-center whitespace-nowrap">Thao tác</th>
               </tr>
             </thead>
 
@@ -1255,15 +1255,17 @@ export default function DmsProductCatalogPage() {
                         </span>
                       </td>
 
-                      <td className="px-2.5 py-1.5 font-medium text-slate-800">
-                        {row.distributor_product_name}
+                      <td className="min-w-[230px] max-w-[320px] px-2.5 py-1.5 font-medium text-slate-800">
+                        <div className="line-clamp-2" title={row.distributor_product_name}>
+                          {row.distributor_product_name}
+                        </div>
                       </td>
 
-                      <td className="px-2 py-1.5 text-center text-[10px] font-semibold text-slate-600">
+                      <td className="whitespace-nowrap px-2 py-1.5 text-center text-[10px] font-semibold text-slate-600">
                         {row.unit || "HOP"}
                       </td>
 
-                      <td className="px-2 py-1.5 text-center font-semibold text-slate-700">
+                      <td className="whitespace-nowrap px-2 py-1.5 text-center font-semibold text-slate-700">
                         {spec > 1 ? (
                           <span className="rounded bg-amber-100/80 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
                             {spec}
@@ -1273,7 +1275,7 @@ export default function DmsProductCatalogPage() {
                         )}
                       </td>
 
-                      <td className="whitespace-nowrap px-2.5 py-1.5 text-right font-medium text-slate-700">
+                      <td className="whitespace-nowrap tabular-nums px-2.5 py-1.5 text-right font-medium text-slate-700">
                         {unitPrice > 0 ? (
                           <span className="font-semibold text-slate-900">
                             {Math.abs(unitPrice - Math.round(unitPrice)) < 1e-4
@@ -1285,12 +1287,12 @@ export default function DmsProductCatalogPage() {
                         )}
                       </td>
 
-                      <td className="px-2.5 py-1.5">
+                      <td className="whitespace-nowrap px-2.5 py-1.5">
                         {row.invoice_product_id && row.invoice_product_code ? (
                           <button
                             type="button"
                             onClick={() => openQuickMapModal(row)}
-                            className="group flex max-w-[300px] items-center gap-1.5 rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-left hover:border-emerald-400 hover:bg-emerald-100"
+                            className="group flex max-w-[260px] items-center gap-1.5 rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-left hover:border-emerald-400 hover:bg-emerald-100"
                             title="Bấm để đổi SP xuất hóa đơn"
                           >
                             <span className="shrink-0 font-mono text-[10px] font-bold text-emerald-700">
@@ -1309,9 +1311,10 @@ export default function DmsProductCatalogPage() {
                           <button
                             type="button"
                             onClick={() => openQuickMapModal(row)}
-                            className="inline-flex items-center gap-1 rounded border border-red-300 bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700 hover:bg-red-100"
+                            title="Chưa gán SP xuất hóa đơn — Bấm để gán"
+                            className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-red-300 bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700 hover:bg-red-100"
                           >
-                            <Link2 size={11} /> Chưa gán — Bấm để gán
+                            <Link2 size={11} className="shrink-0" /> Chưa gán
                           </button>
                         )}
                       </td>

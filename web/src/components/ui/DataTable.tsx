@@ -215,8 +215,8 @@ export default function DataTable<T>({
                   key={`${col.key}-${colIndex}`}
                   style={col.width ? { width: col.width, minWidth: col.width, maxWidth: col.width } : undefined}
                   className={cn(
-                    compact ? "px-3 py-2 text-[10px] font-semibold text-slate-600 uppercase align-middle" : "px-4 py-3 text-xs font-semibold text-gray-500 uppercase align-middle",
-                    fitColumns ? "whitespace-nowrap overflow-hidden text-ellipsis tracking-normal" : "tracking-wide",
+                    compact ? "px-3 py-2 text-[10px] font-semibold text-slate-600 uppercase align-middle whitespace-nowrap" : "px-4 py-3 text-xs font-semibold text-gray-500 uppercase align-middle whitespace-nowrap",
+                    fitColumns ? "overflow-hidden text-ellipsis tracking-normal" : "tracking-wide",
                     col.align === "right" ? "text-right" : col.align === "center" ? "text-center" : "text-left",
                     col.sortable && "cursor-pointer hover:text-gray-700 select-none"
                   )}

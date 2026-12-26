@@ -733,7 +733,7 @@ export default function CustomersPage() {
         render: (value) => {
           const code = String(value ?? "");
           return (
-            <span className="font-mono" title={code}>
+            <span className="font-mono whitespace-nowrap" title={code}>
               {formatCustomerCode(code)}
             </span>
           );
@@ -744,7 +744,9 @@ export default function CustomersPage() {
         title: "Tên khách hàng",
         sortable: true,
         render: (_, row) => (
-          <p className="font-medium text-gray-900">{row.name}</p>
+          <p className="min-w-[190px] max-w-[260px] font-medium text-gray-900 line-clamp-2" title={row.name}>
+            {row.name}
+          </p>
         ),
       },
       {
@@ -755,7 +757,7 @@ export default function CustomersPage() {
           const fullAddress = [row.address, row.district].filter(Boolean).join(", ");
           return fullAddress ? (
             <span
-              className="block max-w-[260px] text-xs text-gray-700 line-clamp-2"
+              className="block min-w-[220px] max-w-[300px] text-xs text-gray-700 line-clamp-2"
               title={fullAddress}
             >
               {fullAddress}
@@ -771,7 +773,7 @@ export default function CustomersPage() {
         sortable: true,
         render: (val) =>
           val ? (
-            <span className="font-mono text-xs font-semibold text-gray-700">{String(val)}</span>
+            <span className="font-mono text-xs font-semibold text-gray-700 whitespace-nowrap">{String(val)}</span>
           ) : (
             <span className="text-gray-400">—</span>
           ),
@@ -782,20 +784,32 @@ export default function CustomersPage() {
         sortable: true,
         render: (val) =>
           val ? (
-            <span className="font-medium text-gray-800">{String(val)}</span>
+            <span className="font-medium text-gray-800 whitespace-nowrap">{String(val)}</span>
           ) : (
             <span className="text-gray-400">—</span>
           ),
       },
-      { key: "citizenId", title: "CCCD", sortable: true },
-      { key: "taxCode", title: "Mã số thuế", sortable: true },
+      {
+        key: "citizenId",
+        title: "CCCD",
+        sortable: true,
+        render: (val) =>
+          val ? <span className="font-mono whitespace-nowrap">{String(val)}</span> : <span className="text-gray-400">—</span>,
+      },
+      {
+        key: "taxCode",
+        title: "Mã số thuế",
+        sortable: true,
+        render: (val) =>
+          val ? <span className="font-mono whitespace-nowrap">{String(val)}</span> : <span className="text-gray-400">—</span>,
+      },
       {
         key: "storeName",
         title: "Cửa hàng",
         sortable: true,
         render: (_, row) =>
           row.storeCode ? (
-            <div>
+            <div className="whitespace-nowrap">
               <p className="text-gray-800 font-medium">{row.storeName}</p>
               <p className="text-xs text-gray-400">{row.storeCode}</p>
             </div>
@@ -952,6 +966,7 @@ export default function CustomersPage() {
       <DataTable
         data={filtered}
         columns={columns}
+        compact
         selectable
         selectAllAcrossPages
         selectedKeys={selectedRowKeys}

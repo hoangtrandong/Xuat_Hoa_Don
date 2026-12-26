@@ -1029,7 +1029,7 @@ export default function DeliveryOrdersPage() {
                   <UserCheck size={13} />
                   Gán NVGH ({selectedRecords.length})
                   {unassignedSelectedDOs.length > 0 && (
-                    <span className="rounded bg-amber-300 px-1 py-0.2 text-[10px] font-bold text-slate-900">
+                    <span className="rounded border border-amber-300/50 bg-slate-950/40 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 whitespace-nowrap">
                       {unassignedSelectedDOs.length} chưa gán
                     </span>
                   )}
@@ -2467,8 +2467,8 @@ export default function DeliveryOrdersPage() {
       )}
       {/* Sticky Bulk Action Bar */}
       {selectedRecords.length > 0 && (
-        <div className="fixed bottom-4 left-1/2 z-40 flex max-w-[95vw] -translate-x-1/2 flex-wrap items-center gap-3 rounded-lg border border-slate-700 bg-[#14263d] px-4 py-2.5 text-xs text-white shadow-2xl">
-          <div className="flex flex-wrap items-center gap-2.5">
+        <div className="fixed bottom-4 left-1/2 z-40 flex w-max max-w-[96vw] -translate-x-1/2 items-center gap-3 overflow-x-auto rounded-lg border border-slate-600/80 bg-[#14263d] px-3.5 py-2 text-xs text-white shadow-2xl">
+          <div className="flex shrink-0 items-center gap-2.5 whitespace-nowrap">
             <span className="rounded bg-sky-500/20 px-2 py-0.5 font-bold text-sky-300">
               Đã chọn {selectedRecords.length} DO
             </span>
@@ -2496,8 +2496,8 @@ export default function DeliveryOrdersPage() {
               </strong>
             </span>
           </div>
-          <div className="h-4 w-px bg-slate-600" />
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="h-4 w-px shrink-0 bg-slate-600" />
+          <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
             {selectedRecords.length >= 2 && (
               <button
                 type="button"
@@ -2524,7 +2524,7 @@ export default function DeliveryOrdersPage() {
                   <UserCheck size={13} />
                   Gán NVGH ({selectedRecords.length})
                   {unassignedSelectedDOs.length > 0 && (
-                    <span className="rounded bg-amber-300 px-1 py-0.2 text-[10px] font-bold text-slate-900">
+                    <span className="rounded border border-amber-300/50 bg-slate-950/40 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 whitespace-nowrap">
                       {unassignedSelectedDOs.length} chưa gán
                     </span>
                   )}

@@ -260,10 +260,25 @@ def compute_tax_inventory_by_mst(
 
     cqt_sku_to_ip: dict[str, InvoiceProduct] = {}
     cqt_mst_sku_to_ip: dict[tuple[str, str], InvoiceProduct] = {}
+    # Tỷ lệ quy đổi chuẩn SAP MARM: khóa theo (mst, cqt_sku, norm_unit) và (cqt_sku, norm_unit)
+    cqt_conv_by_mst_sku_unit: dict[tuple[str, str, str], tuple[int, int]] = {}
+    cqt_conv_by_sku_unit: dict[tuple[str, str], tuple[int, int]] = {}
+    cqt_conv_by_mst_sku_any: dict[tuple[str, str], tuple[int, int]] = {}
+    cqt_conv_by_sku_any: dict[str, tuple[int, int]] = {}
+
+    def _norm_u(val: str | None) -> str:
+        return (val or "").strip().lower()
 
     # Ưu tiên đọc từ bảng chuẩn Phase 3: cqt_product_mappings
-    for m_mst, m_sku, m_ip_id in db.execute(
-        select(Company.tax_code, CqtProductMapping.cqt_sku, CqtProductMapping.invoice_product_id)
+    for m_mst, m_sku, m_ip_id, m_unit, m_cnum, m_cden in db.execute(
+        select(
+            Company.tax_code,
+            CqtProductMapping.cqt_sku,
+            CqtProductMapping.invoice_product_id,
+            CqtProductMapping.cqt_unit,
+            CqtProductMapping.conversion_num,
+            CqtProductMapping.conversion_den,
+        )
         .outerjoin(Company, Company.id == CqtProductMapping.company_id)
         .where(CqtProductMapping.invoice_product_id.is_not(None))
     ).all():
@@ -273,6 +288,18 @@ def compute_tax_inventory_by_mst(
             if clean_mst:
                 cqt_mst_sku_to_ip[(clean_mst, clean_sku)] = ip_by_id[m_ip_id]
             cqt_sku_to_ip.setdefault(clean_sku, ip_by_id[m_ip_id])
+            cn = max(1, int(m_cnum or 1))
+            cd = max(1, int(m_cden or 1))
+            if cn != cd:
+                mu = _norm_u(m_unit)
+                if mu:
+                    if clean_mst:
+                        cqt_conv_by_mst_sku_unit[(clean_mst, clean_sku, mu)] = (cn, cd)
+                    cqt_conv_by_sku_unit.setdefault((clean_sku, mu), (cn, cd))
+                else:
+                    if clean_mst:
+                        cqt_conv_by_mst_sku_any[(clean_mst, clean_sku)] = (cn, cd)
+                    cqt_conv_by_sku_any.setdefault(clean_sku, (cn, cd))
 
     # Fallback bổ sung từ bảng legacy products + product_companies (đảm bảo không sót dữ liệu)
     for p_sku, p_ip_id in db.execute(
@@ -281,8 +308,14 @@ def compute_tax_inventory_by_mst(
         if p_sku and p_ip_id in ip_by_id:
             cqt_sku_to_ip.setdefault(p_sku.strip().upper(), ip_by_id[p_ip_id])
 
-    for pc_mst, p_sku, pc_ip_id in db.execute(
-        select(Company.tax_code, Product.sku, ProductCompany.invoice_product_id)
+    for pc_mst, p_sku, pc_ip_id, pc_cnum, pc_cden in db.execute(
+        select(
+            Company.tax_code,
+            Product.sku,
+            ProductCompany.invoice_product_id,
+            ProductCompany.conversion_num,
+            ProductCompany.conversion_den,
+        )
         .join(Product, Product.id == ProductCompany.product_id)
         .join(Company, Company.id == ProductCompany.company_id)
         .where(ProductCompany.invoice_product_id.is_not(None))
@@ -291,6 +324,33 @@ def compute_tax_inventory_by_mst(
         clean_sku = (p_sku or "").strip().upper()
         if clean_mst and clean_sku and pc_ip_id in ip_by_id:
             cqt_mst_sku_to_ip.setdefault((clean_mst, clean_sku), ip_by_id[pc_ip_id])
+            cn = max(1, int(pc_cnum or 1))
+            cd = max(1, int(pc_cden or 1))
+            if cn != cd:
+                cqt_conv_by_mst_sku_any.setdefault((clean_mst, clean_sku), (cn, cd))
+                cqt_conv_by_sku_any.setdefault(clean_sku, (cn, cd))
+
+    def _resolve_cqt_input_conversion(
+        mst: str,
+        raw_sku: str,
+        line_unit_raw: str | None,
+        ip: InvoiceProduct | None,
+    ) -> tuple[int, int, bool]:
+        """Trả về (conversion_num, conversion_den, is_converted) cho từng dòng hóa đơn mua vào CQT.
+        Nếu ĐVT trên dòng hóa đơn đã trùng ĐVT nhỏ nhất của SP XHĐ -> luôn trả (1, 1, False) để không nhân nhầm."""
+        line_u = _norm_u(line_unit_raw)
+        base_u = _norm_u(ip.unit_name if ip else None)
+        if not line_u or (base_u and line_u == base_u):
+            return 1, 1, False
+        ratio = (
+            cqt_conv_by_mst_sku_unit.get((mst, raw_sku, line_u))
+            or cqt_conv_by_sku_unit.get((raw_sku, line_u))
+            or cqt_conv_by_mst_sku_any.get((mst, raw_sku))
+            or cqt_conv_by_sku_any.get(raw_sku)
+        )
+        if ratio and ratio[0] != ratio[1] and ratio[1] > 0:
+            return ratio[0], ratio[1], True
+        return 1, 1, False
 
     dms_sku_to_ip: dict[str, InvoiceProduct] = {}
     dp_ip_stmt = select(DistributorProduct.distributor_sku, DistributorProduct.invoice_product_id).where(
@@ -390,6 +450,8 @@ def compute_tax_inventory_by_mst(
                 "official_output_qty": ZERO,
                 "draft_output_qty": ZERO,
                 "adjustment_qty": ZERO,
+                "has_cqt_conversion": False,
+                "has_unconverted_unit_mismatch": False,
             }
             ledger[key] = rec
         else:
@@ -506,6 +568,11 @@ def compute_tax_inventory_by_mst(
 
                 qty_dec = _to_dec(qty_raw)
                 amt_dec = _to_dec(amt_raw)
+                c_num, c_den, is_cqt_converted = _resolve_cqt_input_conversion(
+                    mst, raw_sku, u_name, ip
+                )
+                if is_cqt_converted:
+                    qty_dec = qty_dec * Decimal(c_num) / Decimal(c_den)
                 rec = _get_or_init_rec(
                     mst,
                     sku,
@@ -514,6 +581,13 @@ def compute_tax_inventory_by_mst(
                     ip=ip,
                     raw_cqt_sku=raw_sku,
                 )
+                if is_cqt_converted:
+                    rec["has_cqt_conversion"] = True
+                else:
+                    base_u = _norm_u(ip.unit_name if ip else None)
+                    line_u = _norm_u(u_name)
+                    if base_u and line_u and line_u != base_u:
+                        rec["has_unconverted_unit_mismatch"] = True
 
                 # Tách riêng Hàng khuyến mãi (TChat = 2 theo NĐ 123) để KHÔNG làm loãng đơn giá BQGQ TK 156
                 if item_nature == 2:
@@ -1019,8 +1093,10 @@ def compute_tax_inventory_by_mst(
                 grp["vat_rates_seen"].add(float(pvat))
             if (rec["unit_name"] or "").strip():
                 grp["raw_units_seen"].add(rec["unit_name"].strip().lower())
-            if conv_factor > 1:
+            if conv_factor > 1 or rec.get("has_cqt_conversion"):
                 grp["has_conversion"] = True
+            if rec.get("has_unconverted_unit_mismatch"):
+                grp["has_unconverted_unit_mismatch"] = True
             if grp["vat_rate"] is None and pvat is not None:
                 grp["vat_rate"] = pvat
             if not grp["product_name"] and npp_name:
@@ -1204,7 +1280,9 @@ def compute_tax_inventory_by_mst(
             )
             inv_code_display = inv_codes_sorted[0] if inv_codes_sorted else npp_code
             has_vat_mismatch = len(grp["vat_rates_seen"]) > 1
-            has_unit_mismatch = len(grp["raw_units_seen"]) > 1 and not grp["has_conversion"]
+            has_unit_mismatch = bool(grp.get("has_unconverted_unit_mismatch")) or (
+                len(grp["raw_units_seen"]) > 1 and not grp["has_conversion"]
+            )
             rows.append(
                 {
                     "tax_code": display_tax_code,
@@ -3194,4 +3272,303 @@ def list_monthly_tax_inventory_snapshots(
             "total_closing_amount": round(total_closing_amt, 2),
         },
         "items": items,
+    }
+
+
+def _is_carton_unit_label(unit_name: str | None) -> bool:
+    u = (unit_name or "").strip().lower()
+    return u in {"thùng", "thung", "thg", "carton", "ctn", "box", "case"}
+
+
+def list_cqt_unit_mismatches(
+    db: Session,
+    *,
+    distributor_id: int | None = None,
+    include_configured: bool = False,
+) -> list[dict[str, Any]]:
+    """Quét hóa đơn mua vào CQT để phát hiện các cặp (SKU CQT, ĐVT CQT) khác với ĐVT nhỏ nhất
+    của Sản phẩm XHĐ (VD: CQT là Thùng/Lốc/Bịch, SP XHĐ là Chai/Gói/Hộp) để kế toán khai báo
+    hệ số quy đổi chuẩn SAP (1 [ĐVT CQT] = num/den [ĐVT XHĐ])."""
+    ip_stmt = select(InvoiceProduct)
+    if distributor_id is not None:
+        ip_stmt = ip_stmt.where(
+            (InvoiceProduct.distributor_id == distributor_id)
+            | (InvoiceProduct.distributor_id.is_(None))
+        )
+    ip_by_id: dict[int, InvoiceProduct] = {}
+    ip_by_code: dict[str, InvoiceProduct] = {}
+    for ip in db.scalars(ip_stmt).all():
+        ip_by_id[ip.id] = ip
+        cu = (ip.code or "").strip().upper()
+        if cu and (cu not in ip_by_code or (distributor_id is not None and ip.distributor_id == distributor_id)):
+            ip_by_code[cu] = ip
+
+    comp_by_mst: dict[str, tuple[int, str]] = {}
+    comp_stmt = select(Company.id, Company.tax_code, Company.short_name, Company.name)
+    if distributor_id is not None:
+        comp_stmt = comp_stmt.where(Company.distributor_id == distributor_id)
+    for cid, mst_raw, short_n, full_n in db.execute(comp_stmt).all():
+        mst = (mst_raw or "").strip()
+        if mst:
+            comp_by_mst[mst] = (int(cid), (short_n or full_n or mst).strip())
+
+    # Nạp gợi ý boxes_per_carton từ DistributorProduct theo invoice_product_id
+    bpc_by_ip_id: dict[int, int] = {}
+    dp_stmt = select(
+        DistributorProduct.invoice_product_id,
+        DistributorProduct.boxes_per_carton,
+    ).where(
+        DistributorProduct.invoice_product_id.is_not(None),
+        DistributorProduct.boxes_per_carton > 1,
+    )
+    if distributor_id is not None:
+        dp_stmt = dp_stmt.where(
+            (DistributorProduct.distributor_id == distributor_id)
+            | (DistributorProduct.distributor_id.is_(None))
+        )
+    for ip_id, bpc in db.execute(dp_stmt).all():
+        if ip_id and bpc and int(bpc) > 1:
+            bpc_by_ip_id.setdefault(int(ip_id), int(bpc))
+
+    # Nạp cqt_product_mappings hiện tại
+    cqt_mst_sku_to_ip: dict[tuple[str, str], InvoiceProduct] = {}
+    cqt_sku_to_ip: dict[str, InvoiceProduct] = {}
+    conv_by_mst_sku_unit: dict[tuple[str, str, str], tuple[int, int, int]] = {}
+    conv_by_sku_unit: dict[tuple[str, str], tuple[int, int, int]] = {}
+    conv_by_mst_sku_any: dict[tuple[str, str], tuple[int, int, int]] = {}
+    conv_by_sku_any: dict[str, tuple[int, int, int]] = {}
+
+    for m_id, m_mst, m_sku, m_ip_id, m_unit, m_num, m_den in db.execute(
+        select(
+            CqtProductMapping.id,
+            Company.tax_code,
+            CqtProductMapping.cqt_sku,
+            CqtProductMapping.invoice_product_id,
+            CqtProductMapping.cqt_unit,
+            CqtProductMapping.conversion_num,
+            CqtProductMapping.conversion_den,
+        )
+        .outerjoin(Company, Company.id == CqtProductMapping.company_id)
+        .where(CqtProductMapping.invoice_product_id.is_not(None))
+    ).all():
+        sku_u = (m_sku or "").strip().upper()
+        mst_u = (m_mst or "").strip()
+        if not sku_u or m_ip_id not in ip_by_id:
+            continue
+        if mst_u:
+            cqt_mst_sku_to_ip[(mst_u, sku_u)] = ip_by_id[m_ip_id]
+        cqt_sku_to_ip.setdefault(sku_u, ip_by_id[m_ip_id])
+        cn = max(1, int(m_num or 1))
+        cd = max(1, int(m_den or 1))
+        mu = (m_unit or "").strip().lower()
+        if mu:
+            if mst_u:
+                conv_by_mst_sku_unit[(mst_u, sku_u, mu)] = (int(m_id), cn, cd)
+            conv_by_sku_unit.setdefault((sku_u, mu), (int(m_id), cn, cd))
+        else:
+            if mst_u:
+                conv_by_mst_sku_any[(mst_u, sku_u)] = (int(m_id), cn, cd)
+            conv_by_sku_any.setdefault(sku_u, (int(m_id), cn, cd))
+
+    # Quét các hóa đơn mua vào CQT hiệu lực
+    hdr_stmt = (
+        select(
+            PurchaseInvoice.id,
+            PurchaseInvoice.seller_tax_code,
+            PurchaseInvoice.invoice_number,
+            PurchaseInvoice.replaced_invoice_number,
+            PurchaseInvoice.raw_metadata,
+            PurchaseInvoice.buyer_tax_code,
+            PurchaseInvoice.buyer_name,
+            PurchaseInvoice.distributor_id,
+            PurchaseInvoice.invoice_date,
+            PurchaseInvoice.xml_downloaded,
+            TaxAuthorityCredential.username,
+            PurchaseInvoice.amount_before_tax,
+            PurchaseInvoice.total_amount,
+        )
+        .outerjoin(
+            TaxAuthorityCredential,
+            PurchaseInvoice.tax_credential_id == TaxAuthorityCredential.id,
+        )
+    )
+    if distributor_id is not None:
+        hdr_stmt = hdr_stmt.where(PurchaseInvoice.distributor_id == distributor_id)
+    headers = list(db.execute(hdr_stmt).all())
+    excluded_ids = _build_excluded_purchase_invoice_ids(headers)
+
+    mst_by_inv_id: dict[int, str] = {}
+    for row in headers:
+        inv_id = row[0]
+        if inv_id in excluded_ids:
+            continue
+        mst = (row[5] or row[10] or "").strip()
+        if mst:
+            mst_by_inv_id[inv_id] = mst
+
+    if not mst_by_inv_id:
+        return []
+
+    grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
+    valid_ids = list(mst_by_inv_id.keys())
+    for i in range(0, len(valid_ids), 500):
+        batch = valid_ids[i : i + 500]
+        for inv_id, item_nature, p_code, p_name, u_name, qty_raw in db.execute(
+            select(
+                PurchaseInvoiceItem.purchase_invoice_id,
+                PurchaseInvoiceItem.item_nature,
+                PurchaseInvoiceItem.product_code,
+                PurchaseInvoiceItem.product_name,
+                PurchaseInvoiceItem.unit_name,
+                PurchaseInvoiceItem.quantity,
+            ).where(PurchaseInvoiceItem.purchase_invoice_id.in_(batch))
+        ).all():
+            if item_nature in NON_STOCK_ITEM_NATURES:
+                continue
+            raw_sku = (p_code or "").strip().upper()
+            clean_unit = (u_name or "").strip()
+            if not raw_sku or not clean_unit:
+                continue
+            mst = mst_by_inv_id[inv_id]
+            ip = (
+                cqt_mst_sku_to_ip.get((mst, raw_sku))
+                or ip_by_code.get(raw_sku)
+                or cqt_sku_to_ip.get(raw_sku)
+            )
+            if ip is None or not (ip.unit_name or "").strip():
+                continue
+            base_u = ip.unit_name.strip().lower()
+            line_u = clean_unit.lower()
+            if line_u == base_u:
+                continue
+
+            conv_info = (
+                conv_by_mst_sku_unit.get((mst, raw_sku, line_u))
+                or conv_by_sku_unit.get((raw_sku, line_u))
+                or conv_by_mst_sku_any.get((mst, raw_sku))
+                or conv_by_sku_any.get(raw_sku)
+            )
+            mapping_id = conv_info[0] if conv_info else None
+            c_num = conv_info[1] if conv_info else 1
+            c_den = conv_info[2] if conv_info else 1
+            is_configured = c_num != c_den
+            if is_configured and not include_configured:
+                continue
+
+            key = (mst, raw_sku, line_u)
+            entry = grouped.get(key)
+            if entry is None:
+                comp_info = comp_by_mst.get(mst)
+                suggested_num = bpc_by_ip_id.get(ip.id) if _is_carton_unit_label(clean_unit) else None
+                entry = {
+                    "mapping_id": mapping_id,
+                    "company_id": comp_info[0] if comp_info else None,
+                    "tax_code": mst,
+                    "company_name": comp_info[1] if comp_info else f"MST {mst}",
+                    "cqt_sku": raw_sku,
+                    "cqt_name": (p_name or raw_sku).strip(),
+                    "cqt_unit": clean_unit,
+                    "invoice_product_id": ip.id,
+                    "invoice_product_code": ip.code,
+                    "invoice_product_name": ip.name,
+                    "invoice_product_unit": ip.unit_name,
+                    "conversion_num": c_num,
+                    "conversion_den": c_den,
+                    "is_configured": is_configured,
+                    "suggested_num": suggested_num,
+                    "invoice_ids": set(),
+                    "total_raw_qty": ZERO,
+                }
+                grouped[key] = entry
+            entry["invoice_ids"].add(inv_id)
+            entry["total_raw_qty"] += _to_dec(qty_raw)
+
+    result = [
+        {
+            "mapping_id": e["mapping_id"],
+            "company_id": e["company_id"],
+            "tax_code": e["tax_code"],
+            "company_name": e["company_name"],
+            "cqt_sku": e["cqt_sku"],
+            "cqt_name": e["cqt_name"],
+            "cqt_unit": e["cqt_unit"],
+            "invoice_product_id": e["invoice_product_id"],
+            "invoice_product_code": e["invoice_product_code"],
+            "invoice_product_name": e["invoice_product_name"],
+            "invoice_product_unit": e["invoice_product_unit"],
+            "conversion_num": e["conversion_num"],
+            "conversion_den": e["conversion_den"],
+            "is_configured": e["is_configured"],
+            "suggested_num": e["suggested_num"],
+            "invoice_count": len(e["invoice_ids"]),
+            "total_raw_qty": _q_qty(e["total_raw_qty"]),
+        }
+        for e in grouped.values()
+    ]
+    result.sort(key=lambda x: (x["is_configured"], -x["invoice_count"], x["cqt_sku"]))
+    return result
+
+
+def upsert_cqt_unit_conversion(
+    db: Session,
+    *,
+    cqt_sku: str,
+    cqt_unit: str,
+    conversion_num: int,
+    conversion_den: int = 1,
+    company_id: int | None = None,
+    distributor_id: int | None = None,
+    invoice_product_id: int | None = None,
+    cqt_name: str | None = None,
+) -> dict[str, Any]:
+    """Lưu hệ số quy đổi ĐVT CQT -> ĐVT nhỏ nhất SP XHĐ vào cqt_product_mappings (chuẩn SAP MARM)."""
+    from app.services.cqt_mapping_sync import upsert_cqt_mapping
+
+    clean_sku = (cqt_sku or "").strip().upper()
+    clean_unit = (cqt_unit or "").strip()
+    if not clean_sku:
+        raise ValueError("Mã SKU CQT không được để trống.")
+    if not clean_unit:
+        raise ValueError("Đơn vị tính CQT không được để trống.")
+    cn = max(1, int(conversion_num))
+    cd = max(1, int(conversion_den))
+
+    row = upsert_cqt_mapping(
+        db,
+        cqt_sku=clean_sku,
+        company_id=company_id,
+        distributor_id=distributor_id,
+        cqt_name=cqt_name,
+        cqt_unit=clean_unit,
+        invoice_product_id=invoice_product_id,
+        conversion_num=cn,
+        conversion_den=cd,
+    )
+    if row is None:
+        raise ValueError("Không thể lưu cấu hình quy đổi ĐVT CQT.")
+
+    # Đồng bộ sang ProductCompany cũ (nếu có) để nhất quán 2 chiều
+    if company_id is not None:
+        prod = db.scalar(select(Product).where(func.upper(func.trim(Product.sku)) == clean_sku))
+        if prod is not None:
+            pc = db.scalar(
+                select(ProductCompany).where(
+                    ProductCompany.product_id == prod.id,
+                    ProductCompany.company_id == company_id,
+                )
+            )
+            if pc is not None:
+                pc.conversion_num = cn
+                pc.conversion_den = cd
+
+    db.commit()
+    db.refresh(row)
+    return {
+        "mapping_id": row.id,
+        "company_id": row.company_id,
+        "cqt_sku": row.cqt_sku,
+        "cqt_unit": row.cqt_unit,
+        "invoice_product_id": row.invoice_product_id,
+        "conversion_num": row.conversion_num,
+        "conversion_den": row.conversion_den,
     }

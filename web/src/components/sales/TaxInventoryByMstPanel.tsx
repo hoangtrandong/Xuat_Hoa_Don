@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
 import { formatNumber, formatVND } from "@/lib/format";
+import CqtUnitConversionAlert from "@/components/sales/CqtUnitConversionAlert";
 
 interface MstBreakdownItem {
   tax_code: string;
@@ -890,6 +891,11 @@ export default function TaxInventoryByMstPanel({ distributorId }: { distributorI
           </div>
         </div>
       )}
+
+      {/* Cảnh báo & khai báo nhanh quy đổi ĐVT CQT (Thùng/Lốc/Bịch -> ĐVT nhỏ nhất SP XHĐ) */}
+      <div className="px-3 pt-2 empty:hidden">
+        <CqtUnitConversionAlert distributorId={distributorId} onChanged={() => void load()} />
+      </div>
 
       {/* Thống kê tổng quan (5 thẻ KPI click được) */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2 border-b border-slate-200 px-3 py-2.5 bg-slate-50/70">

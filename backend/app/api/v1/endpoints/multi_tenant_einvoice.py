@@ -3274,6 +3274,61 @@ def map_unmapped_tax_purchase_item(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+class CqtUnitConversionIn(BaseModel):
+    cqt_sku: str = Field(..., min_length=1, max_length=100)
+    cqt_unit: str = Field(..., min_length=1, max_length=60)
+    conversion_num: int = Field(..., ge=1, le=100000)
+    conversion_den: int = Field(default=1, ge=1, le=100000)
+    company_id: int | None = None
+    invoice_product_id: int | None = None
+    cqt_name: str | None = None
+
+
+@router.get("/tax-inventory/cqt-unit-mismatches")
+def get_cqt_unit_mismatches(
+    distributor_id: int | None = Query(default=None),
+    include_configured: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    """Liệt kê các cặp (SKU CQT, ĐVT CQT) lệch ĐVT so với ĐVT nhỏ nhất SP XHĐ cần khai báo hệ số quy đổi."""
+    from app.services.tax_inventory_service import list_cqt_unit_mismatches
+
+    effective_dist_id = _enforce_user_distributor_scope(current_user, distributor_id)
+    return list_cqt_unit_mismatches(
+        db,
+        distributor_id=effective_dist_id,
+        include_configured=include_configured,
+    )
+
+
+@router.put("/tax-inventory/cqt-unit-conversion")
+def save_cqt_unit_conversion(
+    payload: CqtUnitConversionIn,
+    distributor_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Lưu hệ số quy đổi ĐVT CQT -> ĐVT nhỏ nhất SP XHĐ (VD: 1 Thùng = 24 Chai)."""
+    from app.services.tax_inventory_service import upsert_cqt_unit_conversion
+
+    effective_dist_id = _enforce_user_distributor_scope(current_user, distributor_id)
+    try:
+        return upsert_cqt_unit_conversion(
+            db,
+            cqt_sku=payload.cqt_sku,
+            cqt_unit=payload.cqt_unit,
+            conversion_num=payload.conversion_num,
+            conversion_den=payload.conversion_den,
+            company_id=payload.company_id,
+            distributor_id=effective_dist_id,
+            invoice_product_id=payload.invoice_product_id,
+            cqt_name=payload.cqt_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/issued/{invoice_id}/adjust-or-replace")
 def adjust_or_replace_issued_invoice(
     invoice_id: int,

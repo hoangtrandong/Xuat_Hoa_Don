@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
+import { useDistributorContext } from "@/lib/distributor-context";
 import { formatCustomerCode, formatNumber, formatVNDFull, splitCartons } from "@/lib/format";
 import {
   CUSTOMER_TYPE_LABELS,
@@ -86,6 +87,7 @@ export default function MobileOrderWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const session = useAuthSession();
+  const { effectiveDistributorId, effectiveDistributor } = useDistributorContext();
 
   const editOrderNumber = searchParams.get("edit")?.trim() || null;
   const preselectedCustomerCode = searchParams.get("customer")?.trim() || null;
@@ -155,7 +157,11 @@ export default function MobileOrderWorkspace() {
       setLoading(true);
       setLoadError("");
       try {
-        const cacheKey = `${session.distributorCode || "default"}:${session.username || "guest"}`;
+        const distScopeKey =
+          effectiveDistributorId != null
+            ? `dist-${effectiveDistributorId}`
+            : session.distributorCode || "all";
+        const cacheKey = `${distScopeKey}:${session.username || "guest"}`;
         const cached = reloadTick === 0 ? getCachedMasterData(cacheKey) : null;
 
         let loadedCustomers: MobileCustomer[] = cached?.customers ?? [];
@@ -457,6 +463,7 @@ export default function MobileOrderWorkspace() {
     preselectedCustomerCode,
     session.username,
     session.distributorCode,
+    effectiveDistributorId,
     reloadTick,
   ]);
 
@@ -1286,18 +1293,37 @@ export default function MobileOrderWorkspace() {
             {filteredCustomers.length === 0 ? (
               <div className="p-10 text-center text-slate-500">
                 <UserCheck size={32} className="mx-auto mb-2 text-slate-300" />
-                <p className="text-sm font-medium">Không tìm thấy khách hàng phù hợp.</p>
-                {(customerQuery || selectedRouteFilter !== "ALL") && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCustomerQuery("");
-                      setSelectedRouteFilter("ALL");
-                    }}
-                    className="mt-2 text-xs font-semibold text-sky-600 underline"
-                  >
-                    Xóa bộ lọc
-                  </button>
+                <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                  {customers.length === 0
+                    ? `Chưa có khách hàng trong danh mục${effectiveDistributor?.name ? ` của ${effectiveDistributor.name}` : ""}.`
+                    : "Không tìm thấy khách hàng phù hợp."}
+                </p>
+                {customers.length === 0 ? (
+                  <div className="mt-3 flex flex-col items-center gap-2">
+                    <p className="max-w-xs text-xs text-slate-400">
+                      Hãy chọn Nhà phân phối khác ở thanh phía trên hoặc thêm/nhập danh mục khách hàng trước khi lên đơn.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setReloadTick((t) => t + 1)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white active:scale-95"
+                    >
+                      <RefreshCw size={13} /> Tải lại danh sách
+                    </button>
+                  </div>
+                ) : (
+                  (customerQuery || selectedRouteFilter !== "ALL") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomerQuery("");
+                        setSelectedRouteFilter("ALL");
+                      }}
+                      className="mt-2 text-xs font-semibold text-sky-600 underline"
+                    >
+                      Xóa bộ lọc
+                    </button>
+                  )
                 )}
               </div>
             ) : (

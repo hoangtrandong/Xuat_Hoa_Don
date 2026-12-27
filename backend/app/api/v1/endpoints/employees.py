@@ -12,7 +12,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.auth import ensure_entity_in_distributor_scope, get_current_user, resolve_distributor_scope
+from app.core.auth import (
+    ensure_entity_in_distributor_scope,
+    get_current_user,
+    require_screen_write_permission,
+    resolve_distributor_scope,
+)
 from app.crud import employee as crud
 from app.crud.user import create_user, update_user
 from app.models.employee import Employee as EmployeeModel
@@ -28,7 +33,11 @@ from app.schemas.employee import (
 from app.schemas.debt_ledger import EmployeeDebtLimitChangeOut
 from app.schemas.user import UserCreate, UserUpdate
 
-router = APIRouter(prefix="/employees", tags=["employees"])
+router = APIRouter(
+    prefix="/employees",
+    tags=["employees"],
+    dependencies=[Depends(require_screen_write_permission("employees.list"))],
+)
 
 EMPLOYEE_HEADER_ALIASES = {
     "Mã nhân viên": "code",

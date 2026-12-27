@@ -25,6 +25,7 @@ import { API_URL, apiFetch } from "@/lib/api";
 import { formatNumber } from "@/lib/format";
 import { downloadExcel } from "@/lib/excel";
 import { useDistributorContext } from "@/lib/distributor-context";
+import { usePermission } from "@/lib/permissions";
 import CqtUnitConversionAlert from "@/components/sales/CqtUnitConversionAlert";
 
 const inputCls =
@@ -72,6 +73,9 @@ function formatVatLabel(vat: number | null): string {
 }
 
 export default function InvoiceProductsPage() {
+  const { can } = usePermission();
+  const canCreateIp = can("products.invoice", "create");
+  const canDeleteIp = can("products.invoice", "delete");
   const { effectiveDistributorId: activeDistributorId } = useDistributorContext();
   const [rows, setRows] = useState<InvoiceProductRow[]>([]);
   const [companies, setCompanies] = useState<CompanyOption[]>([]);
@@ -505,6 +509,7 @@ export default function InvoiceProductsPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          {canCreateIp && (
           <button
             type="button"
             onClick={openCreateModal}
@@ -512,6 +517,7 @@ export default function InvoiceProductsPage() {
           >
             <Plus size={13} /> Thêm mới
           </button>
+          )}
           <button
             type="button"
             onClick={handleDownloadTemplate}
@@ -762,6 +768,7 @@ export default function InvoiceProductsPage() {
                         >
                           <Pencil size={13} />
                         </button>
+                        {canDeleteIp && (
                         <button
                           type="button"
                           onClick={() => setDeletingRow(row)}
@@ -770,6 +777,7 @@ export default function InvoiceProductsPage() {
                         >
                           <Trash2 size={13} />
                         </button>
+                        )}
                       </div>
                     </td>
                   </tr>

@@ -10,6 +10,7 @@ from typing import List
 from app.core.auth import (
     ensure_entity_in_distributor_scope,
     get_current_user,
+    require_screen_write_permission,
     resolve_distributor_scope,
 )
 from app.core.database import get_db
@@ -19,7 +20,11 @@ from app.models.customer import Company as CompanyModel
 from app.models.product import ProductCompany as ProductCompanyModel
 from app.models.user import User
 
-router = APIRouter(prefix="/companies", tags=["companies"])
+router = APIRouter(
+    prefix="/companies",
+    tags=["companies"],
+    dependencies=[Depends(require_screen_write_permission("customers.companies"))],
+)
 
 
 COMPANY_HEADER_ALIASES = {

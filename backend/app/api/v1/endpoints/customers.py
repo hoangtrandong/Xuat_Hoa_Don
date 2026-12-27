@@ -14,6 +14,7 @@ from app.core.auth import (
     ensure_entity_in_distributor_scope,
     get_current_user,
     require_admin_or_accountant,
+    require_screen_write_permission,
     resolve_distributor_scope,
     resolve_staff_order_scope_codes,
 )
@@ -31,7 +32,11 @@ from app.models.customer import (
 from app.models.multi_tenant_invoice import Distributor
 from app.models.user import User
 
-router = APIRouter(prefix="/customers", tags=["customers"])
+router = APIRouter(
+    prefix="/customers",
+    tags=["customers"],
+    dependencies=[Depends(require_screen_write_permission("customers.list"))],
+)
 
 
 CUSTOMER_HEADER_ALIASES = {

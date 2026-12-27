@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { API_URL, apiFetch } from "@/lib/api";
 import { downloadExcel } from "@/lib/excel";
 import { useDistributorContext } from "@/lib/distributor-context";
+import { usePermission } from "@/lib/permissions";
 
 const customerTypes = ["Đại lý", "Cửa hàng", "Nhà phân phối", "HORECA"];
 
@@ -123,6 +124,8 @@ function mapApiCustomer(row: Record<string, unknown>): Customer {
 }
 
 export default function CustomersPage() {
+  const { can } = usePermission();
+  const canCreateCustomer = can("customers.list", "create");
   const router = useRouter();
   const {
     distributors,
@@ -896,6 +899,7 @@ export default function CustomersPage() {
             >
               <Download size={16} />Tải Excel
             </button>
+            {canCreateCustomer && (
             <button
               onClick={openCreate}
               className="flex items-center gap-2 bg-sky-600 hover:bg-sky-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors"
@@ -903,6 +907,7 @@ export default function CustomersPage() {
               <Plus size={16} />
               Thêm khách hàng
             </button>
+            )}
           </div>
         }
       />

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.auth import (
     ensure_entity_in_distributor_scope,
     get_current_user,
+    require_screen_write_permission,
     resolve_distributor_scope,
 )
 from app.core.database import get_db
@@ -25,7 +26,11 @@ from app.schemas.dms_non_invoice_product import (
     DmsOrderProductCandidate,
 )
 
-router = APIRouter(prefix="/dms-non-invoice-products", tags=["dms-non-invoice-products"])
+router = APIRouter(
+    prefix="/dms-non-invoice-products",
+    tags=["dms-non-invoice-products"],
+    dependencies=[Depends(require_screen_write_permission("products.dms_non_invoice"))],
+)
 
 
 def _normalize_code(raw: str) -> str:

@@ -23,7 +23,7 @@ from dotenv import dotenv_values
 from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.orm import Session, joinedload, selectinload
 from app.api.v1.endpoints.promotions import promotion_matches_customer
-from app.core.auth import get_current_user, resolve_user_employee
+from app.core.auth import get_current_user, require_permission, resolve_user_employee
 from app.core.config import settings
 from app.core.database import get_db
 from app.services.vinamilk_sales_summary import build_sales_summary
@@ -5365,7 +5365,7 @@ def revert_partial_delivery_settle(
     return _revert_partial_delivery_settle(db=db, order_number=order_number, actor=actor)
 
 
-@router.post("/vinamilk-orders/split")
+@router.post("/vinamilk-orders/split", dependencies=[Depends(require_permission("sales.orders.update", "Tách đơn hàng"))])
 def split_vinamilk_order(
     payload: SplitOrderRequest,
     db: Session = Depends(get_db),
@@ -5894,7 +5894,7 @@ def _full_order_variance(
     }
 
 
-@router.post("/vinamilk-orders/full-order-variance")
+@router.post("/vinamilk-orders/full-order-variance", dependencies=[Depends(require_permission("sales.orders.update", "Trả Âm/Dương nguyên đơn"))])
 def full_order_variance_endpoint(
     payload: FullOrderVarianceRequest,
     db: Session = Depends(get_db),
@@ -6023,7 +6023,7 @@ def list_open_negative_variance_orders(
     }
 
 
-@router.post("/vinamilk-orders/reverse-variance")
+@router.post("/vinamilk-orders/reverse-variance", dependencies=[Depends(require_permission("sales.stock_variance.delete", "Hủy/Đảo phiếu Âm-Dương"))])
 def reverse_variance_order_endpoint(
     payload: ReverseVarianceRequest,
     db: Session = Depends(get_db),
@@ -6337,7 +6337,7 @@ class VarianceDebtSettlementReverseIn(BaseModel):
     reason: str = Field(..., min_length=3, max_length=300)
 
 
-@router.post("/vinamilk-orders/variance-settlements", status_code=201)
+@router.post("/vinamilk-orders/variance-settlements", status_code=201, dependencies=[Depends(require_permission("sales.stock_variance.create", "Chuyển công nợ Âm-Dương"))])
 def create_variance_debt_settlement(
     payload: VarianceDebtSettlementCreateIn,
     db: Session = Depends(get_db),
@@ -6465,7 +6465,7 @@ def create_variance_debt_settlement(
     }
 
 
-@router.post("/vinamilk-orders/variance-settlements/{settlement_id}/reverse")
+@router.post("/vinamilk-orders/variance-settlements/{settlement_id}/reverse", dependencies=[Depends(require_permission("sales.stock_variance.delete", "Đảo bút toán chuyển công nợ"))])
 def reverse_variance_debt_settlement(
     settlement_id: int,
     payload: VarianceDebtSettlementReverseIn,
@@ -6627,7 +6627,7 @@ def reject_vinamilk_split_order_request(
     )
 
 
-@router.post("/vinamilk-orders/merge")
+@router.post("/vinamilk-orders/merge", dependencies=[Depends(require_permission("sales.orders.update", "Gộp đơn hàng"))])
 def merge_vinamilk_orders(
     payload: MergeOrdersRequest,
     db: Session = Depends(get_db),
@@ -7461,7 +7461,7 @@ def _delete_manual_order(db: Session, order_number: str) -> dict[str, Any]:
     return {"deleted_order_number": target, "deleted_lines": result.rowcount}
 
 
-@router.post("/vinamilk-orders/manual", status_code=201)
+@router.post("/vinamilk-orders/manual", status_code=201, dependencies=[Depends(require_permission("sales.orders.create", "Tạo đơn hàng thủ công"))])
 def create_manual_order(
     payload: ManualOrderRequest,
     db: Session = Depends(get_db),
@@ -7500,7 +7500,7 @@ def get_manual_order(
     return _get_manual_order_detail(db, order_number)
 
 
-@router.put("/vinamilk-orders/manual/{order_number}")
+@router.put("/vinamilk-orders/manual/{order_number}", dependencies=[Depends(require_permission("sales.orders.update", "Sửa đơn hàng thủ công"))])
 def update_manual_order(
     order_number: str,
     payload: ManualOrderRequest,
@@ -7630,7 +7630,7 @@ def _bulk_delete_orders(db: Session, payload: BulkDeleteOrdersRequest) -> dict[s
     }
 
 
-@router.post("/vinamilk-orders/bulk-delete")
+@router.post("/vinamilk-orders/bulk-delete", dependencies=[Depends(require_permission("sales.orders.delete", "Xóa đơn hàng"))])
 def bulk_delete_orders(
     payload: BulkDeleteOrdersRequest,
     db: Session = Depends(get_db),
@@ -7653,7 +7653,7 @@ def bulk_delete_orders(
     return _bulk_delete_orders(db, payload)
 
 
-@router.delete("/vinamilk-orders/manual/{order_number}")
+@router.delete("/vinamilk-orders/manual/{order_number}", dependencies=[Depends(require_permission("sales.orders.delete", "Xóa đơn hàng thủ công"))])
 def delete_manual_order(
     order_number: str,
     db: Session = Depends(get_db),

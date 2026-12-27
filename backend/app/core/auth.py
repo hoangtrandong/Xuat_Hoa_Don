@@ -494,3 +494,28 @@ def require_permission(permission_code: str, action_label: str | None = None):
             )
         return current_user
     return _dep
+
+
+def require_screen_write_permission(screen_key: str):
+    """Router-level dependency: kiểm tra quyền create/update/delete theo HTTP method (GET/HEAD/OPTIONS được phép đọc)."""
+    def _dep(request: Request, current_user: User = Depends(get_current_user)) -> User:
+        method = request.method.upper()
+        if method in ("GET", "HEAD", "OPTIONS"):
+            return current_user
+        path_lower = (request.url.path or "").lower()
+        if method == "DELETE" or path_lower.endswith("/bulk-delete") or "/delete" in path_lower:
+            action = "delete"
+        elif method in ("PUT", "PATCH") or "/bulk-assign" in path_lower or "/bulk-cancel" in path_lower:
+            action = "update"
+        elif method == "POST":
+            action = "create"
+        else:
+            return current_user
+        code = f"{screen_key}.{action}"
+        if not user_has_permission(current_user, code):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Bạn không có quyền '{code}' để thực hiện thao tác này.",
+            )
+        return current_user
+    return _dep

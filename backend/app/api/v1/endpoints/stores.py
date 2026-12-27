@@ -13,6 +13,7 @@ from app.core.auth import (
     ensure_entity_in_distributor_scope,
     get_current_user,
     require_admin_or_accountant,
+    require_screen_write_permission,
     resolve_distributor_scope,
 )
 from app.core.database import get_db
@@ -22,7 +23,11 @@ from app.models.customer import Store as StoreModel
 from app.models.multi_tenant_invoice import Distributor
 from app.models.user import User
 
-router = APIRouter(prefix="/stores", tags=["stores"])
+router = APIRouter(
+    prefix="/stores",
+    tags=["stores"],
+    dependencies=[Depends(require_screen_write_permission("customers.stores"))],
+)
 
 
 STORE_HEADER_ALIASES = {

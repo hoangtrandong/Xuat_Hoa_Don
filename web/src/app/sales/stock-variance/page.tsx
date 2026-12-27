@@ -26,6 +26,7 @@ import FullOrderVarianceModal, {
 } from "@/components/sales/FullOrderVarianceModal";
 import { API_URL, apiFetch } from "@/lib/api";
 import { formatNumber } from "@/lib/format";
+import { usePermission } from "@/lib/permissions";
 
 interface VarianceSkuRow {
   product_code: string;
@@ -108,6 +109,9 @@ function toLocalISODate(d: Date): string {
 }
 
 export default function SalesStockVariancePage() {
+  const { can } = usePermission();
+  const canCreateSettlement = can("sales.stock_variance", "create");
+  const canDeleteSettlement = can("sales.stock_variance", "delete");
   const [data, setData] = useState<VarianceSummaryResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedEmp, setSelectedEmp] = useState<string>("ALL");
@@ -613,7 +617,7 @@ export default function SalesStockVariancePage() {
                         )}
                       </td>
                       <td className="px-3 py-2 text-right">
-                        {s.status === "POSTED" && (
+                        {s.status === "POSTED" && canDeleteSettlement && (
                           <button
                             type="button"
                             disabled={reversingId === s.id}
@@ -700,6 +704,7 @@ export default function SalesStockVariancePage() {
                         {formatNumber(emp.remaining_variance_amount ?? emp.net_variance_amount)}
                       </strong>
                     </span>
+                    {canCreateSettlement && (
                     <span
                       role="button"
                       tabIndex={0}
@@ -719,6 +724,7 @@ export default function SalesStockVariancePage() {
                     >
                       <ArrowRightLeft size={10} /> Chuyển Công nợ NV
                     </span>
+                    )}
                   </div>
                 </button>
 

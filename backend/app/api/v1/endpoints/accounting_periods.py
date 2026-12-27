@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.auth import (
     get_current_user,
     require_admin_or_accountant,
+    require_screen_write_permission,
     require_super_admin,
     resolve_distributor_scope,
 )
@@ -15,7 +16,11 @@ from app.core.database import get_db
 from app.models.user import User
 from app.services import accounting_period_service as svc
 
-router = APIRouter(prefix="/accounting-periods", tags=["accounting-periods"])
+router = APIRouter(
+    prefix="/accounting-periods",
+    tags=["accounting-periods"],
+    dependencies=[Depends(require_screen_write_permission("einvoice.periods"))],
+)
 
 
 class LockPeriodPayload(BaseModel):

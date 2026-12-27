@@ -30,6 +30,7 @@ import { API_URL, apiFetch } from "@/lib/api";
 import { downloadExcel } from "@/lib/excel";
 import { formatNumber } from "@/lib/format";
 import AuthenticatedDownloadLink from "@/components/ui/AuthenticatedDownloadLink";
+import { usePermission } from "@/lib/permissions";
 
 const inputCls =
   "w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:bg-slate-100";
@@ -63,6 +64,10 @@ type EmployeeRow = {
 };
 
 export default function EmployeesPage() {
+  const { can } = usePermission();
+  const canCreateEmp = can("employees.list", "create");
+  const canUpdateEmp = can("employees.list", "update");
+  const canDeleteEmp = can("employees.list", "delete");
   const [rows, setRows] = useState<EmployeeRow[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
@@ -608,6 +613,7 @@ export default function EmployeesPage() {
               Đồng bộ TK = Mã NV
             </button>
 
+            {canCreateEmp && (
             <button
               type="button"
               onClick={openCreateModal}
@@ -616,6 +622,7 @@ export default function EmployeesPage() {
               <Plus size={13} />
               Thêm nhân viên
             </button>
+            )}
 
             <AuthenticatedDownloadLink
               href={`${API_URL}/employees/template`}
@@ -902,6 +909,7 @@ export default function EmployeesPage() {
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="inline-flex items-center gap-1">
+                          {canUpdateEmp && (
                           <button
                             type="button"
                             onClick={() => openAccountModal(row)}
@@ -914,6 +922,8 @@ export default function EmployeesPage() {
                           >
                             <KeyRound size={13} />
                           </button>
+                          )}
+                          {canUpdateEmp && (
                           <button
                             type="button"
                             onClick={() => openEditModal(row)}
@@ -922,6 +932,8 @@ export default function EmployeesPage() {
                           >
                             <Pencil size={13} />
                           </button>
+                          )}
+                          {canDeleteEmp && (
                           <button
                             type="button"
                             onClick={() => {
@@ -933,6 +945,7 @@ export default function EmployeesPage() {
                           >
                             <Trash2 size={13} />
                           </button>
+                          )}
                         </div>
                       </td>
                     </tr>

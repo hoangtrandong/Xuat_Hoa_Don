@@ -12,6 +12,9 @@ const DISTRIBUTOR_CODE_KEY = "dms-distributor-code";
 const DISTRIBUTOR_NAME_KEY = "dms-distributor-name";
 const DISTRIBUTOR_TAX_CODE_KEY = "dms-distributor-tax-code";
 const IS_SUPER_ADMIN_KEY = "dms-is-super-admin";
+const IS_ADMIN_KEY = "dms-is-admin";
+const ROLES_KEY = "dms-roles";
+const PERMISSIONS_KEY = "dms-permissions";
 const MUST_CHANGE_PASSWORD_KEY = "dms-must-change-password";
 const SERVER_SNAPSHOT = "server";
 
@@ -25,6 +28,10 @@ export interface AuthSnapshot {
   distributorName: string;
   distributorTaxCode: string;
   isSuperAdmin: boolean;
+  isAdmin: boolean;
+  roles: string[];
+  permissions: string[];
+  permissionsLoaded: boolean;
   mustChangePassword: boolean;
 }
 
@@ -35,6 +42,9 @@ export interface SaveAuthSessionExtras {
   distributorName?: string | null;
   distributorTaxCode?: string | null;
   isSuperAdmin?: boolean;
+  isAdmin?: boolean;
+  roles?: string[];
+  permissions?: string[];
   mustChangePassword?: boolean;
 }
 
@@ -43,10 +53,22 @@ function readStorageItem(key: string): string | null {
   return window.sessionStorage.getItem(key) ?? window.localStorage.getItem(key);
 }
 
+function readJsonArray(key: string): string[] | null {
+  const raw = readStorageItem(key);
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 function getSnapshot(): string {
   if (typeof window === "undefined") return SERVER_SNAPSHOT;
   const rawDistId = readStorageItem(DISTRIBUTOR_ID_KEY);
   const parsedDistId = rawDistId ? Number(rawDistId) : null;
+  const perms = readJsonArray(PERMISSIONS_KEY);
   return JSON.stringify({
     ready: true,
     token: readStorageItem(ACCESS_TOKEN_KEY),
@@ -57,6 +79,10 @@ function getSnapshot(): string {
     distributorName: readStorageItem(DISTRIBUTOR_NAME_KEY) || "",
     distributorTaxCode: readStorageItem(DISTRIBUTOR_TAX_CODE_KEY) || "",
     isSuperAdmin: readStorageItem(IS_SUPER_ADMIN_KEY) === "true",
+    isAdmin: readStorageItem(IS_ADMIN_KEY) === "true",
+    roles: readJsonArray(ROLES_KEY) || [],
+    permissions: perms || [],
+    permissionsLoaded: perms !== null,
     mustChangePassword: readStorageItem(MUST_CHANGE_PASSWORD_KEY) === "true",
   });
 }
@@ -87,6 +113,10 @@ export function useAuthSession(): AuthSnapshot {
         distributorName: "",
         distributorTaxCode: "",
         isSuperAdmin: false,
+        isAdmin: false,
+        roles: [],
+        permissions: [],
+        permissionsLoaded: false,
         mustChangePassword: false,
       }
     : (JSON.parse(snapshot) as AuthSnapshot);
@@ -137,6 +167,18 @@ export function saveAuthSession(
           extras.isSuperAdmin ? "true" : "false",
         );
       }
+      if (extras.isAdmin !== undefined) {
+        storage.setItem(
+          IS_ADMIN_KEY,
+          extras.isAdmin ? "true" : "false",
+        );
+      }
+      if (extras.roles !== undefined) {
+        storage.setItem(ROLES_KEY, JSON.stringify(extras.roles));
+      }
+      if (extras.permissions !== undefined) {
+        storage.setItem(PERMISSIONS_KEY, JSON.stringify(extras.permissions));
+      }
       if (extras.mustChangePassword !== undefined) {
         storage.setItem(
           MUST_CHANGE_PASSWORD_KEY,
@@ -158,6 +200,9 @@ export function clearAuthSession(expired = false): void {
     DISTRIBUTOR_NAME_KEY,
     DISTRIBUTOR_TAX_CODE_KEY,
     IS_SUPER_ADMIN_KEY,
+    IS_ADMIN_KEY,
+    ROLES_KEY,
+    PERMISSIONS_KEY,
     MUST_CHANGE_PASSWORD_KEY,
   ];
   for (const storage of [window.sessionStorage, window.localStorage]) {

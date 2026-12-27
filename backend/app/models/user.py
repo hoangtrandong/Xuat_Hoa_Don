@@ -48,8 +48,12 @@ class Role(Base):
     __tablename__ = "roles"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(50), unique=True)
+    name: Mapped[str] = mapped_column(String(80), index=True)
     description: Mapped[str | None] = mapped_column(String(255))
+    distributor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("distributors.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    is_system: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     users: Mapped[List["User"]] = relationship(secondary=user_roles, back_populates="roles")
     permissions: Mapped[List["Permission"]] = relationship(secondary=role_permissions, back_populates="roles")

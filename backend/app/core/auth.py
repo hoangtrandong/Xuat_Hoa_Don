@@ -459,3 +459,38 @@ def resolve_user_employee(db: Session, user: User):
     if not username:
         return None
     return db.scalar(select(Employee).where(func.upper(Employee.code) == username.upper()))
+
+
+def user_has_permission(user: User | None, permission_code: str) -> bool:
+    """Kiểm tra tài khoản có quyền `<screen_key>.<action>` (admin/super_admin mặc định toàn quyền)."""
+    if user is None:
+        return False
+    if is_super_admin_user(user):
+        return True
+    if (getattr(user, "username", None) or "").strip().lower() == "admin":
+        return True
+    roles = getattr(user, "roles", None) or []
+    role_names = {(getattr(r, "name", None) or "").strip().lower() for r in roles if r and r.name}
+    if "admin" in role_names:
+        return True
+    granted = {
+        perm.code
+        for role in roles
+        if role
+        for perm in (getattr(role, "permissions", None) or [])
+        if getattr(perm, "code", None)
+    }
+    return permission_code in granted
+
+
+def require_permission(permission_code: str, action_label: str | None = None):
+    """FastAPI dependency kiểm tra quyền `<screen_key>.<action>` cho endpoint."""
+    def _dep(current_user: User = Depends(get_current_user)) -> User:
+        if not user_has_permission(current_user, permission_code):
+            label = action_label or permission_code
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Bạn không có quyền '{label}' để thực hiện thao tác này.",
+            )
+        return current_user
+    return _dep

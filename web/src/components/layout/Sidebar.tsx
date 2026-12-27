@@ -11,6 +11,7 @@ import {
   Store, Building2, ArrowRightLeft, FileCheck2, Smartphone, Ban,
 } from "lucide-react";
 import { menuItems, MenuItem } from "@/lib/menu";
+import { usePermission } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 
 const iconMap: Record<string, React.ElementType> = {
@@ -111,6 +112,18 @@ interface SidebarProps {
 
 export default function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
+  const { canView } = usePermission();
+
+  const visibleMenuItems = menuItems
+    .map((item) => {
+      if (item.children && item.children.length > 0) {
+        const visibleChildren = item.children.filter((c) => canView(c.screenKey));
+        if (visibleChildren.length === 0) return null;
+        return { ...item, children: visibleChildren };
+      }
+      return canView(item.screenKey) ? item : null;
+    })
+    .filter((item): item is MenuItem => item !== null);
 
   const sidebarContent = (
     <div
@@ -146,7 +159,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
 
       {/* Nav */}
       <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-        {menuItems.map((item) => (
+        {visibleMenuItems.map((item) => (
           <NavItem key={item.key} item={item} collapsed={collapsed} />
         ))}
       </nav>

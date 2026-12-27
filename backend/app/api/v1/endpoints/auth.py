@@ -186,21 +186,31 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
 
 
 def _serialize_me(current_user: User, db: Session) -> dict:
+    from app.core.permissions import ALL_PERMISSION_CODES, ensure_default_roles_seeded
+
+    # Đảm bảo các nhóm hệ thống mặc định đã có đủ bộ quyền màn hình
+    if any(r and not r.permissions for r in (current_user.roles or [])):
+        ensure_default_roles_seeded(db)
+        db.refresh(current_user)
+
     role_names = [role.name for role in (current_user.roles or []) if role and role.name]
-    permissions = sorted(
-        {
-            perm.code
-            for role in (current_user.roles or [])
-            if role
-            for perm in (role.permissions or [])
-            if perm and perm.code
-        }
-    )
     is_admin = (
         (current_user.username or "").strip().lower() == "admin"
         or any(r.strip().lower() == "admin" for r in role_names)
     )
     is_super_admin = is_super_admin_user(current_user)
+    if is_admin or is_super_admin:
+        permissions = list(ALL_PERMISSION_CODES)
+    else:
+        permissions = sorted(
+            {
+                perm.code
+                for role in (current_user.roles or [])
+                if role
+                for perm in (role.permissions or [])
+                if perm and perm.code
+            }
+        )
     employee = resolve_user_employee(db, current_user)
     dist = current_user.distributor
     last_login = db.scalar(

@@ -8,8 +8,33 @@ class RoleResponse(BaseModel):
     id: int
     name: str
     description: Optional[str] = None
+    distributor_id: Optional[int] = None
+    is_system: bool = False
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class RoleDetailResponse(RoleResponse):
+    permissions: List[str] = Field(default_factory=list)
+    member_count: int = 0
+    member_ids: List[int] = Field(default_factory=list)
+
+
+class RoleCreateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: Optional[str] = Field(default=None, max_length=255)
+    permission_codes: List[str] = Field(default_factory=list)
+    clone_from_role_id: Optional[int] = None
+
+
+class RoleUpdateIn(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    description: Optional[str] = Field(default=None, max_length=255)
+    permission_codes: Optional[List[str]] = None
+
+
+class RoleMembersUpdateIn(BaseModel):
+    user_ids: List[int] = Field(default_factory=list)
 
 
 class UserCreate(BaseModel):

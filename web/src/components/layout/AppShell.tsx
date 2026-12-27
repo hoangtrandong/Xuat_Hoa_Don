@@ -1,8 +1,9 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CheckCircle2, Loader2, LockKeyhole, Moon, Smartphone, Sun } from "lucide-react";
+import { CheckCircle2, Loader2, LockKeyhole, Moon, ShieldAlert, Smartphone, Sun } from "lucide-react";
 import Sidebar from "@/components/layout/Sidebar";
 import Header from "@/components/layout/Header";
 import { DistributorProvider, useDistributorContext } from "@/lib/distributor-context";
@@ -14,18 +15,50 @@ import {
   saveAuthSession,
   useAuthSession,
 } from "@/lib/auth-session";
+import { usePermission } from "@/lib/permissions";
 
 const inputCls =
   "w-full min-w-0 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:bg-slate-100";
 
 function ScopedMain({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
   const { effectiveDistributorId } = useDistributorContext();
+  const { canAccessPath, firstAllowedHref } = usePermission();
+  const allowed = canAccessPath(pathname);
+
   return (
     <main
       key={effectiveDistributorId ?? "ALL"}
       className="flex-1 overflow-y-auto p-4 lg:p-6"
     >
-      {children}
+      {allowed ? (
+        children
+      ) : (
+        <div className="mx-auto mt-12 max-w-md border border-slate-400 bg-white shadow-lg">
+          <div className="bg-[#14263d] px-3 py-2 text-white flex items-center gap-2">
+            <ShieldAlert size={17} className="text-red-500" />
+            <span className="text-xs font-bold uppercase tracking-wide">
+              Không có quyền truy cập (403)
+            </span>
+          </div>
+          <div className="px-4 py-5 text-xs text-slate-700 space-y-2">
+            <p className="font-semibold text-slate-900">
+              Tài khoản của bạn chưa được cấp quyền xem màn hình này.
+            </p>
+            <p className="text-slate-500">
+              Vui lòng liên hệ Quản trị viên để bổ sung quyền trong mục <b>Phân quyền Nhóm NV</b>.
+            </p>
+          </div>
+          <div className="border-t border-slate-300 bg-slate-100 px-3 py-2 flex items-center justify-end">
+            <Link
+              href={firstAllowedHref}
+              className="rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+            >
+              Về trang được phép truy cập
+            </Link>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
@@ -73,12 +106,21 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         const effDistCode = me.distributor_code || session.distributorCode;
         const effDistName = me.distributor_name || session.distributorName;
         const effDistTax = me.distributor_tax_code || session.distributorTaxCode;
+        const meRoles: string[] = Array.isArray(me.roles) ? me.roles : [];
+        const mePerms: string[] = Array.isArray(me.permissions) ? me.permissions : [];
+        const meIsAdmin = Boolean(me.is_admin);
+        const permsChanged =
+          !session.permissionsLoaded ||
+          JSON.stringify(mePerms) !== JSON.stringify(session.permissions) ||
+          JSON.stringify(meRoles) !== JSON.stringify(session.roles) ||
+          meIsAdmin !== session.isAdmin;
         if (
           me.full_name !== session.fullName ||
           effDistId !== session.distributorId ||
           effDistCode !== session.distributorCode ||
           Boolean(me.is_super_admin) !== session.isSuperAdmin ||
-          Boolean(me.must_change_password) !== session.mustChangePassword
+          Boolean(me.must_change_password) !== session.mustChangePassword ||
+          permsChanged
         ) {
           saveAuthSession(session.token!, me.username || session.username, {
             fullName: me.full_name || "",
@@ -87,6 +129,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             distributorName: effDistName || "",
             distributorTaxCode: effDistTax || "",
             isSuperAdmin: Boolean(me.is_super_admin),
+            isAdmin: meIsAdmin,
+            roles: meRoles,
+            permissions: mePerms,
             mustChangePassword: Boolean(me.must_change_password),
           });
         }
@@ -102,6 +147,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     session.distributorName,
     session.distributorTaxCode,
     session.isSuperAdmin,
+    session.isAdmin,
+    session.permissionsLoaded,
+    session.roles,
+    session.permissions,
     session.mustChangePassword,
   ]);
 

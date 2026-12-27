@@ -1,38 +1,50 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
+  Building2,
   Calendar,
   CheckCircle2,
   ClipboardList,
   Eye,
   Loader2,
   Merge,
-  Pencil,
   Plus,
   RefreshCw,
   Scissors,
+  Search,
   Trash2,
   X,
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
 import { useDistributorContext } from "@/lib/distributor-context";
-import { formatCartonBox, formatNumber, formatVNDFull, splitCartons } from "@/lib/format";
-import { type MobileCurrentUser, todayInputDate } from "@/lib/mobile-sales";
+import { formatCartonBox, formatCustomerCode, formatNumber, formatVNDFull, splitCartons } from "@/lib/format";
+import {
+  type MobileCurrentUser,
+  type MobileCustomer,
+  getCachedMasterData,
+  normalizeSearchText,
+  todayInputDate,
+} from "@/lib/mobile-sales";
 import { cn } from "@/lib/utils";
 
 type RemoteRow = Record<string, unknown>;
 
-type MobileSplitAllocation = {
+type MobileSplitSourceLine = {
   snapshotId: number;
   productCode: string;
   productName: string;
   quantity: number;
   promoQuantity: number;
-  firstQuantity: number;
-  firstPromoQuantity: number;
+};
+
+type MobileSplitTarget = {
+  id: string;
+  customerCode: string;
+  customerName: string;
+  items: Record<number, { quantity: number; promoQuantity: number }>;
 };
 
 function strVal(row: RemoteRow, ...keys: string[]): string {
@@ -106,14 +118,78 @@ export default function MobileOrdersPage() {
   const [mergeSubmitting, setMergeSubmitting] = useState(false);
   const [mergeError, setMergeError] = useState("");
   const [mergeConfirmOpen, setMergeConfirmOpen] = useState(false);
+  const [mergeTargetCustomerCode, setMergeTargetCustomerCode] = useState("");
+  const [mergeTargetCustomerName, setMergeTargetCustomerName] = useState("");
+  const [mergeRepOrderNumber, setMergeRepOrderNumber] = useState("");
   const [splitSourceOrderNumber, setSplitSourceOrderNumber] = useState<string | null>(null);
   const [splitCustomerCode, setSplitCustomerCode] = useState("");
   const [splitCustomerName, setSplitCustomerName] = useState("");
-  const [splitAllocations, setSplitAllocations] = useState<MobileSplitAllocation[]>([]);
+  const [splitSourceLines, setSplitSourceLines] = useState<MobileSplitSourceLine[]>([]);
+  const [splitTargets, setSplitTargets] = useState<MobileSplitTarget[]>([]);
+  const [allowVarianceRemainder, setAllowVarianceRemainder] = useState(false);
   const [splitSubmitting, setSplitSubmitting] = useState(false);
   const [splitError, setSplitError] = useState("");
   const [deletingOrderNo, setDeletingOrderNo] = useState<string | null>(null);
   const [orderNotice, setOrderNotice] = useState("");
+
+  // Customer picker (dùng chung cho chọn KH mới khi Chia đơn & chọn KH đích khi Ghép đơn)
+  const [customerOptions, setCustomerOptions] = useState<MobileCustomer[]>([]);
+  const [customersLoaded, setCustomersLoaded] = useState(false);
+  const [customerPickerContext, setCustomerPickerContext] = useState<
+    { mode: "split"; targetId: string } | { mode: "merge" } | null
+  >(null);
+  const [customerPickerQuery, setCustomerPickerQuery] = useState("");
+
+  async function ensureCustomerOptionsLoaded() {
+    if (customersLoaded && customerOptions.length > 0) return;
+    const distScopeKey =
+      effectiveDistributorId != null
+        ? `dist-${effectiveDistributorId}`
+        : session.distributorCode || "all";
+    const cached = getCachedMasterData(`${distScopeKey}:${session.username || "guest"}`);
+    if (cached && cached.customers.length > 0) {
+      setCustomerOptions(cached.customers);
+      setCustomersLoaded(true);
+      return;
+    }
+    try {
+      const res = await apiFetch(`${API_URL}/customers/?limit=2000`);
+      if (!res.ok) return;
+      const rows = (await res.json()) as Array<Record<string, unknown>>;
+      const mapped: MobileCustomer[] = rows
+        .filter((r) => r.status !== "inactive")
+        .map((r) => ({
+          id: Number(r.id),
+          code: String(r.code ?? ""),
+          name: String(r.name ?? ""),
+          type: String(r.type ?? ""),
+          tier: String(r.tier ?? ""),
+          status: String(r.status ?? "active"),
+          staffCode: String(r.staff_code ?? ""),
+          staffName: String(r.staff_name ?? ""),
+          storeName: String(r.store_name ?? ""),
+          salesRoute: String(r.store_route ?? ""),
+          phone: String(r.phone ?? ""),
+          address: String(r.address ?? ""),
+        }));
+      setCustomerOptions(mapped);
+      setCustomersLoaded(true);
+    } catch {
+      // ignore
+    }
+  }
+
+  const filteredPickerCustomers = useMemo(() => {
+    const q = normalizeSearchText(customerPickerQuery.trim());
+    const list = q
+      ? customerOptions.filter((c) =>
+          [c.storeName, c.code, c.name, c.phone, c.salesRoute].some((v) =>
+            normalizeSearchText(v).includes(q),
+          ),
+        )
+      : customerOptions;
+    return list.slice(0, 120);
+  }, [customerOptions, customerPickerQuery]);
 
   // Load current user employee_code
   useEffect(() => {
@@ -269,28 +345,13 @@ export default function MobileOrdersPage() {
           selectedMergeOrderNumbers[0],
       );
       if (first) {
-        const sameCustomer =
-          strVal(first, "Mã KH", "Mã khách hàng", "customerCode", "customer_code").toUpperCase() ===
-          strVal(row, "Mã KH", "Mã khách hàng", "customerCode", "customer_code").toUpperCase();
-        const normDate = (r: RemoteRow) =>
-          strVal(r, "_order_created_date", "Ngày đơn hàng", "order_date").slice(0, 10);
-        const sameDate = !normDate(first) || !normDate(row) || normDate(first) === normDate(row);
-        const sameType =
-          (strVal(first, "_order_type", "Trạng thái tạo đơn", "orderType") || "001-Xuất hàng") ===
-          (strVal(row, "_order_type", "Trạng thái tạo đơn", "orderType") || "001-Xuất hàng");
         const d1 = strVal(first, "_distributor_code", "NPP").toUpperCase();
         const d2 = strVal(row, "_distributor_code", "NPP").toUpperCase();
-        const sameDistributor = !d1 || !d2 || d1 === d2;
-        if (!sameCustomer || !sameDate || !sameType || !sameDistributor) {
-          setMergeError("Chỉ ghép được đơn cùng khách hàng, ngày, loại đơn và Nhà phân phối.");
+        if (d1 && d2 && d1 !== d2) {
+          setMergeError("Chỉ ghép được các đơn thuộc cùng Nhà phân phối.");
           return;
         }
       }
-    }
-    const orderDate = strVal(row, "_order_created_date", "Ngày đơn hàng", "order_date");
-    if (!isAdmin && orderDate && orderDate !== todayInputDate()) {
-      setMergeError("Nhân viên chỉ được ghép đơn trong ngày hôm nay.");
-      return;
     }
     setSelectedMergeOrderNumbers((current) => [...current, orderNo]);
   }
@@ -338,14 +399,19 @@ export default function MobileOrdersPage() {
 
   async function openSplitOrder(row: RemoteRow) {
     const orderNo = strVal(row, "Số đơn hàng", "orderNumber", "order_number");
+    const origCustCode = strVal(row, "Mã KH", "Mã khách hàng", "customerCode", "customer_code");
+    const origCustName = strVal(row, "Tên KH", "Tên khách hàng", "customerName", "customer_name");
     setSplitError("");
     setSplitSourceOrderNumber(orderNo);
-    setSplitCustomerCode(strVal(row, "Mã KH", "Mã khách hàng", "customerCode", "customer_code"));
-    setSplitCustomerName(strVal(row, "Tên KH", "Tên khách hàng", "customerName", "customer_name"));
-    setSplitAllocations([]);
+    setSplitCustomerCode(origCustCode);
+    setSplitCustomerName(origCustName);
+    setSplitSourceLines([]);
+    setSplitTargets([]);
+    setAllowVarianceRemainder(false);
+    void ensureCustomerOptionsLoaded();
     try {
       const lines = await fetchOrderLines(orderNo);
-      const allocations = lines.map((line) => {
+      const parsed: MobileSplitSourceLine[] = lines.map((line) => {
         const quantity = numVal(line, "Số lượng", "quantity");
         const promoQuantity = numVal(line, "SL khuyến mãi", "Số lượng KM", "promoQuantity", "promo_quantity");
         const snapshotId = numVal(line, "_local_id", "id");
@@ -356,34 +422,92 @@ export default function MobileOrdersPage() {
           productName: strVal(line, "Tên sản phẩm", "productName", "product_name", "Sản phẩm"),
           quantity,
           promoQuantity,
-          firstQuantity: Math.round((quantity / 2) * 100) / 100,
-          firstPromoQuantity: Math.round((promoQuantity / 2) * 100) / 100,
         };
       });
-      if (!allocations.length) throw new Error("Đơn không có dòng sản phẩm để chia.");
-      setSplitAllocations(allocations);
+      if (!parsed.length) throw new Error("Đơn không có dòng sản phẩm để chia.");
+      setSplitSourceLines(parsed);
+      const items1: Record<number, { quantity: number; promoQuantity: number }> = {};
+      const items2: Record<number, { quantity: number; promoQuantity: number }> = {};
+      for (const l of parsed) {
+        const q1 = Math.floor(l.quantity / 2);
+        const p1 = Math.floor(l.promoQuantity / 2);
+        items1[l.snapshotId] = { quantity: q1, promoQuantity: p1 };
+        items2[l.snapshotId] = {
+          quantity: Math.max(0, Math.round((l.quantity - q1) * 100) / 100),
+          promoQuantity: Math.max(0, Math.round((l.promoQuantity - p1) * 100) / 100),
+        };
+      }
+      setSplitTargets([
+        { id: "split-1", customerCode: origCustCode, customerName: origCustName, items: items1 },
+        { id: "split-2", customerCode: origCustCode, customerName: origCustName, items: items2 },
+      ]);
       setSplitError("");
     } catch (err) {
       setSplitError(err instanceof Error ? err.message : "Không thể tải chi tiết đơn hàng.");
     }
   }
 
+  function addSplitTarget() {
+    const emptyItems: Record<number, { quantity: number; promoQuantity: number }> = {};
+    for (const l of splitSourceLines) {
+      emptyItems[l.snapshotId] = { quantity: 0, promoQuantity: 0 };
+    }
+    setSplitTargets((prev) => [
+      ...prev,
+      {
+        id: `split-${Date.now()}`,
+        customerCode: splitCustomerCode,
+        customerName: splitCustomerName,
+        items: emptyItems,
+      },
+    ]);
+  }
+
+  function removeSplitTarget(targetId: string) {
+    if (splitTargets.length <= 2) return;
+    setSplitTargets((prev) => prev.filter((t) => t.id !== targetId));
+  }
+
+  function updateSplitTargetItem(
+    targetId: string,
+    snapshotId: number,
+    field: "quantity" | "promoQuantity",
+    val: number,
+  ) {
+    setSplitTargets((prev) =>
+      prev.map((t) =>
+        t.id === targetId
+          ? {
+              ...t,
+              items: {
+                ...t.items,
+                [snapshotId]: {
+                  ...(t.items[snapshotId] || { quantity: 0, promoQuantity: 0 }),
+                  [field]: Math.max(0, val),
+                },
+              },
+            }
+          : t,
+      ),
+    );
+  }
+
   async function submitSplitOrder() {
     if (!splitSourceOrderNumber) return;
-    const firstItems = splitAllocations.map((line) => ({
-      snapshot_id: line.snapshotId,
-      quantity: line.firstQuantity,
-      promo_quantity: line.firstPromoQuantity,
+    const splitsPayload = splitTargets.map((t) => ({
+      customer_code: t.customerCode || splitCustomerCode,
+      customer_name: t.customerName || splitCustomerName,
+      items: splitSourceLines.map((l) => ({
+        snapshot_id: l.snapshotId,
+        quantity: t.items[l.snapshotId]?.quantity ?? 0,
+        promo_quantity: t.items[l.snapshotId]?.promoQuantity ?? 0,
+      })),
     }));
-    const secondItems = splitAllocations.map((line) => ({
-      snapshot_id: line.snapshotId,
-      quantity: Math.max(0, line.quantity - line.firstQuantity),
-      promo_quantity: Math.max(0, line.promoQuantity - line.firstPromoQuantity),
-    }));
-    const hasItems = (items: typeof firstItems) =>
-      items.some((item) => item.quantity > 0 || item.promo_quantity > 0);
-    if (!hasItems(firstItems) || !hasItems(secondItems)) {
-      setSplitError("Mỗi đơn sau khi chia phải có ít nhất một sản phẩm hoặc sản phẩm khuyến mãi.");
+    const hasEmptyTarget = splitsPayload.some(
+      (s) => !s.items.some((item) => item.quantity > 0 || item.promo_quantity > 0),
+    );
+    if (hasEmptyTarget) {
+      setSplitError("Mỗi đơn con sau khi chia phải có ít nhất một sản phẩm hoặc sản phẩm khuyến mãi.");
       return;
     }
 
@@ -397,20 +521,19 @@ export default function MobileOrdersPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          source_order_number: splitSourceOrderNumber,
           order_number: splitSourceOrderNumber,
-          splits: [
-            { customer_code: splitCustomerCode, customer_name: splitCustomerName, items: firstItems },
-            { customer_code: splitCustomerCode, customer_name: splitCustomerName, items: secondItems },
-          ],
+          splits: splitsPayload,
+          allow_variance_remainder: allowVarianceRemainder,
         }),
       });
       const result = (await response.json().catch(() => ({}))) as {
         id?: number;
         source_order_number?: string;
         new_order_numbers?: string[];
-        detail?: string;
+        detail?: unknown;
       };
-      if (!response.ok) throw new Error(result.detail || "Không thể gửi yêu cầu chia đơn.");
+      if (!response.ok) throw new Error(formatApiError(result.detail, "Không thể gửi yêu cầu chia đơn."));
       setSplitSourceOrderNumber(null);
       setRefreshTick((tick) => tick + 1);
       setOrderNotice(
@@ -423,6 +546,21 @@ export default function MobileOrdersPage() {
     } finally {
       setSplitSubmitting(false);
     }
+  }
+
+  function openMergeConfirmModal() {
+    const selected = selectedManualOrders();
+    const first = selected[0];
+    setMergeRepOrderNumber(selectedMergeOrderNumbers[0] || "");
+    setMergeTargetCustomerCode(
+      first ? strVal(first, "Mã KH", "Mã khách hàng", "customerCode", "customer_code") : "",
+    );
+    setMergeTargetCustomerName(
+      first ? strVal(first, "Tên KH", "Tên khách hàng", "customerName", "customer_name") : "",
+    );
+    setMergeError("");
+    setMergeConfirmOpen(true);
+    void ensureCustomerOptionsLoaded();
   }
 
   async function submitMergeOrders() {
@@ -438,14 +576,16 @@ export default function MobileOrdersPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           source_order_numbers: selectedMergeOrderNumbers,
-          representative_order_number: selectedMergeOrderNumbers[0],
+          representative_order_number: mergeRepOrderNumber || selectedMergeOrderNumbers[0],
+          customer_code: mergeTargetCustomerCode || undefined,
+          customer_name: mergeTargetCustomerName || undefined,
         }),
       });
       const result = (await response.json().catch(() => ({}))) as {
         new_order_number?: string;
-        detail?: string;
+        detail?: unknown;
       };
-      if (!response.ok) throw new Error(result.detail || "Không thể ghép đơn.");
+      if (!response.ok) throw new Error(formatApiError(result.detail, "Không thể ghép đơn."));
       setMergeSelectionMode(false);
       setMergeConfirmOpen(false);
       setSelectedMergeOrderNumbers([]);
@@ -677,14 +817,6 @@ export default function MobileOrdersPage() {
                   >
                     <Eye size={14} /> Xem chi tiết
                   </button>
-                  {isManual && isAdmin && (
-                    <Link
-                      href={`/m?edit=${encodeURIComponent(orderNo)}`}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-sky-600 py-2 text-xs font-bold text-white active:scale-95"
-                    >
-                      <Pencil size={14} /> Sửa đơn
-                    </Link>
-                  )}
                   {isManual && canManage && (
                     <button
                       type="button"
@@ -722,15 +854,12 @@ export default function MobileOrdersPage() {
         <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-1/2 z-40 flex w-[calc(100%-1.5rem)] max-w-xl -translate-x-1/2 items-center justify-between gap-3 rounded-2xl bg-[#14263d] px-4 py-3 text-white shadow-2xl">
           <div className="min-w-0">
             <div className="text-xs font-bold">{selectedMergeOrderNumbers.length} đơn được chọn</div>
-            <div className="truncate text-[10px] text-slate-300">Chỉ ghép đơn cùng khách hàng, ngày và loại đơn</div>
+            <div className="truncate text-[10px] text-slate-300">Cho phép ghép cả các đơn khác khách hàng</div>
           </div>
           <button
             type="button"
             disabled={selectedMergeOrderNumbers.length < 2}
-            onClick={() => {
-              setMergeError("");
-              setMergeConfirmOpen(true);
-            }}
+            onClick={openMergeConfirmModal}
             className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-2 text-xs font-bold text-white disabled:cursor-not-allowed disabled:bg-slate-600"
           >
             <Merge size={14} /> Ghép
@@ -741,11 +870,11 @@ export default function MobileOrdersPage() {
       {mergeConfirmOpen && (
         <div className="fixed inset-0 z-[60] flex flex-col justify-end bg-black/55">
           <div className="flex-1" onClick={() => !mergeSubmitting && setMergeConfirmOpen(false)} />
-          <div className="mx-auto flex max-h-[75dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl dark:bg-[#151d2b]">
+          <div className="mx-auto flex max-h-[82dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl dark:bg-[#151d2b]">
             <div className="flex items-center justify-between bg-[#14263d] px-4 py-3 text-white">
               <div>
                 <div className="text-xs font-bold uppercase tracking-wide">Xác nhận ghép đơn</div>
-                <div className="mt-0.5 text-[10px] text-slate-300">{selectedMergeOrderNumbers.length} đơn cùng khách hàng</div>
+                <div className="mt-0.5 text-[10px] text-slate-300">{selectedMergeOrderNumbers.length} đơn được chọn (cùng hoặc khác KH)</div>
               </div>
               <button
                 type="button"
@@ -757,21 +886,81 @@ export default function MobileOrdersPage() {
                 <X size={18} />
               </button>
             </div>
-            <div className="flex-1 space-y-2 overflow-y-auto p-3">
-              {selectedManualOrders().map((row) => {
-                const orderNo = strVal(row, "Số đơn hàng", "orderNumber", "order_number");
-                return (
-                  <div key={orderNo} className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-mono font-bold text-slate-800">{orderNo}</div>
-                      <div className="truncate text-[10px] text-slate-500">{strVal(row, "Tên KH", "Tên khách hàng", "customerName", "customer_name")}</div>
-                    </div>
-                    <div className="font-bold text-sky-700">{formatVNDFull(numVal(row, "Thành tiền", "Giá trị", "Tổng tiền", "totalValue", "total_amount"))}</div>
-                  </div>
-                );
-              })}
+            <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+              {/* Chọn Khách hàng nhận đơn gộp */}
+              <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase text-sky-900">
+                    Khách hàng nhận đơn sau khi ghép
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomerPickerQuery("");
+                      setCustomerPickerContext({ mode: "merge" });
+                      void ensureCustomerOptionsLoaded();
+                    }}
+                    className="rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-bold text-white"
+                  >
+                    Chọn KH khác
+                  </button>
+                </div>
+                <div className="rounded-lg border border-sky-200 bg-white px-2.5 py-2 text-xs">
+                  <span className="rounded bg-[#14263d] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white mr-1.5">
+                    {formatCustomerCode(mergeTargetCustomerCode) || mergeTargetCustomerCode || "—"}
+                  </span>
+                  <span className="font-bold text-slate-800">{mergeTargetCustomerName || "Chưa chọn KH"}</span>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-semibold uppercase text-slate-500">
+                  Các đơn sẽ ghép (chạm để đặt làm KH đại diện):
+                </div>
+                {selectedManualOrders().map((row) => {
+                  const orderNo = strVal(row, "Số đơn hàng", "orderNumber", "order_number");
+                  const rCustCode = strVal(row, "Mã KH", "Mã khách hàng", "customerCode", "customer_code");
+                  const rCustName = strVal(row, "Tên KH", "Tên khách hàng", "customerName", "customer_name");
+                  const isRep = mergeRepOrderNumber === orderNo;
+                  return (
+                    <button
+                      key={orderNo}
+                      type="button"
+                      onClick={() => {
+                        setMergeRepOrderNumber(orderNo);
+                        setMergeTargetCustomerCode(rCustCode);
+                        setMergeTargetCustomerName(rCustName);
+                      }}
+                      className={cn(
+                        "flex w-full items-center justify-between rounded-xl border p-3 text-left text-xs transition",
+                        isRep
+                          ? "border-sky-500 bg-sky-50/60"
+                          : "border-slate-200 bg-slate-50",
+                      )}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-bold text-slate-800">{orderNo}</span>
+                          {isRep && (
+                            <span className="rounded bg-sky-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                              Đơn đại diện
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate text-[10px] text-slate-500">
+                          {rCustCode} · {rCustName}
+                        </div>
+                      </div>
+                      <div className="font-bold text-sky-700">
+                        {formatVNDFull(numVal(row, "Thành tiền", "Giá trị", "Tổng tiền", "totalValue", "total_amount"))}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
               <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900">
-                Các đơn gốc sẽ được đánh dấu đã ghép; hệ thống tạo một đơn mới và giữ nguyên tổng số lượng, khuyến mãi, giá trị và chiết khấu.
+                Các đơn gốc sẽ được đánh dấu đã ghép; hệ thống tạo một đơn mới cho khách hàng đã chọn và giữ nguyên tổng số lượng, khuyến mãi, giá trị và chiết khấu.
               </p>
               {mergeError && <p role="alert" className="rounded-lg bg-red-50 p-2 text-xs text-red-700">{mergeError}</p>}
             </div>
@@ -801,7 +990,7 @@ export default function MobileOrdersPage() {
       {splitSourceOrderNumber && (
         <div className="fixed inset-0 z-[60] flex flex-col justify-end bg-black/55">
           <div className="flex-1" onClick={() => !splitSubmitting && setSplitSourceOrderNumber(null)} />
-          <div className="mx-auto flex max-h-[88dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl dark:bg-[#151d2b]">
+          <div className="mx-auto flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl dark:bg-[#151d2b]">
             <div className="flex items-center justify-between bg-[#14263d] px-4 py-3 text-white">
               <div className="min-w-0">
                 <div className="text-xs font-bold uppercase tracking-wide">Chia đơn · {splitSourceOrderNumber}</div>
@@ -817,85 +1006,169 @@ export default function MobileOrdersPage() {
                 <X size={18} />
               </button>
             </div>
-            <div className="flex-1 space-y-2 overflow-y-auto p-3">
-              <p className="rounded-xl border border-sky-200 bg-sky-50 p-2.5 text-[11px] text-sky-900">
-                Chia thành 2 đơn con cho cùng khách hàng; số lượng và khuyến mãi của từng SKU được phân bổ đủ, giá trị và chiết khấu tự tính theo đơn gốc.
-              </p>
-              {detailLoading && splitAllocations.length === 0 && (
+            <div className="flex-1 space-y-3 overflow-y-auto p-3">
+              {detailLoading && splitSourceLines.length === 0 && (
                 <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-500">
                   <Loader2 size={16} className="animate-spin text-sky-600" /> Đang tải sản phẩm...
                 </div>
               )}
               {!isAdmin && (
                 <p className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
-                  Yêu cầu chia đơn sẽ chờ Admin/Kế toán duyệt. Mỗi sản phẩm và khuyến mãi được phân bổ đủ giữa 2 đơn con.
+                  Yêu cầu chia đơn sẽ chờ Admin/Kế toán duyệt. Bạn có thể chọn khách hàng khác nhau cho từng đơn con.
                 </p>
               )}
-              {splitAllocations.map((line) => {
-                const secondQuantity = Math.max(0, line.quantity - line.firstQuantity);
-                const secondPromo = Math.max(0, line.promoQuantity - line.firstPromoQuantity);
-                return (
-                  <div key={line.snapshotId} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                    <div className="text-xs font-bold text-slate-800">{line.productName || line.productCode}</div>
-                    <div className="mt-0.5 text-[10px] text-slate-500">
-                      {line.productCode} · Tổng SL {formatNumber(line.quantity)}
-                      {line.promoQuantity > 0 ? ` · KM ${formatNumber(line.promoQuantity)}` : ""}
-                    </div>
-                    <div className="mt-2 grid grid-cols-2 gap-2">
-                      <label className="text-[10px] font-semibold text-slate-600">
-                        Đơn con 1 · SL
-                        <input
-                          type="number"
-                          min={0}
-                          max={line.quantity}
-                          step="any"
-                          value={line.firstQuantity}
-                          onChange={(event) => {
-                            const value = Math.min(line.quantity, Math.max(0, Number(event.target.value) || 0));
-                            setSplitAllocations((current) => current.map((item) =>
-                              item.snapshotId === line.snapshotId ? { ...item, firstQuantity: value } : item,
-                            ));
-                          }}
-                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-800"
-                        />
-                      </label>
-                      <div className="text-[10px] font-semibold text-slate-600">
-                        Đơn con 2 · SL
-                        <div className="mt-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700">
-                          {formatNumber(secondQuantity)}
-                        </div>
+
+              {/* Bảng tóm tắt SL còn lại của đơn gốc */}
+              {splitSourceLines.length > 0 && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-1">
+                  <div className="text-[10px] font-bold uppercase text-slate-600">
+                    Đối chiếu tổng phân bổ / đơn gốc
+                  </div>
+                  {splitSourceLines.map((l) => {
+                    const sumQ = splitTargets.reduce(
+                      (acc, t) => acc + (t.items[l.snapshotId]?.quantity ?? 0),
+                      0,
+                    );
+                    const diffQ = Math.round((sumQ - l.quantity) * 100) / 100;
+                    return (
+                      <div key={l.snapshotId} className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="truncate text-slate-700 font-medium">
+                          {l.productCode} · {l.productName}
+                        </span>
+                        <span
+                          className={cn(
+                            "shrink-0 font-mono font-bold",
+                            Math.abs(diffQ) < 1e-6
+                              ? "text-emerald-700"
+                              : diffQ > 0
+                                ? "text-amber-700"
+                                : "text-red-700",
+                          )}
+                        >
+                          {formatNumber(sumQ)} / {formatNumber(l.quantity)}
+                          {Math.abs(diffQ) >= 1e-6 ? ` (${diffQ > 0 ? "+" : ""}${formatNumber(diffQ)})` : " ✓"}
+                        </span>
                       </div>
-                      {line.promoQuantity > 0 && (
-                        <>
-                          <label className="text-[10px] font-semibold text-emerald-700">
-                            Đơn con 1 · KM
-                            <input
-                              type="number"
-                              min={0}
-                              max={line.promoQuantity}
-                              step="any"
-                              value={line.firstPromoQuantity}
-                              onChange={(event) => {
-                                const value = Math.min(line.promoQuantity, Math.max(0, Number(event.target.value) || 0));
-                                setSplitAllocations((current) => current.map((item) =>
-                                  item.snapshotId === line.snapshotId ? { ...item, firstPromoQuantity: value } : item,
-                                ));
-                              }}
-                              className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2.5 py-2 text-xs text-slate-800"
-                            />
-                          </label>
-                          <div className="text-[10px] font-semibold text-emerald-700">
-                            Đơn con 2 · KM
-                            <div className="mt-1 rounded-lg border border-emerald-100 bg-white px-2.5 py-2 text-xs text-slate-700">
-                              {formatNumber(secondPromo)}
-                            </div>
-                          </div>
-                        </>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Từng đơn con (hỗ trợ nhiều đơn con + chọn KH mới từng đơn con) */}
+              {splitTargets.map((target, idx) => (
+                <div
+                  key={target.id}
+                  className="rounded-xl border border-sky-200 bg-white overflow-hidden shadow-xs"
+                >
+                  <div className="flex items-center justify-between gap-2 bg-sky-50 px-3 py-2 border-b border-sky-100">
+                    <span className="text-xs font-extrabold text-sky-900">
+                      Đơn con #{idx + 1}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomerPickerQuery("");
+                          setCustomerPickerContext({ mode: "split", targetId: target.id });
+                          void ensureCustomerOptionsLoaded();
+                        }}
+                        className="rounded-lg bg-sky-600 px-2 py-1 text-[10px] font-bold text-white"
+                      >
+                        Đổi khách hàng
+                      </button>
+                      {splitTargets.length > 2 && (
+                        <button
+                          type="button"
+                          onClick={() => removeSplitTarget(target.id)}
+                          className="rounded-lg bg-red-50 p-1 text-red-600"
+                          title="Xóa đơn con này"
+                        >
+                          <Trash2 size={13} />
+                        </button>
                       )}
                     </div>
                   </div>
-                );
-              })}
+                  <div className="px-3 py-2 border-b border-slate-100 bg-slate-50/50 text-xs">
+                    <span className="rounded bg-[#14263d] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white mr-1.5">
+                      {formatCustomerCode(target.customerCode) || target.customerCode}
+                    </span>
+                    <span className="font-bold text-slate-800">{target.customerName}</span>
+                  </div>
+                  <div className="divide-y divide-slate-100 p-2.5 space-y-2">
+                    {splitSourceLines.map((line) => {
+                      const alloc = target.items[line.snapshotId] || { quantity: 0, promoQuantity: 0 };
+                      return (
+                        <div key={line.snapshotId} className="pt-1.5 first:pt-0">
+                          <div className="text-[11px] font-bold text-slate-800">
+                            {line.productName || line.productCode}
+                          </div>
+                          <div className="mt-1 grid grid-cols-2 gap-2">
+                            <label className="text-[10px] font-semibold text-slate-600">
+                              SL bán (gốc: {formatNumber(line.quantity)})
+                              <input
+                                type="number"
+                                min={0}
+                                step="any"
+                                value={alloc.quantity}
+                                onChange={(e) =>
+                                  updateSplitTargetItem(
+                                    target.id,
+                                    line.snapshotId,
+                                    "quantity",
+                                    Number(e.target.value) || 0,
+                                  )
+                                }
+                                className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                              />
+                            </label>
+                            {line.promoQuantity > 0 && (
+                              <label className="text-[10px] font-semibold text-emerald-700">
+                                SL KM (gốc: {formatNumber(line.promoQuantity)})
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step="any"
+                                  value={alloc.promoQuantity}
+                                  onChange={(e) =>
+                                    updateSplitTargetItem(
+                                      target.id,
+                                      line.snapshotId,
+                                      "promoQuantity",
+                                      Number(e.target.value) || 0,
+                                    )
+                                  }
+                                  className="mt-0.5 w-full rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                                />
+                              </label>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+
+              <button
+                type="button"
+                onClick={addSplitTarget}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-sky-400 bg-sky-50/50 py-2.5 text-xs font-bold text-sky-700"
+              >
+                <Plus size={14} /> Thêm đơn con (#{splitTargets.length + 1})
+              </button>
+
+              <label className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-900">
+                <input
+                  type="checkbox"
+                  checked={allowVarianceRemainder}
+                  onChange={(e) => setAllowVarianceRemainder(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-amber-400 text-sky-600"
+                />
+                <span>
+                  Cho phép tách lệch so với đơn gốc (phần chênh lệch tự đẩy vào <b>Đơn Âm_Dương NVBH</b>).
+                </span>
+              </label>
+
               {splitError && <p role="alert" className="rounded-lg bg-red-50 p-2 text-xs text-red-700">{splitError}</p>}
             </div>
             <div className="flex gap-2 border-t border-slate-200 bg-slate-50 p-3">
@@ -910,12 +1183,92 @@ export default function MobileOrdersPage() {
               <button
                 type="button"
                 onClick={() => void submitSplitOrder()}
-                disabled={splitSubmitting || detailLoading || splitAllocations.length === 0}
+                disabled={splitSubmitting || detailLoading || splitSourceLines.length === 0}
                 className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-3 py-2.5 text-xs font-bold text-white disabled:bg-slate-300"
               >
                 {splitSubmitting ? <Loader2 size={14} className="animate-spin" /> : <Scissors size={14} />}
                 {splitSubmitting ? "Đang xử lý..." : isAdmin ? "Xác nhận chia đơn" : "Gửi duyệt chia đơn"}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal chọn Khách hàng mới (dùng cho Chia đơn & Ghép đơn) */}
+      {customerPickerContext && (
+        <div className="fixed inset-0 z-[70] flex flex-col justify-end bg-black/60">
+          <div className="flex-1" onClick={() => setCustomerPickerContext(null)} />
+          <div className="mx-auto flex max-h-[80dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl dark:bg-[#151d2b]">
+            <div className="flex items-center justify-between bg-[#14263d] px-4 py-3 text-white">
+              <div className="text-xs font-bold uppercase tracking-wide">
+                {customerPickerContext.mode === "split"
+                  ? "Chọn khách hàng cho đơn con"
+                  : "Chọn khách hàng nhận đơn gộp"}
+              </div>
+              <button
+                type="button"
+                onClick={() => setCustomerPickerContext(null)}
+                className="rounded-lg p-1 hover:bg-white/10"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="border-b border-slate-200 p-3">
+              <div className="relative">
+                <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  autoFocus
+                  value={customerPickerQuery}
+                  onChange={(e) => setCustomerPickerQuery(e.target.value)}
+                  placeholder="Tìm theo cửa hàng, mã KH, tên KH, SĐT..."
+                  className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+              {filteredPickerCustomers.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  Không tìm thấy khách hàng phù hợp.
+                </div>
+              ) : (
+                filteredPickerCustomers.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => {
+                      if (customerPickerContext.mode === "split") {
+                        setSplitTargets((prev) =>
+                          prev.map((t) =>
+                            t.id === customerPickerContext.targetId
+                              ? { ...t, customerCode: c.code, customerName: c.name }
+                              : t,
+                          ),
+                        );
+                      } else {
+                        setMergeTargetCustomerCode(c.code);
+                        setMergeTargetCustomerName(c.name);
+                      }
+                      setCustomerPickerContext(null);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-sky-50"
+                  >
+                    <div className="min-w-0 flex-1">
+                      {c.storeName && (
+                        <div className="flex items-center gap-1 text-[10px] font-bold text-sky-700">
+                          <Building2 size={10} /> {c.storeName}
+                        </div>
+                      )}
+                      <div className="flex items-center gap-1.5 mt-0.5">
+                        <span className="rounded bg-[#14263d] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                          {formatCustomerCode(c.code) || c.code}
+                        </span>
+                        <span className="truncate text-xs font-bold text-slate-900">{c.name}</span>
+                      </div>
+                    </div>
+                  </button>
+                ))
+              )}
             </div>
           </div>
         </div>
@@ -1242,13 +1595,18 @@ export default function MobileOrdersPage() {
                     Đóng
                   </button>
                   {canEditDetail && (
-                    <Link
-                      href={`/m?edit=${encodeURIComponent(detailOrderNo)}`}
-                      onClick={() => setDetailOrderNo(null)}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded bg-sky-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky-700"
+                    <button
+                      type="button"
+                      disabled={deletingOrderNo === detailOrderNo}
+                      onClick={async () => {
+                        const target = detailOrderNo;
+                        await handleDeleteManualOrder(target);
+                        setDetailOrderNo(null);
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded bg-amber-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-700 disabled:opacity-50"
                     >
-                      <Pencil size={13} /> Sửa đơn này
-                    </Link>
+                      <Trash2 size={13} /> Xóa đơn này
+                    </button>
                   )}
                 </div>
               </div>

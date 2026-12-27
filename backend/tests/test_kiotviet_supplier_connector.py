@@ -160,9 +160,16 @@ def test_fetch_kiotviet_invoice_rows_posts_pages_and_flattens_details():
     assert all(request[0].endswith("/api/invoices/list") for request in client.list_requests)
     assert all(request[3]["Authorization"] == "Bearer session-token" for request in client.list_requests)
     assert all(request[3]["Retailer"] == "shop-code" for request in client.list_requests)
-    assert json.loads(client.list_requests[0][2]["FiltersForOrm"])["BranchIds"] == [1332852]
-    assert client.list_requests[0][2]["$filter"].startswith(
-        "(PurchaseDate ge datetime'2026-11-01T00:00:00'"
+    assert all(request[3]["BranchId"] == "1332852" for request in client.list_requests)
+    filters = json.loads(client.list_requests[0][2]["FiltersForOrm"])
+    assert filters["BranchIds"] == [1332852]
+    assert filters["TimeRange"] == "other"
+    assert filters["FromDate"] == "2026-11-01T00:00:00"
+    assert filters["ToDate"] == "2026-12-01T00:00:00"
+    assert client.list_requests[0][2]["$filter"] == (
+        "(PurchaseDate ge datetime'2026-11-01T00:00:00' "
+        "and PurchaseDate lt datetime'2026-12-01T00:00:00' "
+        "and (UsingCod eq 0 or UsingCod eq null))"
     )
     assert len(client.detail_ids) == 16
 

@@ -6004,6 +6004,7 @@ def _decode_kiotviet_jwt_meta(token: str) -> dict[str, Any]:
             "retailer": str(decoded.get("kvrcode") or "").strip().lower() or None,
             "username": str(decoded.get("preferred_username") or "").strip() or None,
             "branch_id": int(decoded["kvbid"]) if decoded.get("kvbid") not in (None, "") else None,
+            "group_id": str(decoded["kvrgid"]).strip() if decoded.get("kvrgid") not in (None, "") else None,
             "expires_at": expires_at,
             "days_left": days_left,
         }
@@ -6217,6 +6218,7 @@ def kiotviet_parse_and_verify_token(
 ) -> dict[str, Any]:
     """Trích xuất Bearer JWT từ chuỗi Token thô hoặc cURL (DevTools), giải mã gian hàng & kiểm tra trực tiếp."""
     import re as _re
+    from app.services.supplier_connectors import parse_curl_command
 
     raw = (payload.raw_input or "").strip()
     if not raw:
@@ -6230,13 +6232,38 @@ def kiotviet_parse_and_verify_token(
         )
     token = match.group(1)
     meta = _decode_kiotviet_jwt_meta(token)
-    retailer = meta.get("retailer") or (payload.retailer or "").strip().lower()
+
+    parsed_headers: dict[str, str] = {}
+    if "curl" in raw.lower() or "-H" in raw:
+        try:
+            curl_info = parse_curl_command(raw)
+            parsed_headers = {k.lower(): str(v).strip() for k, v in (curl_info.get("headers") or {}).items()}
+        except Exception:
+            parsed_headers = {}
+
+    retailer = (
+        meta.get("retailer")
+        or parsed_headers.get("retailer")
+        or parsed_headers.get("x-retailer-code")
+        or (payload.retailer or "").strip().lower()
+    )
     if not retailer:
         raise HTTPException(status_code=400, detail="Không xác định được tên gian hàng (kvrcode) từ token.")
+    retailer = retailer.strip().lower()
+
+    branch_id = meta.get("branch_id")
+    if parsed_headers.get("branchid"):
+        try:
+            branch_id = int(parsed_headers["branchid"])
+        except ValueError:
+            pass
+    group_id = parsed_headers.get("x-group-id") or meta.get("group_id")
+    fingerprint_key = parsed_headers.get("fingerprintkey") or None
 
     headers = {
         "Accept": "application/json",
         "Retailer": retailer,
+        "X-RETAILER-CODE": retailer,
         "Origin": f"https://{retailer}.kiotviet.vn",
         "Referer": f"https://{retailer}.kiotviet.vn/",
         "Authorization": f"Bearer {token}",
@@ -6245,6 +6272,13 @@ def kiotviet_parse_and_verify_token(
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         ),
     }
+    if branch_id is not None:
+        headers["BranchId"] = str(branch_id)
+    if group_id:
+        headers["X-GROUP-ID"] = str(group_id)
+
+    branches: list[dict[str, Any]] = []
+    branch_name: str | None = None
     try:
         with httpx.Client(timeout=20.0, follow_redirects=True) as client:
             resp = client.get(
@@ -6256,6 +6290,25 @@ def kiotviet_parse_and_verify_token(
                 raise HTTPException(status_code=400, detail="Bearer token KiotViet đã hết hạn hoặc không hợp lệ (HTTP 401/403).")
             if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail=f"KiotViet trả HTTP {resp.status_code} khi kiểm tra token.")
+            try:
+                br_resp = client.get(
+                    "https://api-man1.kiotviet.vn/api/branchs",
+                    params={"format": "json"},
+                    headers=headers,
+                )
+                if br_resp.status_code == 200:
+                    br_payload = br_resp.json()
+                    br_items = br_payload.get("Data") if isinstance(br_payload, dict) else br_payload
+                    if isinstance(br_items, list):
+                        for item in br_items:
+                            if isinstance(item, dict) and item.get("Id") is not None:
+                                bid = int(item["Id"])
+                                bname = str(item.get("Name") or f"Chi nhánh {bid}").strip()
+                                branches.append({"id": bid, "name": bname})
+                                if branch_id is not None and bid == branch_id:
+                                    branch_name = bname
+            except Exception:
+                pass
     except HTTPException:
         raise
     except Exception as exc:
@@ -6265,15 +6318,25 @@ def kiotviet_parse_and_verify_token(
     full_username = f"{retailer}/{user_part}" if user_part else retailer
     days_left = meta.get("days_left")
     days_str = f" (còn khoảng {days_left} ngày)" if days_left is not None else ""
+    branch_str = (
+        f" · Chi nhánh: {branch_name} ({branch_id})"
+        if branch_name and branch_id is not None
+        else (f" · Chi nhánh: {branch_id}" if branch_id is not None else "")
+    )
     return {
         "status": "AUTHENTICATED",
         "token": token,
         "retailer": retailer,
         "username": full_username,
-        "branch_id": meta.get("branch_id"),
+        "branch_id": branch_id,
+        "branch_ids": [branch_id] if branch_id is not None else [],
+        "branch_name": branch_name,
+        "branches": branches,
+        "group_id": group_id,
+        "fingerprint_key": fingerprint_key,
         "expires_at": meta.get("expires_at"),
         "days_left": days_left,
-        "message": f"Token hợp lệ! Gian hàng: {retailer}{days_str}.",
+        "message": f"Token hợp lệ! Gian hàng: {retailer}{branch_str}{days_str}.",
     }
 
 

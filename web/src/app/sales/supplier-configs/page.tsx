@@ -472,6 +472,7 @@ export default function MultiTenantSupplierConfigsPage() {
     has_secret: boolean;
     session_cookie: string;
     field_mapping: Record<string, string>;
+    request_config: Record<string, unknown>;
   }>({
     supplier_code: "VINAMILK",
     supplier_name: "Vinamilk (DMS One)",
@@ -484,6 +485,7 @@ export default function MultiTenantSupplierConfigsPage() {
     has_secret: false,
     session_cookie: "",
     field_mapping: {},
+    request_config: {},
   });
 
   const [testLoading, setTestLoading] = useState(false);
@@ -528,19 +530,40 @@ export default function MultiTenantSupplierConfigsPage() {
     token?: string;
     username?: string;
     retailer?: string;
+    branch_id?: number | null;
+    branch_ids?: number[];
+    branch_name?: string | null;
+    group_id?: string | null;
+    fingerprint_key?: string | null;
+    expires_at?: string | null;
     message?: string;
   }) {
     if (!data.token) return;
-    setSupForm((prev) => ({
-      ...prev,
-      auth_type: "BEARER_TOKEN",
-      username: data.username || prev.username,
-      encrypted_secret: data.token || prev.encrypted_secret,
-      api_endpoint_url:
-        !prev.api_endpoint_url || prev.api_endpoint_url.includes("public.kiotapi.com")
-          ? "https://api-man1.kiotviet.vn/api/invoices?format=json&$top=15"
-          : prev.api_endpoint_url,
-    }));
+    setSupForm((prev) => {
+      const nextReqCfg: Record<string, unknown> = { ...(prev.request_config || {}) };
+      if (data.retailer) nextReqCfg.retailer = data.retailer;
+      if (Array.isArray(data.branch_ids) && data.branch_ids.length > 0) {
+        nextReqCfg.branch_ids = data.branch_ids;
+      } else if (data.branch_id != null) {
+        nextReqCfg.branch_ids = [data.branch_id];
+      }
+      if (data.branch_id != null) nextReqCfg.branch_id = data.branch_id;
+      if (data.branch_name) nextReqCfg.branch_name = data.branch_name;
+      if (data.group_id) nextReqCfg.group_id = data.group_id;
+      if (data.fingerprint_key) nextReqCfg.fingerprint_key = data.fingerprint_key;
+      if (data.expires_at) nextReqCfg.token_expires_at = data.expires_at;
+      return {
+        ...prev,
+        auth_type: "BEARER_TOKEN",
+        username: data.username || prev.username,
+        encrypted_secret: data.token || prev.encrypted_secret,
+        api_endpoint_url:
+          !prev.api_endpoint_url || prev.api_endpoint_url.includes("public.kiotapi.com")
+            ? "https://api-man1.kiotviet.vn/api/invoices?format=json&$top=15"
+            : prev.api_endpoint_url,
+        request_config: nextReqCfg,
+      };
+    });
     setKvSuccess(data.message || "Đã lấy Bearer token KiotViet thành công!");
     setKvModalOpen(false);
     setTestResult({
@@ -990,6 +1013,7 @@ export default function MultiTenantSupplierConfigsPage() {
           supplier_code: supForm.supplier_code,
           supplier_config_id: editingSupId,
           request_config: {
+            ...(supForm.request_config || {}),
             distributor_code: supForm.distributor_code,
           },
         }),
@@ -1107,6 +1131,7 @@ export default function MultiTenantSupplierConfigsPage() {
           distributor_id: selectedDistributorId,
           ...supForm,
           request_config: {
+            ...(supForm.request_config || {}),
             distributor_code: supForm.distributor_code,
           },
         }),
@@ -1121,6 +1146,7 @@ export default function MultiTenantSupplierConfigsPage() {
             distributor_id: selectedDistributorId,
             ...supForm,
             request_config: {
+              ...(supForm.request_config || {}),
               distributor_code: supForm.distributor_code,
             },
           }),
@@ -1467,6 +1493,7 @@ export default function MultiTenantSupplierConfigsPage() {
                     has_secret: false,
                     session_cookie: "",
                     field_mapping: { ...((defaultPreset.field_mapping as Record<string, string>) || {}) },
+                    request_config: {},
                   });
                   setSupDrawerOpen(true);
                 }}
@@ -1587,6 +1614,7 @@ export default function MultiTenantSupplierConfigsPage() {
                           has_secret: Boolean(cfg.has_secret),
                           session_cookie: "",
                           field_mapping: { ...(cfg.field_mapping || {}) },
+                          request_config: { ...(cfg.request_config || {}) },
                         });
                         setShowSecret(false);
                         setSupDrawerOpen(true);

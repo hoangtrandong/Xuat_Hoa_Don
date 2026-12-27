@@ -66,6 +66,28 @@ def test_build_invoice_list_request_matches_ui_paging_and_filter():
     assert filters["TimeRange"] == "lastmonth"
 
 
+def test_build_invoice_list_request_custom_range_uses_other_and_exclusive_next_day():
+    _, body = MODULE.build_invoice_list_request(
+        branch_id="1332852",
+        period="lastmonth",
+        top=15,
+        skip=0,
+        from_date="2026-12-27",
+        to_date="2026-12-27",
+    )
+    filters = json.loads(body["FiltersForOrm"])
+
+    assert filters["BranchIds"] == [1332852]
+    assert filters["TimeRange"] == "other"
+    assert filters["FromDate"] == "2026-12-27T00:00:00"
+    assert filters["ToDate"] == "2026-12-28T00:00:00"
+    assert body["$filter"] == (
+        "(PurchaseDate ge datetime'2026-12-27T00:00:00' "
+        "and PurchaseDate lt datetime'2026-12-28T00:00:00' "
+        "and (UsingCod eq 0 or UsingCod eq null))"
+    )
+
+
 @pytest.mark.parametrize(
     "challenge",
     [

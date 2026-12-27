@@ -2708,6 +2708,7 @@ def _fetch_kiotviet_invoice_rows(
     branch_ids: list[int],
     progress_cb: Any = None,
     max_invoices: int | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     jwt_retailer, jwt_branch_id = extract_kiotviet_jwt_claims(token)
     if jwt_retailer:
@@ -2720,6 +2721,7 @@ def _fetch_kiotviet_invoice_rows(
         "Accept": "application/json",
         "Content-Type": "application/json",
         "Retailer": retailer,
+        "X-RETAILER-CODE": retailer,
         "Origin": f"https://{retailer}.kiotviet.vn",
         "Referer": f"https://{retailer}.kiotviet.vn/",
         "Authorization": f"Bearer {token}",
@@ -2728,6 +2730,12 @@ def _fetch_kiotviet_invoice_rows(
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         ),
     }
+    if branch_ids:
+        headers["BranchId"] = str(branch_ids[0])
+    if extra_headers:
+        for k, v in extra_headers.items():
+            if v:
+                headers[k] = str(v)
     includes = (
         "BranchName",
         "Branch",
@@ -2758,14 +2766,15 @@ def _fetch_kiotviet_invoice_rows(
     )
     start = from_date.isoformat()
     end = to_date.isoformat()
+    next_day = (to_date + timedelta(days=1)).isoformat()
     filters = {
         "BranchIds": branch_ids,
         "PriceBookIds": [],
-        "FromDate": None,
-        "ToDate": None,
-        "FromDateStr": start,
-        "ToDateStr": end,
-        "TimeRange": "custom",
+        "FromDate": f"{start}T00:00:00",
+        "ToDate": f"{next_day}T00:00:00",
+        "FromDateStr": None,
+        "ToDateStr": None,
+        "TimeRange": "other",
         "InvoiceStatus": [1],
         "UsingCod": [0],
         "TableIds": [],
@@ -2796,7 +2805,7 @@ def _fetch_kiotviet_invoice_rows(
             "$skip": skip,
             "$filter": (
                 f"(PurchaseDate ge datetime'{start}T00:00:00' "
-                f"and PurchaseDate le datetime'{end}T23:59:59' "
+                f"and PurchaseDate lt datetime'{next_day}T00:00:00' "
                 "and (UsingCod eq 0 or UsingCod eq null))"
             ),
         }
@@ -3007,7 +3016,24 @@ class RestApiSupplierConnector(BaseSupplierConnector):
             except (TypeError, ValueError) as exc:
                 raise RuntimeError("Mã chi nhánh KiotViet phải là số nguyên.") from exc
 
+            extra_kv_headers: dict[str, str] = {}
+            if req_cfg.get("group_id"):
+                extra_kv_headers["X-GROUP-ID"] = str(req_cfg["group_id"])
+            if req_cfg.get("fingerprint_key"):
+                extra_kv_headers["FingerPrintKey"] = str(req_cfg["fingerprint_key"])
+
             with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+                if extra_kv_headers:
+                    return _fetch_kiotviet_invoice_rows(
+                        client,
+                        retailer,
+                        bearer_token,
+                        from_date,
+                        to_date,
+                        branch_ids,
+                        progress_cb,
+                        extra_headers=extra_kv_headers,
+                    )
                 return _fetch_kiotviet_invoice_rows(
                     client,
                     retailer,

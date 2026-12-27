@@ -6,7 +6,7 @@ import csv
 import json
 import os
 import sys
-from datetime import date
+from datetime import date, timedelta
 from getpass import getpass
 from pathlib import Path
 from typing import Any
@@ -200,16 +200,18 @@ def build_invoice_list_request(
     custom_range = bool(from_date or to_date)
     if custom_range and (not from_date or not to_date):
         raise ValueError("Cần truyền đồng thời --from-date và --to-date.")
+    next_day = None
     if custom_range:
-        period = "custom"
+        period = "other"
+        next_day = (date.fromisoformat(str(to_date)) + timedelta(days=1)).isoformat()
 
     filters: dict[str, Any] = {
         "BranchIds": [int(branch_id)] if branch_id else [],
         "PriceBookIds": [],
-        "FromDate": None,
-        "ToDate": None,
-        "FromDateStr": from_date if custom_range else None,
-        "ToDateStr": to_date if custom_range else None,
+        "FromDate": f"{from_date}T00:00:00" if custom_range else None,
+        "ToDate": f"{next_day}T00:00:00" if custom_range else None,
+        "FromDateStr": None,
+        "ToDateStr": None,
         "TimeRange": period,
         "InvoiceStatus": [1],
         "UsingCod": [0],
@@ -230,7 +232,7 @@ def build_invoice_list_request(
     if custom_range:
         invoice_filter = (
             f"(PurchaseDate ge datetime'{from_date}T00:00:00' "
-            f"and PurchaseDate le datetime'{to_date}T23:59:59' "
+            f"and PurchaseDate lt datetime'{next_day}T00:00:00' "
             "and (UsingCod eq 0 or UsingCod eq null))"
         )
     else:
@@ -412,6 +414,8 @@ def main() -> int:
             except ValueError:
                 print("Loi: --branch-id phai la so nguyen.", file=sys.stderr)
                 return 2
+            headers["BranchId"] = str(args.branch_id)
+        headers["X-RETAILER-CODE"] = retailer
 
         detail_base_url = f"{API_BASE}/api/invoices"
         invoices: list[dict[str, Any]] = []

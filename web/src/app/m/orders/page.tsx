@@ -18,7 +18,7 @@ import {
 import { API_URL, apiFetch } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
 import { useDistributorContext } from "@/lib/distributor-context";
-import { formatNumber, formatVNDFull } from "@/lib/format";
+import { formatCartonBox, formatNumber, formatVNDFull, splitCartons } from "@/lib/format";
 import { type MobileCurrentUser, todayInputDate } from "@/lib/mobile-sales";
 import { cn } from "@/lib/utils";
 
@@ -875,66 +875,304 @@ export default function MobileOrdersPage() {
       )}
 
       {/* Bottom Sheet: Chi tiết đơn hàng */}
-      {detailOrderNo && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end bg-black/55">
-          <div className="flex-1" onClick={() => setDetailOrderNo(null)} />
-          <div className="mobile-sheet-enter mx-auto flex max-h-[85dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl dark:bg-[#151d2b]">
-            <div className="flex items-center justify-between bg-[#14263d] px-4 py-3 text-white">
-              <span className="text-xs font-bold uppercase tracking-wide">
-                Chi tiết đơn {detailOrderNo}
-              </span>
-              <button
-                type="button"
-                onClick={() => setDetailOrderNo(null)}
-                className="rounded-lg p-1.5 text-white hover:bg-white/10"
-              >
-                <X size={18} />
-              </button>
-            </div>
+      {detailOrderNo && (() => {
+        const headerRow =
+          orders.find((row) => strVal(row, "Số đơn hàng", "orderNumber", "order_number") === detailOrderNo) ||
+          detailLines[0] ||
+          {};
+        const detailCustCode = strVal(headerRow, "Mã KH", "Mã khách hàng", "customerCode", "customer_code");
+        const detailCustName = strVal(headerRow, "Tên KH", "Tên khách hàng", "customerName", "customer_name");
+        const detailAddress = strVal(headerRow, "Địa chỉ", "customerAddress", "customer_address");
+        const detailOrderDate = strVal(headerRow, "Ngày đơn hàng", "Ngày tạo", "orderDate", "order_date");
+        const detailDeliveryDate = strVal(headerRow, "Ngày giao hàng", "Ngày giao", "deliveryDate", "delivery_date");
+        const detailStaff = strVal(headerRow, "Tên NVBH", "Mã NVBH", "staffName", "staff_name");
+        const detailDeliveryStaff = strVal(headerRow, "Tên NVGH", "Mã NVGH", "deliveryEmployeeName");
+        const detailOrderType = strVal(headerRow, "_order_type", "Loại đơn", "Trạng thái tạo đơn");
+        const detailStatus = strVal(headerRow, "Tình trạng xuất kho", "_delivery_status", "Trạng thái");
+        const detailNote = strVal(headerRow, "Ghi chú", "note");
+        const canEditDetail = isEligibleManualOrder(headerRow);
 
-            <div className="flex-1 space-y-2 overflow-y-auto p-3.5 pb-[max(1rem,env(safe-area-inset-bottom))]">
-              {detailLoading ? (
-                <div className="flex items-center justify-center py-10">
-                  <Loader2 size={22} className="animate-spin text-sky-600" />
-                </div>
-              ) : detailLines.length === 0 ? (
-                <p className="py-8 text-center text-xs text-slate-500">
-                  Không có dòng chi tiết sản phẩm.
-                </p>
-              ) : (
-                detailLines.map((line, i) => {
-                  const sku = strVal(line, "Mã sản phẩm", "productCode", "product_code");
-                  const name = strVal(line, "Tên sản phẩm", "Sản phẩm", "productName", "product_name");
-                  const qty = numVal(line, "Số lượng", "quantity");
-                  const promo = numVal(line, "Số lượng KM", "SL khuyến mãi", "promoQuantity", "promo_quantity");
-                  const amount = numVal(line, "Thành tiền", "Giá trị", "Tổng tiền", "amount", "totalAmount");
-                  return (
-                    <div
-                      key={`${sku}-${i}`}
-                      className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs"
-                    >
-                      <div className="font-bold text-slate-900">{name || sku}</div>
-                      <div className="mt-1 flex items-center justify-between text-[11px] text-slate-600">
-                        <span>
-                          {sku} · SL: <strong>{formatNumber(qty)}</strong>
-                          {promo > 0 && (
-                            <span className="ml-1.5 font-bold text-emerald-600">
-                              +{formatNumber(promo)} KM
-                            </span>
-                          )}
+        let sumCartons = 0;
+        let sumLoose = 0;
+        let sumQty = 0;
+        let sumPromo = 0;
+        let sumGross = 0;
+        let sumDiscount = 0;
+        let sumNet = 0;
+
+        const parsedDetailLines = detailLines.map((line) => {
+          const sku = strVal(line, "Mã sản phẩm", "productCode", "product_code");
+          const name = strVal(line, "Tên sản phẩm", "Sản phẩm", "productName", "product_name");
+          const unit = strVal(line, "ĐVT", "unit", "unit_name") || "đơn vị";
+          const bpc = Math.max(1, Math.floor(numVal(line, "_boxes_per_carton", "boxes_per_carton", "boxesPerCarton")));
+          const qty = numVal(line, "Số lượng", "quantity");
+          const promo = numVal(line, "Số lượng KM", "SL khuyến mãi", "promoQuantity", "promo_quantity");
+          const price = numVal(line, "Giá bán", "Đơn giá", "unitPrice", "unit_price", "price");
+          const discount = numVal(line, "Số tiền CK", "Chiết khấu", "discountAmount", "discount_amount", "discount");
+          const rawNet = numVal(line, "Thành tiền", "Giá trị", "Tổng tiền", "amount", "totalAmount");
+          const gross = price > 0 && qty > 0 ? price * qty : rawNet + discount;
+          const net = rawNet > 0 ? rawNet : Math.max(0, gross - discount);
+          const split = splitCartons(qty, bpc);
+          sumCartons += split.cartons;
+          sumLoose += split.looseBoxes;
+          sumQty += qty;
+          sumPromo += promo;
+          sumGross += gross;
+          sumDiscount += discount;
+          sumNet += net;
+          return { sku, name, unit, bpc, qty, promo, price, discount, net, split };
+        });
+
+        return (
+          <div className="fixed inset-0 z-50 flex flex-col justify-end bg-black/60">
+            <div className="flex-1" onClick={() => setDetailOrderNo(null)} />
+            <div className="mobile-sheet-enter mx-auto flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-400 bg-white shadow-2xl dark:border-[#2a3547] dark:bg-[#101827]">
+              {/* Header chuẩn GEMINI.md (#14263d + icon đỏ) */}
+              <div className="flex items-center justify-between bg-[#14263d] px-3.5 py-2.5 text-white">
+                <div className="flex min-w-0 items-center gap-2">
+                  <ClipboardList size={17} className="shrink-0 text-red-500" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-xs font-bold uppercase tracking-wide text-white">
+                        Chi tiết đơn {detailOrderNo}
+                      </span>
+                      {detailStatus && (
+                        <span className="shrink-0 rounded-full bg-sky-500/25 px-2 py-0.5 text-[10px] font-semibold text-sky-200">
+                          {detailStatus}
                         </span>
-                        <span className="font-bold text-sky-700">
-                          {formatVNDFull(amount)}
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailOrderNo(null)}
+                  className="rounded p-1 text-white hover:bg-white/10"
+                  aria-label="Đóng"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="flex-1 overflow-y-auto">
+                {/* Khối thông tin chung đơn hàng */}
+                <div className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs dark:border-[#2a3547] dark:bg-[#151f31]">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
+                        Khách hàng
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                        {detailCustCode && (
+                          <span className="rounded bg-[#14263d] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white dark:bg-sky-600">
+                            {detailCustCode}
+                          </span>
+                        )}
+                        <span className="text-sm font-bold text-slate-900 dark:text-white">
+                          {detailCustName || "Khách hàng"}
                         </span>
                       </div>
+                      {detailAddress && (
+                        <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          {detailAddress}
+                        </p>
+                      )}
                     </div>
-                  );
-                })
-              )}
+                  </div>
+
+                  <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 border-t border-slate-200/80 pt-2 text-[11px] dark:border-[#2a3547]">
+                    <div>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">Ngày đơn: </span>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        {detailOrderDate || "—"}
+                      </span>
+                    </div>
+                    {detailDeliveryDate && (
+                      <div>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">Ngày giao: </span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {detailDeliveryDate}
+                        </span>
+                      </div>
+                    )}
+                    {detailOrderType && (
+                      <div>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">Loại đơn: </span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {detailOrderType}
+                        </span>
+                      </div>
+                    )}
+                    {detailStaff && (
+                      <div>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">NVBH: </span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {detailStaff}
+                        </span>
+                      </div>
+                    )}
+                    {detailDeliveryStaff && (
+                      <div>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">NVGH: </span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {detailDeliveryStaff}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {detailNote && (
+                    <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
+                      <span className="font-semibold">Ghi chú:</span> {detailNote}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section danh sách sản phẩm */}
+                <div className="border-b border-sky-100 bg-sky-50/60 px-3.5 py-1.5 text-[11px] font-bold uppercase text-sky-800 dark:border-[#2a3547] dark:bg-sky-950/30 dark:text-sky-300">
+                  Danh sách sản phẩm ({parsedDetailLines.length} mặt hàng)
+                </div>
+
+                <div className="divide-y divide-slate-200 px-3.5 py-2 dark:divide-[#2a3547]">
+                  {detailLoading ? (
+                    <div className="flex items-center justify-center py-10">
+                      <Loader2 size={22} className="animate-spin text-sky-600" />
+                    </div>
+                  ) : parsedDetailLines.length === 0 ? (
+                    <p className="py-8 text-center text-xs text-slate-500">
+                      Không có dòng chi tiết sản phẩm.
+                    </p>
+                  ) : (
+                    parsedDetailLines.map((item, i) => (
+                      <div key={`${item.sku}-${i}`} className="py-2.5 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-start gap-1.5">
+                              <span className="mt-0.5 inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded bg-slate-200 px-1 text-[10px] font-bold text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                                {i + 1}
+                              </span>
+                              <span className="font-bold leading-snug text-slate-900 dark:text-white">
+                                {item.name || item.sku}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-5 text-[10px]">
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                {item.sku}
+                              </span>
+                              {item.bpc > 1 ? (
+                                <span className="text-slate-500 dark:text-slate-400">
+                                  1T = {item.bpc} {item.unit}
+                                </span>
+                              ) : (
+                                <span className="font-semibold text-amber-600 dark:text-amber-400">
+                                  ⚠ Chưa ĐK quy cách
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="mt-2 grid grid-cols-3 gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 pl-5 text-[11px] dark:bg-[#172133]">
+                          <div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                              Thùng / Lẻ
+                            </div>
+                            <div className="font-bold text-slate-900 dark:text-white">
+                              {formatCartonBox(item.qty, item.bpc, item.unit)}
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                              Tổng: {formatNumber(item.qty)} {item.unit}
+                            </div>
+                          </div>
+
+                          <div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                              Đơn giá
+                            </div>
+                            <div className="font-semibold tabular-nums text-slate-800 dark:text-slate-200">
+                              {formatVNDFull(Math.round(item.price))}
+                            </div>
+                            {item.promo > 0 && (
+                              <div className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                                +{formatNumber(item.promo)} {item.unit} KM
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="text-right">
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                              Thành tiền
+                            </div>
+                            <div className="font-extrabold tabular-nums text-sky-700 dark:text-sky-400">
+                              {formatVNDFull(Math.round(item.net))}
+                            </div>
+                            {item.discount > 0 && (
+                              <div className="text-[10px] font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                                CK: -{formatVNDFull(Math.round(item.discount))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Footer tổng kết chuẩn GEMINI.md */}
+              <div className="border-t border-slate-300 bg-slate-100 px-3.5 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] dark:border-[#2a3547] dark:bg-[#151f31]">
+                {!detailLoading && parsedDetailLines.length > 0 && (
+                  <div className="mb-2.5 space-y-1 text-xs">
+                    <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                      <span>
+                        Tổng Thùng / Lẻ:{" "}
+                        <strong className="text-slate-900 dark:text-white">
+                          {sumCartons}T {sumLoose} Lẻ
+                        </strong>{" "}
+                        (SL: {formatNumber(sumQty)}
+                        {sumPromo > 0 ? ` + ${formatNumber(sumPromo)} KM` : ""})
+                      </span>
+                      {sumDiscount > 0 && (
+                        <span className="font-semibold text-amber-700 dark:text-amber-400">
+                          CK: -{formatVNDFull(Math.round(sumDiscount))}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between border-t border-slate-200 pt-1.5 dark:border-[#2a3547]">
+                      <span className="text-xs font-bold uppercase text-slate-700 dark:text-slate-200">
+                        Tổng thanh toán
+                      </span>
+                      <span className="text-base font-extrabold tabular-nums text-sky-700 dark:text-sky-400">
+                        {formatVNDFull(Math.round(sumNet))}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDetailOrderNo(null)}
+                    className="flex-1 rounded bg-red-700 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-800"
+                  >
+                    Đóng
+                  </button>
+                  {canEditDetail && (
+                    <Link
+                      href={`/m?edit=${encodeURIComponent(detailOrderNo)}`}
+                      onClick={() => setDetailOrderNo(null)}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded bg-sky-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky-700"
+                    >
+                      <Pencil size={13} /> Sửa đơn này
+                    </Link>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

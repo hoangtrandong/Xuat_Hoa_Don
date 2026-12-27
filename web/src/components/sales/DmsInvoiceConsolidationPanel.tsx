@@ -349,11 +349,27 @@ export default function DmsInvoiceConsolidationPanel({
       else if (deliveryFilterMode === "ALL") params.set("only_delivered", "false");
 
       const res = await apiFetch(`${API_URL}/einvoice/dms-consolidation?${params.toString()}`);
-      const payload = await res.json();
-      if (!res.ok) {
-        throw new Error(payload.detail || "Không thể tổng hợp đơn hàng DMS.");
+      const rawText = await res.text();
+      let payload: Record<string, unknown> | null = null;
+      try {
+        payload = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
+      } catch {
+        payload = null;
       }
-      const typed = payload as ConsolidationResponse;
+      if (!res.ok) {
+        const detail =
+          (payload && typeof payload.detail === "string" ? payload.detail : "") ||
+          (res.status === 504
+            ? "Máy chủ phản hồi quá chậm (504 Gateway Timeout). Vui lòng thử thu hẹp khoảng ngày hoặc bấm Làm mới."
+            : res.status === 502 || res.status === 503
+              ? "Hệ thống đang khởi động lại hoặc quá tải tạm thời. Vui lòng thử lại sau vài giây."
+              : rawText?.slice(0, 200) || `Không thể tổng hợp đơn hàng DMS (HTTP ${res.status}).`);
+        throw new Error(detail);
+      }
+      if (!payload) {
+        throw new Error("Phản hồi từ máy chủ không hợp lệ.");
+      }
+      const typed = payload as unknown as ConsolidationResponse;
       setData(typed);
       // Tự động tích chọn tất cả các nhóm hợp lệ đang Chờ xuất (không tích nhóm đã xuất / đã hủy)
       setSelectedKeys(

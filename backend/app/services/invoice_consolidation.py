@@ -283,6 +283,10 @@ def consolidate_dms_orders_for_invoicing(
         )
         .order_by(VinamilkOrderSnapshot.order_number.asc(), VinamilkOrderSnapshot.id.asc())
     )
+    if target_dist_code:
+        stmt = stmt.where(
+            func.upper(func.trim(VinamilkOrderSnapshot.distributor_code)) == target_dist_code
+        )
     snapshots = list(db.scalars(stmt).all())
 
     # Lọc bỏ các dòng Đơn Âm_Dương (chỉ dùng theo dõi sổ NVBH, tuyệt đối không gom lên HĐĐT)
@@ -505,12 +509,13 @@ def consolidate_dms_orders_for_invoicing(
             customer_map[key] = c
 
     prod_map: dict[str, Product] = {}
-    all_products = db.scalars(
-        select(Product).options(
-            selectinload(Product.unit),
-            selectinload(Product.invoice_product),
-        )
-    ).all()
+    prod_stmt = select(Product).options(
+        selectinload(Product.unit),
+        selectinload(Product.invoice_product),
+    )
+    if distributor_id is not None:
+        prod_stmt = prod_stmt.where(Product.distributor_id == distributor_id)
+    all_products = db.scalars(prod_stmt).all()
     for p in all_products:
         if p.sku:
             prod_map[p.sku.strip().upper()] = p
@@ -565,14 +570,19 @@ def consolidate_dms_orders_for_invoicing(
                 distributor_invoice_profile_map[(sku, None)] = (invoice_code, invoice_name)
 
     # Nạp sẵn bảng CqtProductMapping (Phase 3) để phân giải Công ty QL & Sản phẩm XHĐ không phụ thuộc bảng products cũ
-    cqt_map_rows = db.scalars(
+    cqt_map_stmt = (
         select(CqtProductMapping)
         .options(
             selectinload(CqtProductMapping.company),
             selectinload(CqtProductMapping.invoice_product).selectinload(InvoiceProduct.default_company),
         )
         .order_by(CqtProductMapping.is_primary.desc(), CqtProductMapping.last_purchased_at.desc().nullslast())
-    ).all()
+    )
+    if distributor_id is not None:
+        cqt_map_stmt = cqt_map_stmt.join(Company, CqtProductMapping.company_id == Company.id).where(
+            Company.distributor_id == distributor_id
+        )
+    cqt_map_rows = db.scalars(cqt_map_stmt).all()
     cqt_primary_company_by_sku: dict[str, Company] = {}
     cqt_ip_by_sku: dict[str, InvoiceProduct] = {}
     for cm in cqt_map_rows:
@@ -586,14 +596,19 @@ def consolidate_dms_orders_for_invoicing(
             cqt_ip_by_sku[sku_u] = cm.invoice_product
 
     # Nạp sẵn bảng ProductCompany (fallback legacy) để phân giải Công ty quản lý & Quy đổi quy cách (zero N+1)
-    pc_links = db.scalars(
+    pc_stmt = (
         select(ProductCompany)
         .options(
             selectinload(ProductCompany.company),
             selectinload(ProductCompany.invoice_product),
         )
         .order_by(ProductCompany.is_primary.desc(), ProductCompany.last_purchased_at.desc().nullslast())
-    ).all()
+    )
+    if distributor_id is not None:
+        pc_stmt = pc_stmt.join(Company, ProductCompany.company_id == Company.id).where(
+            Company.distributor_id == distributor_id
+        )
+    pc_links = db.scalars(pc_stmt).all()
     prod_company_map: dict[tuple[int, int], ProductCompany] = {}
     prod_primary_company: dict[int, Company] = {}
     prod_by_id = {p.id: p for p in all_products}
@@ -721,10 +736,8 @@ def consolidate_dms_orders_for_invoicing(
                 continue
 
         snap_dist_code = (snap.distributor_code or "").strip().upper()
-        row_dist_code = snap_dist_code or (
-            "" if is_vinamilk_supplier(sup) else str(raw.get("Mã NPP") or "").strip().upper()
-        )
-        if target_dist_code and row_dist_code and row_dist_code != target_dist_code:
+        row_dist_code = snap_dist_code or str(raw.get("Mã NPP") or "").strip().upper()
+        if target_dist_code and row_dist_code != target_dist_code:
             continue
 
         m_qty, m_promo_qty, m_net_amt = _extract_line_metrics(raw)

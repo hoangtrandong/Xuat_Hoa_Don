@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 from zipfile import BadZipFile
 
@@ -1069,6 +1069,17 @@ def cancel_borrowed_goods(
         return _error(db, exc)
 
 
+def _resolve_delivery_employee_scope(db: Session, current_user: User | None):
+    """Trả về nhân viên NVGH nếu tài khoản đang đăng nhập thuộc vai trò 'delivery' (không phải admin/kho/kế toán)."""
+    if current_user is None:
+        return None
+    role_name = ((getattr(getattr(current_user, "role", None), "name", None) or "")).strip().lower()
+    if role_name != "delivery":
+        return None
+    from app.core.auth import resolve_user_employee
+    return resolve_user_employee(db, current_user)
+
+
 @router.get("/", response_model=List[DeliveryRequestList])
 def list_requests(
     status: str | None = None,
@@ -1082,7 +1093,33 @@ def list_requests(
     and serialization is fast even for requests with 100+ SKUs.
     """
     effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
-    return crud.list_(db, status, distributor_id=effective_dist_id)
+    results = crud.list_(db, status, distributor_id=effective_dist_id)
+    delivery_emp = _resolve_delivery_employee_scope(db, current_user)
+    if delivery_emp is not None and results:
+        emp_id = delivery_emp.id
+        emp_code_upper = (delivery_emp.code or "").strip().upper()
+        emp_name_lower = (delivery_emp.name or "").strip().lower()
+        req_ids = [r.id for r in results]
+        assigned_req_ids = set(
+            db.scalars(
+                select(DeliveryRequestOrderModel.delivery_request_id)
+                .where(
+                    DeliveryRequestOrderModel.delivery_request_id.in_(req_ids),
+                    or_(
+                        DeliveryRequestOrderModel.employee_id == emp_id,
+                        func.upper(func.trim(DeliveryRequestOrderModel.employee_code)) == emp_code_upper,
+                    ),
+                )
+                .distinct()
+            ).all()
+        )
+        filtered = []
+        for req in results:
+            drv = (getattr(req, "driver_name", None) or "").strip().lower()
+            if req.id in assigned_req_ids or (emp_name_lower and emp_name_lower in drv) or (emp_code_upper and emp_code_upper.lower() in drv):
+                filtered.append(req)
+        results = filtered
+    return results
 
 
 @router.post("/", response_model=DeliveryRequest, status_code=201)
@@ -2079,9 +2116,23 @@ def get_settlement(
 ):
     _ensure_request_in_scope(db, request_id, current_user)
     try:
-        return crud.get_settlement(db, request_id)
+        overview = crud.get_settlement(db, request_id)
     except ValueError as exc:
         return _error(db, exc)
+    delivery_emp = _resolve_delivery_employee_scope(db, current_user)
+    if delivery_emp is not None and isinstance(overview, dict) and isinstance(overview.get("orders"), list):
+        emp_id = delivery_emp.id
+        emp_code_upper = (delivery_emp.code or "").strip().upper()
+        matched_orders = [
+            o for o in overview["orders"]
+            if (
+                (isinstance(o, dict) and (o.get("employee_id") == emp_id or str(o.get("employee_code") or "").strip().upper() == emp_code_upper))
+                or (not isinstance(o, dict) and (getattr(o, "employee_id", None) == emp_id or str(getattr(o, "employee_code", "") or "").strip().upper() == emp_code_upper))
+            )
+        ]
+        if matched_orders:
+            overview = {**overview, "orders": matched_orders}
+    return overview
 
 
 @router.post("/{request_id}/settlement/orders/{order_id}/pay", response_model=DeliveryRequestOrder)

@@ -6,9 +6,12 @@ import {
   Banknote,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CreditCard,
   Loader2,
   MapPin,
+  Package,
   PackageMinus,
   QrCode,
   RefreshCw,
@@ -18,7 +21,7 @@ import {
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
 import { useDistributorContext } from "@/lib/distributor-context";
-import { formatVND } from "@/lib/format";
+import { formatCartonBox, formatNumber, formatVND, formatVNDFull } from "@/lib/format";
 import PodCaptureWidget, { type PodCaptureResult } from "@/components/mobile/PodCaptureWidget";
 
 type TripSummary = {
@@ -91,13 +94,15 @@ type TripDetail = {
 };
 
 const inputCls =
-  "w-full min-w-0 rounded border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500";
+  "w-full min-w-0 rounded border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 dark:border-[#2a3547] dark:bg-[#0f172a] dark:text-slate-100";
 
 export default function MobileDeliveriesPage() {
   const { effectiveDistributorId } = useDistributorContext();
   const [trips, setTrips] = useState<TripSummary[]>([]);
+  const [tripTab, setTripTab] = useState<"active" | "completed">("active");
   const [selectedTripId, setSelectedTripId] = useState<number | null>(null);
   const [tripDetail, setTripDetail] = useState<TripDetail | null>(null);
+  const [expandedOrderIds, setExpandedOrderIds] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -152,6 +157,10 @@ export default function MobileDeliveriesPage() {
     setReturnOrder(ord);
   }
 
+  const activeTripsList = trips.filter((t) => (t.status || "").toUpperCase() !== "COMPLETED");
+  const completedTripsList = trips.filter((t) => (t.status || "").toUpperCase() === "COMPLETED");
+  const visibleTrips = tripTab === "active" ? activeTripsList : completedTripsList;
+
   const loadTrips = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -159,11 +168,16 @@ export default function MobileDeliveriesPage() {
       const res = await apiFetch(`${API_URL}/delivery-requests/?limit=30`);
       if (!res.ok) throw new Error("Không thể tải danh sách chuyến giao hàng.");
       const data = (await res.json()) as TripSummary[];
-      const activeTrips = data.filter((t) => t.status !== "CANCELLED");
-      setTrips(activeTrips);
-      if (activeTrips.length > 0) {
+      const nonCancelled = data.filter((t) => (t.status || "").toUpperCase() !== "CANCELLED");
+      setTrips(nonCancelled);
+      const activeOnly = nonCancelled.filter((t) => (t.status || "").toUpperCase() !== "COMPLETED");
+      const targetList = activeOnly.length > 0 ? activeOnly : nonCancelled;
+      if (activeOnly.length === 0 && nonCancelled.length > 0) {
+        setTripTab("completed");
+      }
+      if (targetList.length > 0) {
         setSelectedTripId((prev) =>
-          prev && activeTrips.some((t) => t.id === prev) ? prev : activeTrips[0].id,
+          prev && targetList.some((t) => t.id === prev) ? prev : targetList[0].id,
         );
       } else {
         setSelectedTripId(null);
@@ -175,6 +189,26 @@ export default function MobileDeliveriesPage() {
       setLoading(false);
     }
   }, [effectiveDistributorId]);
+
+  function handleSwitchTripTab(nextTab: "active" | "completed") {
+    setTripTab(nextTab);
+    const nextList = nextTab === "active" ? activeTripsList : completedTripsList;
+    if (nextList.length > 0) {
+      setSelectedTripId(nextList[0].id);
+    } else {
+      setSelectedTripId(null);
+      setTripDetail(null);
+    }
+  }
+
+  function toggleOrderExpanded(orderId: number) {
+    setExpandedOrderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(orderId)) next.delete(orderId);
+      else next.add(orderId);
+      return next;
+    });
+  }
 
   const loadTripDetail = useCallback(async (tripId: number) => {
     setLoading(true);
@@ -354,28 +388,62 @@ export default function MobileDeliveriesPage() {
 
   return (
     <div className="flex flex-1 flex-col gap-3 p-3">
-      {/* Chọn chuyến xe */}
-      <div className="rounded-lg border border-slate-300 bg-white p-3 shadow-sm">
-        <div className="mb-1.5 flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-700">
+      {/* Chọn chuyến xe + Tab Đang giao / Đã hoàn tất */}
+      <div className="rounded-lg border border-slate-300 bg-white p-3 shadow-sm dark:border-[#2a3547] dark:bg-[#151d2b]">
+        <div className="mb-2 flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-700 dark:text-slate-200">
             <Truck size={15} className="text-red-500" />
             Chuyến Giao Hàng Của Tôi
           </div>
           <button
             type="button"
             onClick={() => (selectedTripId ? void loadTripDetail(selectedTripId) : void loadTrips())}
-            className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
+            className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-50 dark:border-[#2a3547] dark:text-slate-300 dark:hover:bg-slate-800"
+            aria-label="Tải lại chuyến giao hàng"
           >
             <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
           </button>
         </div>
+
+        {/* Tab trạng thái chuyến */}
+        <div className="mb-2 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => handleSwitchTripTab("active")}
+            className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition-colors ${
+              tripTab === "active"
+                ? "bg-[#14263d] text-white dark:bg-sky-600"
+                : "border border-slate-200 bg-slate-50 text-slate-600 dark:border-[#2a3547] dark:bg-[#0f172a] dark:text-slate-300"
+            }`}
+          >
+            Đang giao / Chờ giao ({activeTripsList.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSwitchTripTab("completed")}
+            className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition-colors ${
+              tripTab === "completed"
+                ? "bg-[#14263d] text-white dark:bg-sky-600"
+                : "border border-slate-200 bg-slate-50 text-slate-600 dark:border-[#2a3547] dark:bg-[#0f172a] dark:text-slate-300"
+            }`}
+          >
+            Đã hoàn tất ({completedTripsList.length})
+          </button>
+        </div>
+
         <select
           value={selectedTripId ?? ""}
           onChange={(e) => setSelectedTripId(e.target.value ? Number(e.target.value) : null)}
           className={inputCls}
         >
-          {trips.length === 0 && <option value="">Chưa có chuyến giao hàng nào</option>}
-          {trips.map((t) => (
+          {visibleTrips.length === 0 && (
+            <option value="">
+              {tripTab === "active"
+                ? "Không có chuyến đang giao / chờ giao"
+                : "Chưa có chuyến nào đã hoàn tất"}
+            </option>
+          )}
+          {visibleTrips.map((t) => (
             <option key={t.id} value={t.id}>
               {t.code} {t.vehicle_plate_number ? `· ${t.vehicle_plate_number}` : ""}{" "}
               {t.route_code ? `· ${t.route_code}` : ""} ({t.status})
@@ -409,41 +477,128 @@ export default function MobileDeliveriesPage() {
             const isSettled = ["PAID", "PAID_BANK", "PAID_CASH", "TRANSFERRED_DEBT", "RETURNED"].includes(
               ord.payment_status
             );
+            const isExpanded = expandedOrderIds.has(ord.id);
+            const orderItems = ord.order_items || [];
+            const tripItemByProductId = new Map((tripDetail?.items || []).map((it) => [it.product_id, it]));
+
             return (
               <div
                 key={ord.id}
-                className="rounded-lg border border-slate-300 bg-white p-3 shadow-sm"
+                className="rounded-lg border border-slate-300 bg-white p-3 shadow-sm dark:border-[#2a3547] dark:bg-[#151d2b]"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-xs font-bold text-[#14263d]">
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => toggleOrderExpanded(ord.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      toggleOrderExpanded(ord.id);
+                    }
+                  }}
+                  className="flex cursor-pointer items-start justify-between gap-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded bg-[#14263d] px-1.5 py-0.5 font-mono text-[11px] font-bold text-white dark:bg-sky-600">
                         {ord.order_number}
                       </span>
                       {ord.delivery_status === "PARTIAL_DELIVERED" && (
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-900/60 dark:text-amber-200">
                           Giao 1 phần
                         </span>
                       )}
                       {ord.einvoice_status === "ADJUSTMENT_REQUIRED" && (
-                        <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
+                        <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:bg-red-900/60 dark:text-red-200">
                           Cần HĐ ĐC giảm
                         </span>
                       )}
                     </div>
-                    <p className="mt-0.5 truncate text-xs font-semibold text-slate-800">
+                    <p className="mt-1 truncate text-xs font-bold text-slate-900 dark:text-white">
                       {ord.customer_name || ord.customer_code || "Khách lẻ"}
                     </p>
+                    <div className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-semibold text-sky-700 dark:text-sky-400">
+                      <Package size={11} />
+                      <span>
+                        {orderItems.length > 0
+                          ? `Xem chi tiết ${orderItems.length} sản phẩm`
+                          : "Xem chi tiết hàng hóa"}
+                      </span>
+                      {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                    </div>
                   </div>
-                  <div className="text-right">
-                    <div className="text-xs font-bold text-sky-700">{formatVND(netAmt)}</div>
+                  <div className="shrink-0 text-right">
+                    <div className="text-sm font-extrabold tabular-nums text-sky-700 dark:text-sky-400">
+                      {formatVNDFull(Math.round(netAmt))}
+                    </div>
                     {Number(ord.returned_amount || 0) > 0 && (
-                      <div className="text-[10px] text-rose-600">
+                      <div className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
                         Đã trả: -{formatVND(Number(ord.returned_amount))}
                       </div>
                     )}
                   </div>
                 </div>
+
+                {/* Bảng chi tiết sản phẩm khi chạm mở rộng */}
+                {isExpanded && (
+                  <div className="mt-2.5 overflow-x-auto rounded-lg border border-slate-200 dark:border-[#2a3547]">
+                    {orderItems.length === 0 ? (
+                      <p className="bg-slate-50 px-3 py-2.5 text-center text-[11px] text-slate-500 dark:bg-[#0f172a] dark:text-slate-400">
+                        Chưa có chi tiết dòng sản phẩm cho đơn này.
+                      </p>
+                    ) : (
+                      <table className="w-full border-collapse text-left">
+                        <thead className="bg-slate-100 text-[10px] font-semibold uppercase text-slate-600 dark:bg-[#172133] dark:text-slate-300">
+                          <tr className="border-b border-slate-200 dark:border-[#2a3547]">
+                            <th className="w-6 px-2 py-1.5 text-center">#</th>
+                            <th className="px-2 py-1.5">Sản phẩm</th>
+                            <th className="whitespace-nowrap px-2 py-1.5 text-center">Thùng / Lẻ</th>
+                            <th className="whitespace-nowrap px-2 py-1.5 text-right">Thành tiền</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {orderItems.map((oi, idx) => {
+                            const meta = tripItemByProductId.get(oi.product_id);
+                            const bpc = Math.max(1, Number(meta?.boxes_per_carton || 1));
+                            const sku = oi.sku || meta?.sku || `#${oi.product_id}`;
+                            const name = oi.product_name || meta?.product_name || sku;
+                            const netQty = Math.max(0, Number(oi.ordered_qty || 0) - Number(oi.returned_qty || 0));
+                            return (
+                              <tr
+                                key={`${oi.product_id}-${idx}`}
+                                className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 dark:border-[#2a3547] dark:even:bg-[#172133]/50"
+                              >
+                                <td className="px-2 py-1.5 text-center text-slate-500 dark:text-slate-400">
+                                  {idx + 1}
+                                </td>
+                                <td className="px-2 py-1.5">
+                                  <div className="font-semibold text-slate-900 dark:text-white">
+                                    {name}
+                                  </div>
+                                  <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                                    {sku}
+                                    {oi.unit_price > 0 ? ` · ${formatVNDFull(Math.round(oi.unit_price))}` : ""}
+                                  </div>
+                                </td>
+                                <td className="whitespace-nowrap px-2 py-1.5 text-center font-semibold text-slate-900 dark:text-white">
+                                  <div>{formatCartonBox(netQty, bpc, "đơn vị")}</div>
+                                  {Number(oi.returned_qty || 0) > 0 && (
+                                    <div className="text-[10px] text-rose-600 dark:text-rose-400">
+                                      Trả: -{formatNumber(Number(oi.returned_qty))}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="whitespace-nowrap px-2 py-1.5 text-right font-bold tabular-nums text-sky-700 dark:text-sky-400">
+                                  {formatVNDFull(Math.round(Number(oi.line_total || 0)))}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                )}
 
                 {isSettled ? (
                   <div className="mt-2.5 flex items-center justify-between rounded bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800">

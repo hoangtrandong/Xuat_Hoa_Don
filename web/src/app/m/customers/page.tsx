@@ -147,9 +147,37 @@ export default function MobileCustomersPage() {
     return list;
   }, [customers, query, routeFilter, onlyMine, ownEmployeeCode]);
 
-  const visible = useMemo(
-    () => filtered.slice(0, visibleCount),
-    [filtered, visibleCount],
+  const groupedStores = useMemo(() => {
+    const groups = new Map<
+      string,
+      { storeKey: string; storeName: string; salesRoute: string; customers: MobileCustomer[] }
+    >();
+    for (const c of filtered) {
+      const sName = (c.storeName || "").trim();
+      const key = sName ? sName.toUpperCase() : "__NO_STORE__";
+      const existing = groups.get(key);
+      if (existing) {
+        existing.customers.push(c);
+        if (!existing.salesRoute && c.salesRoute) existing.salesRoute = c.salesRoute;
+      } else {
+        groups.set(key, {
+          storeKey: key,
+          storeName: sName || "Chưa gán cửa hàng",
+          salesRoute: c.salesRoute || "",
+          customers: [c],
+        });
+      }
+    }
+    return Array.from(groups.values()).sort((a, b) => {
+      if (a.storeKey === "__NO_STORE__") return 1;
+      if (b.storeKey === "__NO_STORE__") return -1;
+      return a.storeName.localeCompare(b.storeName, "vi");
+    });
+  }, [filtered]);
+
+  const visibleStores = useMemo(
+    () => groupedStores.slice(0, visibleCount),
+    [groupedStores, visibleCount],
   );
 
   if (loading) {
@@ -250,80 +278,94 @@ export default function MobileCustomersPage() {
         </div>
       )}
 
-      {/* Customer Cards */}
+      {/* Store-grouped Customer Cards */}
       <div className="flex-1 space-y-2.5 p-3">
-        {visible.length === 0 ? (
+        {visibleStores.length === 0 ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-slate-500">
             <Users size={30} className="mx-auto mb-2 text-slate-300" />
-            <p className="text-sm font-medium">Không có khách hàng nào</p>
+            <p className="text-sm font-medium">Không có cửa hàng / khách hàng nào</p>
           </div>
         ) : (
           <>
-            {visible.map((c) => (
+            {visibleStores.map((group) => (
               <article
-                key={c.id}
-                className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-[#2a3547] dark:bg-[#151d2b]"
+                key={group.storeKey}
+                className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-[#2a3547] dark:bg-[#151d2b]"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="rounded bg-[#14263d] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                        {formatCustomerCode(c.code) || c.code}
+                <div className="flex items-center justify-between gap-2 bg-[#14263d] px-3.5 py-2.5 text-white">
+                  <div className="min-w-0 flex items-center gap-2">
+                    <Building2 size={15} className="shrink-0 text-sky-400" />
+                    <h3 className="truncate text-xs font-extrabold uppercase tracking-wide">
+                      {group.storeName}
+                    </h3>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5 text-[10px]">
+                    {group.salesRoute && (
+                      <span className="inline-flex items-center gap-0.5 rounded-full bg-white/15 px-2 py-0.5 font-semibold">
+                        <MapPin size={10} /> {group.salesRoute}
                       </span>
-                      <h3 className="truncate text-sm font-bold text-slate-900 dark:text-white">
-                        {c.name}
-                      </h3>
-                    </div>
-
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
-                      {c.salesRoute && (
-                        <span className="inline-flex items-center gap-1 font-medium text-sky-700">
-                          <MapPin size={11} /> {c.salesRoute}
-                        </span>
-                      )}
-                      {c.type && (
-                        <span className="inline-flex items-center gap-1">
-                          <Building2 size={11} /> {c.type}
-                        </span>
-                      )}
-                    </div>
-
-                    {c.address && (
-                      <p className="mt-1 line-clamp-1 text-[11px] text-slate-400">
-                        {c.address}
-                      </p>
                     )}
+                    <span className="rounded-full bg-sky-500/30 px-2 py-0.5 font-bold">
+                      {group.customers.length} mã KH
+                    </span>
                   </div>
                 </div>
 
-                <div className="mt-3 flex items-center gap-2 border-t border-slate-100 pt-2.5">
-                  {c.phone && (
-                    <a
-                      href={`tel:${c.phone}`}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 py-2 text-xs font-semibold text-slate-700 active:scale-95"
-                    >
-                      <Phone size={14} className="text-emerald-600" />
-                      Gọi {c.phone}
-                    </a>
-                  )}
-                  <Link
-                    href={`/m?customer=${encodeURIComponent(c.code)}`}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-sky-600 py-2 text-xs font-bold text-white shadow-xs active:scale-95"
-                  >
-                    <ShoppingCart size={14} />
-                    Bấm đơn ngay
-                  </Link>
+                <div className="divide-y divide-slate-100 dark:divide-[#2a3547]">
+                  {group.customers.map((c) => (
+                    <div key={c.id} className="p-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                              {formatCustomerCode(c.code) || c.code}
+                            </span>
+                            <span className="truncate text-sm font-bold text-slate-900 dark:text-white">
+                              {c.name}
+                            </span>
+                          </div>
+                          {c.type && (
+                            <div className="mt-1 text-[11px] text-slate-500">{c.type}</div>
+                          )}
+                          {c.address && (
+                            <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-400">
+                              {c.address}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="mt-2.5 flex items-center gap-2">
+                        {c.phone && (
+                          <a
+                            href={`tel:${c.phone}`}
+                            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 py-2 text-xs font-semibold text-slate-700 active:scale-95"
+                          >
+                            <Phone size={14} className="text-emerald-600" />
+                            Gọi {c.phone}
+                          </a>
+                        )}
+                        <Link
+                          href={`/m?customer=${encodeURIComponent(c.code)}`}
+                          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-sky-600 py-2 text-xs font-bold text-white shadow-xs active:scale-95"
+                        >
+                          <ShoppingCart size={14} />
+                          Bấm đơn ngay
+                        </Link>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </article>
             ))}
 
-            {filtered.length > visibleCount && (
+            {groupedStores.length > visibleCount && (
               <button
                 type="button"
                 onClick={() => setVisibleCount((n) => n + PAGE_STEP)}
                 className="w-full rounded-xl border border-slate-300 bg-white py-3 text-xs font-bold text-sky-700"
               >
-                Xem thêm ({filtered.length - visibleCount} khách hàng)
+                Xem thêm ({groupedStores.length - visibleCount} cửa hàng)
               </button>
             )}
           </>

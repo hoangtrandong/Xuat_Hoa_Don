@@ -7512,6 +7512,13 @@ def update_manual_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    from app.core.auth import is_admin_or_accountant_user
+
+    if not is_admin_or_accountant_user(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Nhân viên bán hàng không được phép sửa đơn hàng. Vui lòng xóa đơn và tạo đơn mới.",
+        )
     _ensure_snapshot_order_in_scope(db, order_number, current_user)
     dist_code = _resolve_user_distributor_code(db, current_user)
     return _update_manual_order(

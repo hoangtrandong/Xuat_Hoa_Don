@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Scissors,
+  Trash2,
   X,
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
@@ -111,6 +112,7 @@ export default function MobileOrdersPage() {
   const [splitAllocations, setSplitAllocations] = useState<MobileSplitAllocation[]>([]);
   const [splitSubmitting, setSplitSubmitting] = useState(false);
   const [splitError, setSplitError] = useState("");
+  const [deletingOrderNo, setDeletingOrderNo] = useState<string | null>(null);
   const [orderNotice, setOrderNotice] = useState("");
 
   // Load current user employee_code
@@ -204,15 +206,45 @@ export default function MobileOrdersPage() {
     const replacementType = strVal(row, "_replacement_type");
     const replacedBy = row["_replaced_by_order_numbers"];
     const pendingRequestId = row["_pending_split_request_id"];
-    const deliveryStatus = strVal(row, "_delivery_status", "Tình trạng xuất kho");
+    const deliveryStatus = strVal(row, "_delivery_status", "Tình trạng xuất kho").trim().toLowerCase();
+    const procStatus = strVal(row, "_processing_status", "Tình trạng xử lý đơn hàng").trim().toLowerCase();
+    if (!orderNo) return false;
+    if (procStatus === "đã hủy" || procStatus === "đơn âm_dương") return false;
+    if (replacementType) return false;
+    if (Array.isArray(replacedBy) && replacedBy.length > 0) return false;
+    if (pendingRequestId != null) return false;
     return (
-      orderNo.toUpperCase().startsWith("TC-") &&
-      strVal(row, "_processing_status", "Tình trạng xử lý đơn hàng").trim().toLowerCase() !== "đã hủy" &&
-      !replacementType &&
-      (!Array.isArray(replacedBy) || replacedBy.length === 0) &&
-      pendingRequestId == null &&
-      ["chưa yêu cầu", "đã hủy yêu cầu"].includes(deliveryStatus.trim().toLowerCase())
+      deliveryStatus === "" ||
+      ["chưa yêu cầu", "đã hủy yêu cầu", "chưa giao", "nháp"].includes(deliveryStatus)
     );
+  }
+
+  async function handleDeleteManualOrder(orderNo: string) {
+    if (
+      !window.confirm(
+        `Xác nhận XÓA đơn hàng ${orderNo}?\nSau khi xóa bạn có thể bấm tạo lại đơn hàng mới.`,
+      )
+    ) {
+      return;
+    }
+    setDeletingOrderNo(orderNo);
+    setError("");
+    try {
+      const res = await apiFetch(
+        `${API_URL}/sync/vinamilk-orders/manual/${encodeURIComponent(orderNo)}`,
+        { method: "DELETE" },
+      );
+      const payload = (await res.json().catch(() => ({}))) as { detail?: unknown };
+      if (!res.ok) {
+        throw new Error(formatApiError(payload.detail, `Không thể xóa đơn ${orderNo}.`));
+      }
+      setOrderNotice(`Đã xóa đơn hàng ${orderNo}. Bạn có thể tạo lại đơn mới.`);
+      setRefreshTick((tick) => tick + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Lỗi khi xóa đơn ${orderNo}.`);
+    } finally {
+      setDeletingOrderNo(null);
+    }
   }
 
   function selectedManualOrders(): RemoteRow[] {
@@ -240,15 +272,15 @@ export default function MobileOrdersPage() {
         const sameCustomer =
           strVal(first, "Mã KH", "Mã khách hàng", "customerCode", "customer_code").toUpperCase() ===
           strVal(row, "Mã KH", "Mã khách hàng", "customerCode", "customer_code").toUpperCase();
-        const sameDate =
-          strVal(first, "_order_created_date", "Ngày đơn hàng", "order_date") ===
-          strVal(row, "_order_created_date", "Ngày đơn hàng", "order_date");
+        const normDate = (r: RemoteRow) =>
+          strVal(r, "_order_created_date", "Ngày đơn hàng", "order_date").slice(0, 10);
+        const sameDate = !normDate(first) || !normDate(row) || normDate(first) === normDate(row);
         const sameType =
-          strVal(first, "_order_type", "Trạng thái tạo đơn", "orderType") ===
-          strVal(row, "_order_type", "Trạng thái tạo đơn", "orderType");
-        const sameDistributor =
-          strVal(first, "_distributor_code", "NPP").toUpperCase() ===
-          strVal(row, "_distributor_code", "NPP").toUpperCase();
+          (strVal(first, "_order_type", "Trạng thái tạo đơn", "orderType") || "001-Xuất hàng") ===
+          (strVal(row, "_order_type", "Trạng thái tạo đơn", "orderType") || "001-Xuất hàng");
+        const d1 = strVal(first, "_distributor_code", "NPP").toUpperCase();
+        const d2 = strVal(row, "_distributor_code", "NPP").toUpperCase();
+        const sameDistributor = !d1 || !d2 || d1 === d2;
         if (!sameCustomer || !sameDate || !sameType || !sameDistributor) {
           setMergeError("Chỉ ghép được đơn cùng khách hàng, ngày, loại đơn và Nhà phân phối.");
           return;
@@ -269,7 +301,7 @@ export default function MobileOrdersPage() {
       const params = new URLSearchParams({
         from_date: fromDate,
         to_date: toDate,
-        order_search: orderNo,
+        order_number: orderNo,
         skip: "0",
         limit: "200",
       });
@@ -315,8 +347,8 @@ export default function MobileOrdersPage() {
       const lines = await fetchOrderLines(orderNo);
       const allocations = lines.map((line) => {
         const quantity = numVal(line, "Số lượng", "quantity");
-        const promoQuantity = numVal(line, "SL khuyến mãi", "promoQuantity", "promo_quantity");
-        const snapshotId = numVal(line, "_local_id");
+        const promoQuantity = numVal(line, "SL khuyến mãi", "Số lượng KM", "promoQuantity", "promo_quantity");
+        const snapshotId = numVal(line, "_local_id", "id");
         if (!snapshotId) throw new Error("Thiếu mã dòng đơn hàng, vui lòng tải lại danh sách.");
         return {
           snapshotId,
@@ -645,13 +677,28 @@ export default function MobileOrdersPage() {
                   >
                     <Eye size={14} /> Xem chi tiết
                   </button>
-                  {isManual && (
+                  {isManual && isAdmin && (
                     <Link
                       href={`/m?edit=${encodeURIComponent(orderNo)}`}
                       className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-sky-600 py-2 text-xs font-bold text-white active:scale-95"
                     >
                       <Pencil size={14} /> Sửa đơn
                     </Link>
+                  )}
+                  {isManual && canManage && (
+                    <button
+                      type="button"
+                      disabled={deletingOrderNo === orderNo}
+                      onClick={() => void handleDeleteManualOrder(orderNo)}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 py-2 text-xs font-bold text-red-700 active:scale-95 disabled:opacity-50"
+                    >
+                      {deletingOrderNo === orderNo ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <Trash2 size={14} />
+                      )}
+                      Xóa đơn
+                    </button>
                   )}
                   {canManage && (
                     <button

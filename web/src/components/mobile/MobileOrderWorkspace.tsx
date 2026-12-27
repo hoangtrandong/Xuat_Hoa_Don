@@ -135,6 +135,7 @@ export default function MobileOrderWorkspace() {
   const [productQuery, setProductQuery] = useState("");
   const [supplierFilter, setSupplierFilter] = useState("ALL");
   const [onlySelectedFilter, setOnlySelectedFilter] = useState(false);
+  const [productTab, setProductTab] = useState<"catalog" | "selected">("catalog");
   const [visibleProductCount, setVisibleProductCount] = useState(PAGE_STEP);
 
   const [cartSheetOpen, setCartSheetOpen] = useState(false);
@@ -171,10 +172,10 @@ export default function MobileOrderWorkspace() {
         let me: MobileCurrentUser | null = cached?.me ?? null;
 
         if (!cached) {
-          // Stage 1: Core catalog (customers + distributor products) with retry
+          // Stage 1: Core catalog (customers + distributor products scoped for order creation) with retry
           const [custSettled, prodSettled] = await Promise.allSettled([
             fetchWithRetry(() => apiFetch(`${API_URL}/customers/?limit=2000`)),
-            fetchWithRetry(() => apiFetch(`${API_URL}/product-groups/distributor-products`)),
+            fetchWithRetry(() => apiFetch(`${API_URL}/product-groups/distributor-products?for_order=true`)),
           ]);
 
           if (custSettled.status === "rejected") {
@@ -650,8 +651,36 @@ export default function MobileOrderWorkspace() {
         return aOwn - bOwn;
       });
     }
-    return list.slice(0, 60);
+    return list.slice(0, 300);
   }, [customers, customerQuery, selectedRouteFilter, staffCode]);
+
+  const groupedCustomerStores = useMemo(() => {
+    const groups = new Map<
+      string,
+      { storeKey: string; storeName: string; salesRoute: string; customers: MobileCustomer[] }
+    >();
+    for (const c of filteredCustomers) {
+      const sName = (c.storeName || "").trim();
+      const key = sName ? sName.toUpperCase() : "__NO_STORE__";
+      const existing = groups.get(key);
+      if (existing) {
+        existing.customers.push(c);
+        if (!existing.salesRoute && c.salesRoute) existing.salesRoute = c.salesRoute;
+      } else {
+        groups.set(key, {
+          storeKey: key,
+          storeName: sName || "Chưa gán cửa hàng",
+          salesRoute: c.salesRoute || "",
+          customers: [c],
+        });
+      }
+    }
+    return Array.from(groups.values()).sort((a, b) => {
+      if (a.storeKey === "__NO_STORE__") return 1;
+      if (b.storeKey === "__NO_STORE__") return -1;
+      return a.storeName.localeCompare(b.storeName, "vi");
+    });
+  }, [filteredCustomers]);
 
   const filteredProducts = useMemo(() => {
     const q = normalizeSearchText(productQuery.trim());
@@ -1327,52 +1356,72 @@ export default function MobileOrderWorkspace() {
                 )}
               </div>
             ) : (
-              filteredCustomers.map((c) => {
-                const isCurrent = selectedCustomer?.id === c.id;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => handleSelectCustomer(c)}
-                    className={cn(
-                      "flex w-full items-center justify-between gap-2.5 px-3.5 py-3 text-left transition active:bg-sky-100",
-                      isCurrent
-                        ? "border-l-4 border-l-sky-600 bg-sky-50/90 pl-2.5 dark:bg-sky-900/30"
-                        : "hover:bg-slate-50 dark:hover:bg-slate-800/40",
-                    )}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="rounded bg-[#14263d] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                          {formatCustomerCode(c.code) || c.code}
-                        </span>
-                        <span className="truncate text-sm font-bold text-slate-900 dark:text-white">
-                          {c.name}
-                        </span>
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500">
-                        {c.salesRoute && (
-                          <span className="inline-flex items-center gap-0.5 font-medium text-sky-700">
-                            <MapPin size={10} /> {c.salesRoute}
-                          </span>
-                        )}
-                        {c.type && (
-                          <span className="inline-flex items-center gap-0.5">
-                            <Building2 size={10} /> {c.type}
-                          </span>
-                        )}
-                        {c.storeName && <span>{c.storeName}</span>}
-                        {c.staffName && <span>NV: {c.staffName}</span>}
-                      </div>
+              groupedCustomerStores.map((group) => (
+                <div
+                  key={group.storeKey}
+                  className="border-b border-slate-200 bg-white dark:border-[#2a3547] dark:bg-[#151d2b]"
+                >
+                  {/* Header Cửa hàng đứng đầu */}
+                  <div className="flex items-center justify-between gap-2 bg-slate-50/90 px-3.5 py-2 dark:bg-slate-800/60">
+                    <div className="min-w-0 flex items-center gap-2">
+                      <Building2 size={14} className="shrink-0 text-sky-600" />
+                      <span className="truncate text-xs font-extrabold text-slate-900 dark:text-white">
+                        {group.storeName}
+                      </span>
                     </div>
-                    {isCurrent ? (
-                      <CheckCircle2 size={20} className="shrink-0 text-sky-600" />
-                    ) : (
-                      <ChevronRight size={18} className="shrink-0 text-slate-400" />
-                    )}
-                  </button>
-                );
-              })
+                    <div className="flex shrink-0 items-center gap-1.5 text-[10px]">
+                      {group.salesRoute && (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-sky-50 px-2 py-0.5 font-semibold text-sky-700">
+                          <MapPin size={9} /> {group.salesRoute}
+                        </span>
+                      )}
+                      <span className="rounded-full bg-slate-200/80 px-2 py-0.5 font-bold text-slate-700">
+                        {group.customers.length} mã KH
+                      </span>
+                    </div>
+                  </div>
+                  {/* Danh sách Mã KH thuộc Cửa hàng */}
+                  <div className="divide-y divide-slate-100 dark:divide-[#2a3547]">
+                    {group.customers.map((c) => {
+                      const isCurrent = selectedCustomer?.id === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => handleSelectCustomer(c)}
+                          className={cn(
+                            "flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 pl-6 text-left transition active:bg-sky-100",
+                            isCurrent
+                              ? "border-l-4 border-l-sky-600 bg-sky-50/90 pl-5 dark:bg-sky-900/30"
+                              : "hover:bg-slate-50 dark:hover:bg-slate-800/40",
+                          )}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="rounded bg-[#14263d] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                                {formatCustomerCode(c.code) || c.code}
+                              </span>
+                              <span className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                                {c.name}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500">
+                              {c.type && <span>{c.type}</span>}
+                              {c.staffName && <span>NV: {c.staffName}</span>}
+                              {c.phone && <span>SĐT: {c.phone}</span>}
+                            </div>
+                          </div>
+                          {isCurrent ? (
+                            <CheckCircle2 size={18} className="shrink-0 text-sky-600" />
+                          ) : (
+                            <ChevronRight size={16} className="shrink-0 text-slate-400" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))
             )}
           </section>
 
@@ -1442,7 +1491,7 @@ export default function MobileOrderWorkspace() {
             </section>
           )}
 
-          {/* Step 2: Sticky Product Search (chỉ hiện gợi ý khi sale gõ tìm kiếm) */}
+          {/* Step 2: Sticky Product Search + Tabs (Danh sách toàn bộ SP quản lý / SP đã chọn vào đơn) */}
           <section className="sticky top-[calc(3.25rem+env(safe-area-inset-top))] z-20 mt-2 border-y border-slate-200 bg-slate-100/95 px-3 py-2 backdrop-blur-sm dark:border-[#2a3547] dark:bg-[#0b1020]/95">
             <div className="relative">
               <Search
@@ -1452,8 +1501,11 @@ export default function MobileOrderWorkspace() {
               <input
                 type="search"
                 value={productQuery}
-                onChange={(e) => setProductQuery(e.target.value)}
-                placeholder="Gõ mã SKU hoặc tên sản phẩm để thêm vào đơn..."
+                onChange={(e) => {
+                  setProductQuery(e.target.value);
+                  setProductTab("catalog");
+                }}
+                placeholder="Tìm mã SKU hoặc tên sản phẩm quản lý..."
                 className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-9 text-base text-slate-900 shadow-xs focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/25"
               />
               {productQuery && (
@@ -1468,27 +1520,71 @@ export default function MobileOrderWorkspace() {
               )}
             </div>
 
-            {/* Kết quả tìm kiếm nhanh — chỉ hiển thị khi sale đang gõ tìm */}
-            {productQuery.trim().length > 0 && (
-              <div className="mt-2 max-h-72 overflow-y-auto rounded-xl border border-sky-200 bg-white shadow-lg divide-y divide-slate-100 dark:border-[#2a3547] dark:bg-[#151d2b] dark:divide-[#2a3547]">
-                {filteredProducts.length === 0 ? (
-                  <div className="px-3 py-4 text-center text-xs text-slate-500">
-                    Không tìm thấy sản phẩm khớp &ldquo;{productQuery.trim()}&rdquo;
-                  </div>
-                ) : (
-                  filteredProducts.slice(0, 15).map((product) => {
-                    const alreadyInOrder = lineBySku.has(product.sku);
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setProductTab("catalog")}
+                className={cn(
+                  "rounded-xl px-2.5 py-2 text-xs font-bold transition",
+                  productTab === "catalog"
+                    ? "bg-[#14263d] text-white shadow-xs"
+                    : "border border-slate-300 bg-white text-slate-700",
+                )}
+              >
+                SP quản lý ({filteredProducts.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setProductTab("selected")}
+                className={cn(
+                  "rounded-xl px-2.5 py-2 text-xs font-bold transition",
+                  productTab === "selected"
+                    ? "bg-sky-600 text-white shadow-xs"
+                    : "border border-slate-300 bg-white text-slate-700",
+                )}
+              >
+                Đã chọn vào đơn ({lines.length})
+              </button>
+            </div>
+          </section>
+
+          {/* Danh sách sản phẩm quản lý (hiển thị toàn bộ SP NVBH quản lý) hoặc SP đã chọn */}
+          <section
+            className={cn(
+              "flex-1 space-y-2.5 px-3 pt-2.5",
+              lines.length > 0 ? "pb-24" : "pb-6",
+            )}
+          >
+            {productTab === "catalog" ? (
+              filteredProducts.length === 0 ? (
+                <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center text-slate-500 dark:border-[#2a3547] dark:bg-[#151d2b]">
+                  <Package size={30} className="mx-auto mb-2 text-slate-300" />
+                  <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                    {productQuery.trim()
+                      ? `Không tìm thấy sản phẩm khớp "${productQuery.trim()}"`
+                      : "Chưa có sản phẩm nào được phân công quản lý"}
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 shadow-xs dark:border-[#2a3547] dark:bg-[#151d2b] dark:divide-[#2a3547]">
+                  {filteredProducts.map((product) => {
+                    const existingLine = lineBySku.get(product.sku);
                     const stock = stockMap.get(product.sku.toUpperCase());
                     const hasCarton = product.boxesPerCarton > 1;
                     return (
-                      <button
+                      <div
                         key={product.id}
-                        type="button"
-                        onClick={() => addProductToOrder(product)}
-                        className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition active:bg-sky-50 hover:bg-sky-50/60"
+                        className={cn(
+                          "flex items-center justify-between gap-2 px-3 py-2.5 transition",
+                          existingLine ? "bg-sky-50/70 dark:bg-sky-900/20" : "",
+                        )}
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                        <button
+                          type="button"
+                          onClick={() => addProductToOrder(product)}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="text-xs font-bold leading-snug text-slate-900 dark:text-white">
                             {product.name}
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
@@ -1517,51 +1613,47 @@ export default function MobileOrderWorkspace() {
                               </span>
                             )}
                           </div>
-                        </div>
+                        </button>
                         <div className="shrink-0 text-right">
                           <div className="text-xs font-bold text-sky-700">
                             {formatVNDFull(product.basePrice)}
                           </div>
-                          <span
-                            className={cn(
-                              "mt-0.5 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold",
-                              alreadyInOrder
-                                ? "bg-emerald-100 text-emerald-800"
-                                : "bg-sky-600 text-white",
-                            )}
-                          >
-                            {alreadyInOrder ? "Đã chọn" : "+ Thêm"}
-                          </span>
+                          {existingLine ? (
+                            <button
+                              type="button"
+                              onClick={() => setProductTab("selected")}
+                              className="mt-1 inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-bold text-white active:scale-95"
+                            >
+                              Đã chọn ({formatNumber(existingLine.quantity)})
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => addProductToOrder(product)}
+                              className="mt-1 inline-flex items-center gap-1 rounded-full bg-sky-600 px-2.5 py-1 text-[10px] font-bold text-white active:scale-95"
+                            >
+                              <Plus size={11} /> Thêm
+                            </button>
+                          )}
                         </div>
-                      </button>
+                      </div>
                     );
-                  })
-                )}
-                {filteredProducts.length > 15 && (
-                  <div className="bg-slate-50 px-3 py-1.5 text-center text-[10px] text-slate-500">
-                    Đang hiện 15/{filteredProducts.length} kết quả — gõ chi tiết hơn để lọc nhanh.
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-
-          {/* Danh sách sản phẩm SALE ĐÃ CHỌN vào đơn */}
-          <section
-            className={cn(
-              "flex-1 space-y-2.5 px-3 pt-2.5",
-              lines.length > 0 ? "pb-24" : "pb-6",
-            )}
-          >
-            {lines.length === 0 ? (
+                  })}
+                </div>
+              )
+            ) : lines.length === 0 ? (
               <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center text-slate-500 dark:border-[#2a3547] dark:bg-[#151d2b]">
-                <Search size={30} className="mx-auto mb-2 text-sky-500" />
+                <ShoppingCart size={30} className="mx-auto mb-2 text-sky-500" />
                 <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
                   Chưa có sản phẩm nào trong đơn
                 </p>
-                <p className="mt-1 text-xs text-slate-500">
-                  Gõ mã SKU hoặc tên sản phẩm vào ô tìm kiếm phía trên rồi chạm chọn để thêm vào đơn hàng.
-                </p>
+                <button
+                  type="button"
+                  onClick={() => setProductTab("catalog")}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-bold text-white"
+                >
+                  <Plus size={14} /> Chọn từ danh sách SP quản lý
+                </button>
               </div>
             ) : (
               lines.map((line) => {

@@ -131,10 +131,10 @@ DEFAULT_ROLE_PRESETS: dict[str, dict[str, Any]] = {
         ),
     },
     "sales": {
-        "description": "Nhân viên bán hàng (NVBH) — Bấm đơn, theo dõi đơn hàng & hàng Âm_Dương",
+        "description": "Nhân viên bán hàng (NVBH) — Bấm đơn, xóa đơn tự tạo, tách/ghép đơn & xem hàng Âm_Dương",
         "is_system": True,
         "permissions": (
-            _expand_screens(["sales.orders"], ("view", "create", "update"))
+            _expand_screens(["sales.orders"], ("view", "create", "update", "delete"))
             + _expand_screens(
                 ["dashboard", "sales.stock_variance", "sales.summary", "sales.returns", "customers.list", "customers.stores"],
                 ("view",),
@@ -187,10 +187,10 @@ DEFAULT_ROLE_PRESETS: dict[str, dict[str, Any]] = {
         ),
     },
     "staff": {
-        "description": "Nhân viên chuẩn — Xem đơn hàng, tổng hợp & danh mục được phân công",
+        "description": "Nhân viên chuẩn — Xem đơn hàng, bấm đơn, xóa đơn tự tạo & danh mục được phân công",
         "is_system": False,
         "permissions": (
-            _expand_screens(["sales.orders"], ("view", "create"))
+            _expand_screens(["sales.orders"], ("view", "create", "delete"))
             + _expand_screens(["dashboard", "sales.summary", "customers.list", "customers.stores"], ("view",))
         ),
     },

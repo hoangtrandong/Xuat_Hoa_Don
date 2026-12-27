@@ -1087,48 +1087,6 @@ export default function DeliveryOrderDetailModal({
                 Hủy gộp DO Tổng (Tách lại DO lẻ)
               </button>
             )}
-            {record.status === "DRAFT" && (record.variance_type || "NORMAL") === "NORMAL" && (
-              offsetMode ? (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <select
-                    value={selectedAdvanceId}
-                    onChange={(e) => setSelectedAdvanceId(e.target.value)}
-                    className="rounded border border-sky-300 bg-white px-2 py-1 text-xs text-slate-800"
-                  >
-                    <option value="">-- Chọn lệnh Dương kho cần bù --</option>
-                    {advanceDOs.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.code} ({a.sales_employee_name || a.employee_name || "NVBH"} · SL {a.total_qty})
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={busy || !selectedAdvanceId}
-                    onClick={() => void handleOffsetPositive()}
-                    className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-700 disabled:bg-slate-300"
-                  >
-                    Xác nhận Bù DK
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setOffsetMode(false)}
-                    className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-slate-50"
-                  >
-                    Hủy
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setOffsetMode(true)}
-                  className="rounded border border-sky-300 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-800 hover:bg-sky-100"
-                >
-                  Bù Dương kho
-                </button>
-              )
-            )}
             {record.status === "OFFSET" && record.variance_type === "POSITIVE_OFFSET" && (
               <button
                 type="button"
@@ -1149,27 +1107,6 @@ export default function DeliveryOrderDetailModal({
                 <CheckCircle2 size={13} />
                 Mở giao Âm kho (Sẵn sàng xuất)
               </button>
-            )}
-            {record.approval_status === "PENDING_APPROVAL" && record.status === "DRAFT" && (
-              <>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleApproveVariance(true)}
-                  className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-700 disabled:bg-slate-300"
-                >
-                  <CheckCircle2 size={13} />
-                  Duyệt Xuất Dương kho
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleApproveVariance(false)}
-                  className="rounded border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:bg-slate-200"
-                >
-                  Từ chối
-                </button>
-              </>
             )}
           </div>
           <button

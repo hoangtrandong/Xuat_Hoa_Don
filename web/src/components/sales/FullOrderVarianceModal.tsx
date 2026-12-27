@@ -7,6 +7,7 @@ import {
   ArrowUpCircle,
   CheckCircle2,
   Loader2,
+  RotateCcw,
   Scale,
   Search,
   X,
@@ -26,15 +27,20 @@ export interface VarianceOrderItemOption {
 
 export interface VarianceOrderOption {
   orderNumber: string;
+  originalOrderNumber?: string;
   orderDate: string;
+  daysOpen?: number;
   customerCode: string;
   customerName: string;
   customerAddress?: string;
   status: string;
+  varianceMode?: string;
   isVarianceOrder: boolean;
   isAlreadySplit?: boolean;
   isAlreadyReturned?: boolean;
   performedBy?: string;
+  totalQty?: number;
+  totalAmount?: number;
   items: VarianceOrderItemOption[];
 }
 
@@ -76,27 +82,45 @@ export default function FullOrderVarianceModal({
   const [customerCode, setCustomerCode] = useState("");
   const [customerName, setCustomerName] = useState("");
   const [customerAddress, setCustomerAddress] = useState("");
+  const [codCollectedOnSource, setCodCollectedOnSource] = useState(true);
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [openNegativeOrders, setOpenNegativeOrders] = useState<VarianceOrderOption[]>([]);
+  const [recentVariances, setRecentVariances] = useState<VarianceOrderOption[]>([]);
+  const [showReversalList, setShowReversalList] = useState(false);
+  const [reversingOrderNum, setReversingOrderNum] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setMode(initialMode);
     setSelectedOrderNumber(initialOrderNumber || "");
     setOrderSearch("");
+    setCodCollectedOnSource(true);
     setError("");
     setNote("");
     let active = true;
     (async () => {
       try {
-        const res = await apiFetch(`${API_URL}/employees/?status=active&limit=1000`);
-        if (active && res.ok) {
-          const data = await res.json();
-          setEmployees(Array.isArray(data) ? data : data.items || []);
+        const [empRes, openVarRes] = await Promise.all([
+          apiFetch(`${API_URL}/employees/?limit=1000`),
+          apiFetch(`${API_URL}/sync/vinamilk-orders/open-negative-variance`),
+        ]);
+        if (active && empRes.ok) {
+          const data = await empRes.json();
+          const list: EmployeeOpt[] = Array.isArray(data) ? data : data.items || [];
+          setEmployees(list);
+        }
+        if (active && openVarRes.ok) {
+          const vData = (await openVarRes.json()) as {
+            open_negative_orders?: VarianceOrderOption[];
+            recent_variances?: VarianceOrderOption[];
+          };
+          setOpenNegativeOrders(Array.isArray(vData.open_negative_orders) ? vData.open_negative_orders : []);
+          setRecentVariances(Array.isArray(vData.recent_variances) ? vData.recent_variances : []);
         }
       } catch {
-        // Bỏ qua lỗi tải danh sách NVBH, vẫn dùng được người đăng nhập hiện tại
+        // Non-blocking
       }
     })();
     return () => {
@@ -104,9 +128,22 @@ export default function FullOrderVarianceModal({
     };
   }, [open, initialMode, initialOrderNumber]);
 
+  const mergedOrders = useMemo(() => {
+    const map = new Map<string, VarianceOrderOption>();
+    for (const o of openNegativeOrders) {
+      map.set(o.orderNumber, o);
+    }
+    for (const o of orders) {
+      if (!map.has(o.orderNumber)) {
+        map.set(o.orderNumber, o);
+      }
+    }
+    return Array.from(map.values());
+  }, [orders, openNegativeOrders]);
+
   const eligibleOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
-    const list = orders.filter((o) => {
+    const list = mergedOrders.filter((o) => {
       if (mode === "RETURN_POSITIVE") {
         if (o.isVarianceOrder || o.isAlreadySplit) return false;
       } else {
@@ -125,16 +162,20 @@ export default function FullOrderVarianceModal({
       );
     });
     if (mode === "RETURN_NEGATIVE") {
-      // Ưu tiên hiển thị Đơn Âm_Dương đang âm lên đầu
-      list.sort((a, b) => Number(b.isVarianceOrder) - Number(a.isVarianceOrder));
+      // Ưu tiên hiển thị Đơn Âm_Dương đang âm (treo lâu nhất lên đầu)
+      list.sort((a, b) => {
+        const diffVar = Number(b.isVarianceOrder) - Number(a.isVarianceOrder);
+        if (diffVar !== 0) return diffVar;
+        return Number(b.daysOpen || 0) - Number(a.daysOpen || 0);
+      });
     }
     return list;
-  }, [orders, mode, orderSearch]);
+  }, [mergedOrders, mode, orderSearch]);
 
   const selectedOrder = useMemo(() => {
     if (!selectedOrderNumber) return null;
-    return orders.find((o) => o.orderNumber === selectedOrderNumber) || null;
-  }, [orders, selectedOrderNumber]);
+    return mergedOrders.find((o) => o.orderNumber === selectedOrderNumber) || null;
+  }, [mergedOrders, selectedOrderNumber]);
 
   useEffect(() => {
     if (!selectedOrder) {
@@ -221,6 +262,7 @@ export default function FullOrderVarianceModal({
           customer_code: mode === "RETURN_NEGATIVE" ? customerCode.trim() || undefined : undefined,
           customer_name: mode === "RETURN_NEGATIVE" ? customerName.trim() || undefined : undefined,
           customer_address: mode === "RETURN_NEGATIVE" ? customerAddress.trim() || undefined : undefined,
+          cod_collected_on_source: mode === "RETURN_NEGATIVE" ? codCollectedOnSource : true,
           note: note.trim() || undefined,
         }),
       });
@@ -238,6 +280,35 @@ export default function FullOrderVarianceModal({
       setError(err instanceof Error ? err.message : "Lỗi xử lý Trả Âm / Dương kho nguyên đơn.");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleReverseVariance(varOrderNum: string) {
+    if (
+      !window.confirm(
+        `Xác nhận HỦY / ĐẢO phiếu Âm–Dương ${varOrderNum}?\nPhiếu và DO nháp liên quan (nếu chưa xuất kho) sẽ bị xóa, trả đơn gốc về trạng thái ban đầu.`
+      )
+    ) {
+      return;
+    }
+    setReversingOrderNum(varOrderNum);
+    setError("");
+    try {
+      const res = await apiFetch(`${API_URL}/sync/vinamilk-orders/reverse-variance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ variance_order_number: varOrderNum }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail ?? "Không thể hủy/đảo phiếu Âm–Dương.");
+      }
+      onSuccess(data.message || `Đã hủy/đảo thành công phiếu ${varOrderNum}.`);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Lỗi hủy/đảo phiếu Âm–Dương.");
+    } finally {
+      setReversingOrderNum(null);
     }
   }
 
@@ -415,16 +486,16 @@ export default function FullOrderVarianceModal({
             </div>
 
             {mode === "RETURN_NEGATIVE" && (
-              <div className="mt-2 grid gap-x-3 gap-y-2 sm:grid-cols-3">
+              <div className="mt-2 grid gap-x-3 gap-y-2 sm:grid-cols-4">
                 <div>
                   <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                    Mã KH nhận hàng trả bù (để trống lấy theo đơn gốc)
+                    Mã KH nhận hàng trả bù
                   </label>
                   <input
                     type="text"
                     value={customerCode}
                     onChange={(e) => setCustomerCode(e.target.value)}
-                    placeholder="VD: KH001"
+                    placeholder="Để trống lấy theo đơn gốc"
                     className={inputCls}
                   />
                 </div>
@@ -439,6 +510,19 @@ export default function FullOrderVarianceModal({
                     placeholder="Mặc định theo đơn gốc"
                     className={inputCls}
                   />
+                </div>
+                <div>
+                  <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                    Trạng thái thu tiền (COD)
+                  </label>
+                  <select
+                    value={codCollectedOnSource ? "PAID" : "COLLECT"}
+                    onChange={(e) => setCodCollectedOnSource(e.target.value === "PAID")}
+                    className={inputCls}
+                  >
+                    <option value="PAID">Đã thu tiền ở đơn gốc (COD = 0đ)</option>
+                    <option value="COLLECT">Chưa thu tiền (Thu hộ khi giao bù)</option>
+                  </select>
                 </div>
                 <div>
                   <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
@@ -557,14 +641,75 @@ export default function FullOrderVarianceModal({
               </table>
             </div>
           </div>
+          {/* Khu vực Hủy / Đảo phiếu Âm-Dương gần đây */}
+          {recentVariances.length > 0 && (
+            <div className="border-t border-slate-200 px-3 py-2">
+              <button
+                type="button"
+                onClick={() => setShowReversalList((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-700 hover:text-amber-900"
+              >
+                <RotateCcw size={12} />
+                {showReversalList ? "Ẩn" : "Xem"} danh sách phiếu Âm–Dương gần đây để Hủy / Đảo ({recentVariances.length})
+              </button>
+              {showReversalList && (
+                <div className="mt-2 max-h-44 overflow-y-auto rounded border border-slate-200">
+                  <table className="w-full border-collapse text-left text-[11px]">
+                    <thead className="sticky top-0 bg-slate-100 text-[10px] font-semibold text-slate-600">
+                      <tr>
+                        <th className="px-2 py-1">Mã phiếu</th>
+                        <th className="px-2 py-1">Đơn gốc</th>
+                        <th className="px-2 py-1">Ngày</th>
+                        <th className="px-2 py-1">NVBH</th>
+                        <th className="px-2 py-1 text-center">Tổng SL</th>
+                        <th className="px-2 py-1 text-right">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {recentVariances.map((rv) => (
+                        <tr key={rv.orderNumber} className="border-b border-slate-100 even:bg-amber-50/40">
+                          <td className="px-2 py-1 font-mono font-semibold text-slate-800">{rv.orderNumber}</td>
+                          <td className="px-2 py-1 font-mono text-slate-600">{rv.originalOrderNumber || "—"}</td>
+                          <td className="px-2 py-1 text-slate-600">{rv.orderDate}</td>
+                          <td className="px-2 py-1 text-slate-700 truncate max-w-[140px]">{rv.performedBy || "—"}</td>
+                          <td
+                            className={`px-2 py-1 text-center font-mono font-bold ${
+                              (rv.totalQty || 0) < 0 ? "text-rose-600" : "text-emerald-700"
+                            }`}
+                          >
+                            {(rv.totalQty || 0) > 0 ? `+${formatNumber(rv.totalQty || 0)}` : formatNumber(rv.totalQty || 0)}
+                          </td>
+                          <td className="px-2 py-1 text-right">
+                            <button
+                              type="button"
+                              disabled={reversingOrderNum === rv.orderNumber}
+                              onClick={() => void handleReverseVariance(rv.orderNumber)}
+                              className="inline-flex items-center gap-1 rounded bg-red-700 hover:bg-red-800 px-2 py-0.5 text-[10px] font-semibold text-white disabled:opacity-50"
+                            >
+                              {reversingOrderNum === rv.orderNumber ? (
+                                <Loader2 size={10} className="animate-spin" />
+                              ) : (
+                                <RotateCcw size={10} />
+                              )}
+                              Hủy phiếu
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Footer chuẩn CreateOrderForm */}
         <div className="flex items-center justify-between gap-3 border-t border-slate-300 bg-slate-100 px-3 py-2">
           <span className="text-[10px] text-slate-500">
             {mode === "RETURN_POSITIVE"
-              ? "HĐĐT của đơn gốc vẫn được giữ nguyên. Không tạo Lệnh Giao Hàng (DO)."
-              : "Tự động tạo 1 Lệnh Giao Hàng (DO) xuất bù và ghi +SL đối ứng vào Sổ Âm_Dương (không xuất trùng HĐĐT)."}
+              ? "Không xuất kho (hủy DO nháp), không xuất HĐĐT lại. Ghi -SL vào Sổ Âm–Dương."
+              : "Tự động tạo DO xuất bù (được xuất HĐĐT đúng ngày giao thực tế theo NĐ 123) và ghi +SL cấn trừ Sổ Âm–Dương."}
           </span>
           <div className="flex items-center gap-2">
             <button

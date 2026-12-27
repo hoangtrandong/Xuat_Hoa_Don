@@ -2712,6 +2712,8 @@ def _fetch_kiotviet_invoice_rows(
     progress_cb: Any = None,
     max_invoices: int | None = None,
     extra_headers: dict[str, str] | None = None,
+    page_size: int = 50,
+    max_workers: int = 4,
 ) -> list[dict[str, Any]]:
     jwt_retailer, jwt_branch_id = extract_kiotviet_jwt_claims(token)
     if jwt_retailer:
@@ -2793,10 +2795,67 @@ def _fetch_kiotviet_invoice_rows(
         "EInvoiceSellerTaxCodes": [],
         "InvoiceReturnStatus": [0, 1],
     }
-    top = 15
+    top = max(1, min(int(page_size or 50), 100))
+    worker_count = max(1, min(int(max_workers or 4), 6))
     skip = 0
     processed_invoices = 0
     raw_rows: list[dict[str, Any]] = []
+
+    def _post_list_with_retry(req_body: dict[str, Any]) -> Any:
+        for attempt in range(3):
+            resp = client.post(
+                f"{invoices_url}/list",
+                params=params,
+                json=req_body,
+                headers=headers,
+            )
+            if resp.status_code in (429, 503) and attempt < 2:
+                time.sleep(1.0 * (2**attempt))
+                continue
+            return resp
+        return resp
+
+    def _fetch_one_detail(invoice: dict[str, Any]) -> list[dict[str, Any]]:
+        invoice_id = invoice.get("Id") or invoice.get("id")
+        code = invoice.get("Code") or invoice.get("code") or invoice_id
+        if not invoice_id:
+            raise RuntimeError(f"Hóa đơn {code} không có Id để tải dòng sản phẩm.")
+        detail_response = None
+        for attempt in range(3):
+            detail_response = client.get(
+                f"{invoices_url}/{invoice_id}",
+                params={"format": "json"},
+                headers=headers,
+            )
+            if detail_response.status_code in (429, 503) and attempt < 2:
+                time.sleep(1.0 * (2**attempt))
+                continue
+            break
+        assert detail_response is not None
+        if detail_response.status_code in (401, 403):
+            raise RuntimeError(
+                "Bearer token KiotViet không hợp lệ hoặc đã hết hạn khi tải chi tiết "
+                f"hóa đơn {code}; cần đăng nhập lại và cập nhật token."
+            )
+        if detail_response.status_code != 200:
+            raise RuntimeError(
+                f"Không tải được chi tiết hóa đơn {code} "
+                f"(HTTP {detail_response.status_code})."
+            )
+        try:
+            detail_payload = detail_response.json()
+        except ValueError as exc:
+            raise RuntimeError(f"Chi tiết hóa đơn {code} không phải JSON hợp lệ.") from exc
+        details = _kiotviet_invoice_details(detail_payload)
+        if not details:
+            raise RuntimeError(f"Hóa đơn {code} không có dòng sản phẩm trong API chi tiết.")
+        parent_fields = {
+            key: value
+            for key, value in invoice.items()
+            if not isinstance(value, (dict, list))
+        }
+        return [{**parent_fields, **detail} for detail in details]
+
     while True:
         body = {
             "$inlinecount": "allpages",
@@ -2812,12 +2871,7 @@ def _fetch_kiotviet_invoice_rows(
                 "and (UsingCod eq 0 or UsingCod eq null))"
             ),
         }
-        response = client.post(
-            f"{invoices_url}/list",
-            params=params,
-            json=body,
-            headers=headers,
-        )
+        response = _post_list_with_retry(body)
         if response.status_code in (401, 403):
             raise RuntimeError(
                 "Bearer token KiotViet không hợp lệ hoặc đã hết hạn; cần đăng nhập lại "
@@ -2834,44 +2888,21 @@ def _fetch_kiotviet_invoice_rows(
 
         remaining = max_invoices - processed_invoices if max_invoices is not None else None
         selected_invoices = page_invoices[:remaining] if remaining is not None else page_invoices
-        for invoice in selected_invoices:
-            invoice_id = invoice.get("Id") or invoice.get("id")
-            code = invoice.get("Code") or invoice.get("code") or invoice_id
-            if not invoice_id:
-                raise RuntimeError(f"Hóa đơn {code} không có Id để tải dòng sản phẩm.")
-            detail_response = client.get(
-                f"{invoices_url}/{invoice_id}",
-                params={"format": "json"},
-                headers=headers,
-            )
-            if detail_response.status_code in (401, 403):
-                raise RuntimeError(
-                    "Bearer token KiotViet không hợp lệ hoặc đã hết hạn khi tải chi tiết "
-                    f"hóa đơn {code}; cần đăng nhập lại và cập nhật token."
-                )
-            if detail_response.status_code != 200:
-                raise RuntimeError(
-                    f"Không tải được chi tiết hóa đơn {code} "
-                    f"(HTTP {detail_response.status_code})."
-                )
-            try:
-                detail_payload = detail_response.json()
-            except ValueError as exc:
-                raise RuntimeError(f"Chi tiết hóa đơn {code} không phải JSON hợp lệ.") from exc
-            details = _kiotviet_invoice_details(detail_payload)
-            if not details:
-                raise RuntimeError(f"Hóa đơn {code} không có dòng sản phẩm trong API chi tiết.")
-            parent_fields = {
-                key: value
-                for key, value in invoice.items()
-                if not isinstance(value, (dict, list))
-            }
-            raw_rows.extend({**parent_fields, **detail} for detail in details)
+        if selected_invoices:
+            if worker_count == 1 or len(selected_invoices) == 1:
+                for invoice in selected_invoices:
+                    raw_rows.extend(_fetch_one_detail(invoice))
+            else:
+                # Chạy song song có giới hạn (mặc định 4 luồng) và giữ nguyên thứ tự hóa đơn
+                with ThreadPoolExecutor(max_workers=min(worker_count, len(selected_invoices))) as pool:
+                    ordered_futures = [pool.submit(_fetch_one_detail, inv) for inv in selected_invoices]
+                    for fut in ordered_futures:
+                        raw_rows.extend(fut.result())
         processed_invoices += len(selected_invoices)
 
         if progress_cb:
             progress_cb(
-                f"Đã tải {len(page_invoices)} hóa đơn KiotViet trong trang",
+                f"Đã tải {processed_invoices} hóa đơn KiotViet ({len(raw_rows)} dòng hàng)",
                 len(raw_rows),
             )
         if max_invoices is not None and processed_invoices >= max_invoices:

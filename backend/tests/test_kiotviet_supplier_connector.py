@@ -151,6 +151,7 @@ def test_fetch_kiotviet_invoice_rows_posts_pages_and_flattens_details():
         date(2026, 11, 1),
         date(2026, 11, 30),
         [1332852],
+        page_size=15,
     )
 
     assert len(rows) == 16

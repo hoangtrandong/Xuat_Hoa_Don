@@ -243,23 +243,29 @@ export default function DataTable<T>({
               paginated.map((row, i) => {
                 const globalIndex = (page - 1) * pageSize + i;
                 const rowKey = keyForRow(row, globalIndex);
+                const isRowSelected = Boolean(selectable && selection.has(rowKey));
                 return (
                   <tr
                     key={rowKey}
                     onClick={() => onRowClick?.(row)}
+                    aria-selected={selectable ? isRowSelected : undefined}
                     className={cn(
                       compact
-                        ? "border-b border-slate-100 even:bg-amber-50/40 text-[11px] hover:bg-sky-50/50 transition-colors"
-                        : "hover:bg-gray-50 transition-colors",
-                      onRowClick && "cursor-pointer",
-                      selectable && selection.has(rowKey) && "bg-sky-50/60"
+                        ? "border-b text-[11px] transition-colors"
+                        : "transition-colors",
+                      isRowSelected
+                        ? "bg-sky-100 hover:bg-sky-200/70 border-sky-300 shadow-[inset_3px_0_0_0_#0284c7]"
+                        : compact
+                          ? "border-slate-100 even:bg-amber-50/40 hover:bg-sky-50/50"
+                          : "hover:bg-gray-50",
+                      onRowClick && "cursor-pointer"
                     )}
                   >
                     {selectable && (
                       <td className="w-10 min-w-10 px-4 py-3 align-middle" onClick={(event) => event.stopPropagation()}>
                         <input
                           type="checkbox"
-                          checked={selection.has(rowKey)}
+                          checked={isRowSelected}
                           disabled={!canSelect(row)}
                           onChange={(event) => toggleRowSelection(rowKey, event.target.checked)}
                           className="h-4 w-4 cursor-pointer rounded border-gray-300 text-sky-600 focus:ring-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
@@ -272,7 +278,12 @@ export default function DataTable<T>({
                         key={`${col.key}-${colIndex}`}
                         style={col.width ? { width: col.width, minWidth: col.width, maxWidth: col.width } : undefined}
                         className={cn(
-                          compact ? "px-3 py-1.5 text-slate-700 align-middle" : "px-4 py-3 text-gray-700 align-middle",
+                          compact ? "px-3 py-1.5 align-middle" : "px-4 py-3 align-middle",
+                          isRowSelected
+                            ? "font-medium text-slate-900"
+                            : compact
+                              ? "text-slate-700"
+                              : "text-gray-700",
                           fitColumns && "whitespace-nowrap overflow-hidden text-ellipsis",
                           col.align === "right" && "tabular-nums",
                           col.align === "right" ? "text-right" : col.align === "center" ? "text-center" : "text-left"

@@ -883,7 +883,14 @@ export default function MobileOrdersPage() {
         const detailCustCode = strVal(headerRow, "Mã KH", "Mã khách hàng", "customerCode", "customer_code");
         const detailCustName = strVal(headerRow, "Tên KH", "Tên khách hàng", "customerName", "customer_name");
         const detailAddress = strVal(headerRow, "Địa chỉ", "customerAddress", "customer_address");
-        const detailOrderDate = strVal(headerRow, "Ngày đơn hàng", "Ngày tạo", "orderDate", "order_date");
+        const detailOrderDate = strVal(
+          headerRow,
+          "Ngày đơn hàng",
+          "Ngày tạo",
+          "_order_created_date",
+          "orderDate",
+          "order_date",
+        );
         const detailDeliveryDate = strVal(headerRow, "Ngày giao hàng", "Ngày giao", "deliveryDate", "delivery_date");
         const detailStaff = strVal(headerRow, "Tên NVBH", "Mã NVBH", "staffName", "staff_name");
         const detailDeliveryStaff = strVal(headerRow, "Tên NVGH", "Mã NVGH", "deliveryEmployeeName");
@@ -1029,95 +1036,124 @@ export default function MobileOrdersPage() {
                   )}
                 </div>
 
-                {/* Section danh sách sản phẩm */}
+                {/* Section danh sách sản phẩm dạng Bảng (chuẩn GEMINI.md 1.3) */}
                 <div className="border-b border-sky-100 bg-sky-50/60 px-3.5 py-1.5 text-[11px] font-bold uppercase text-sky-800 dark:border-[#2a3547] dark:bg-sky-950/30 dark:text-sky-300">
                   Danh sách sản phẩm ({parsedDetailLines.length} mặt hàng)
                 </div>
 
-                <div className="divide-y divide-slate-200 px-3.5 py-2 dark:divide-[#2a3547]">
-                  {detailLoading ? (
-                    <div className="flex items-center justify-center py-10">
-                      <Loader2 size={22} className="animate-spin text-sky-600" />
-                    </div>
-                  ) : parsedDetailLines.length === 0 ? (
-                    <p className="py-8 text-center text-xs text-slate-500">
-                      Không có dòng chi tiết sản phẩm.
-                    </p>
-                  ) : (
-                    parsedDetailLines.map((item, i) => (
-                      <div key={`${item.sku}-${i}`} className="py-2.5 text-xs">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-start gap-1.5">
-                              <span className="mt-0.5 inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded bg-slate-200 px-1 text-[10px] font-bold text-slate-700 dark:bg-slate-700 dark:text-slate-200">
-                                {i + 1}
-                              </span>
-                              <span className="font-bold leading-snug text-slate-900 dark:text-white">
+                {detailLoading ? (
+                  <div className="flex items-center justify-center py-10">
+                    <Loader2 size={22} className="animate-spin text-sky-600" />
+                  </div>
+                ) : parsedDetailLines.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-500">
+                    Không có dòng chi tiết sản phẩm.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left">
+                      <thead className="bg-slate-100 text-[10px] font-semibold uppercase text-slate-600 dark:bg-[#172133] dark:text-slate-300">
+                        <tr className="border-b border-slate-200 dark:border-[#2a3547]">
+                          <th className="w-7 px-2 py-2 text-center">#</th>
+                          <th className="min-w-[140px] px-2 py-2">Sản phẩm</th>
+                          <th className="whitespace-nowrap px-2 py-2 text-center">Thùng / Lẻ</th>
+                          <th className="whitespace-nowrap px-2 py-2 text-center">KM</th>
+                          <th className="whitespace-nowrap px-2 py-2 text-right">Đơn giá</th>
+                          <th className="whitespace-nowrap px-2 py-2 text-right">CK</th>
+                          <th className="whitespace-nowrap px-2.5 py-2 text-right">Thành tiền</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {parsedDetailLines.map((item, i) => (
+                          <tr
+                            key={`${item.sku}-${i}`}
+                            className="border-b border-slate-100 text-[11px] even:bg-amber-50/40 hover:bg-sky-50/50 dark:border-[#2a3547] dark:even:bg-[#151f31]/60 dark:hover:bg-sky-950/30"
+                          >
+                            <td className="px-2 py-2 text-center font-semibold text-slate-500 dark:text-slate-400">
+                              {i + 1}
+                            </td>
+                            <td className="px-2 py-2">
+                              <div className="font-semibold leading-snug text-slate-900 dark:text-white">
                                 {item.name || item.sku}
-                              </span>
-                            </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-5 text-[10px]">
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                                {item.sku}
-                              </span>
-                              {item.bpc > 1 ? (
-                                <span className="text-slate-500 dark:text-slate-400">
-                                  1T = {item.bpc} {item.unit}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px]">
+                                <span className="rounded bg-slate-100 px-1 py-0.5 font-mono font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                  {item.sku}
+                                </span>
+                                {item.bpc > 1 ? (
+                                  <span className="text-slate-500 dark:text-slate-400">
+                                    1T={item.bpc} {item.unit}
+                                  </span>
+                                ) : (
+                                  <span className="font-semibold text-amber-600 dark:text-amber-400">
+                                    ⚠ Chưa ĐK quy cách
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="whitespace-nowrap px-2 py-2 text-center font-semibold text-slate-900 dark:text-white">
+                              <div>
+                                {item.bpc > 1
+                                  ? `${item.split.cartons > 0 ? `${item.split.cartons}T ` : ""}${item.split.looseBoxes > 0 || item.split.cartons === 0 ? `${item.split.looseBoxes} ${item.unit}` : ""}`.trim()
+                                  : formatCartonBox(item.qty, item.bpc, item.unit)}
+                              </div>
+                              <div className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                                ({formatNumber(item.qty)} {item.unit})
+                              </div>
+                            </td>
+                            <td className="whitespace-nowrap px-2 py-2 text-center font-semibold tabular-nums">
+                              {item.promo > 0 ? (
+                                <span className="text-emerald-600 dark:text-emerald-400">
+                                  +{formatNumber(item.promo)}
                                 </span>
                               ) : (
-                                <span className="font-semibold text-amber-600 dark:text-amber-400">
-                                  ⚠ Chưa ĐK quy cách
-                                </span>
+                                <span className="text-slate-400">—</span>
                               )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="mt-2 grid grid-cols-3 gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 pl-5 text-[11px] dark:bg-[#172133]">
-                          <div>
-                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                              Thùng / Lẻ
-                            </div>
-                            <div className="font-bold text-slate-900 dark:text-white">
-                              {formatCartonBox(item.qty, item.bpc, item.unit)}
-                            </div>
-                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                              Tổng: {formatNumber(item.qty)} {item.unit}
-                            </div>
-                          </div>
-
-                          <div>
-                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                              Đơn giá
-                            </div>
-                            <div className="font-semibold tabular-nums text-slate-800 dark:text-slate-200">
+                            </td>
+                            <td className="whitespace-nowrap px-2 py-2 text-right font-medium tabular-nums text-slate-700 dark:text-slate-200">
                               {formatVNDFull(Math.round(item.price))}
-                            </div>
-                            {item.promo > 0 && (
-                              <div className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                                +{formatNumber(item.promo)} {item.unit} KM
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="text-right">
-                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                              Thành tiền
-                            </div>
-                            <div className="font-extrabold tabular-nums text-sky-700 dark:text-sky-400">
+                            </td>
+                            <td className="whitespace-nowrap px-2 py-2 text-right font-medium tabular-nums">
+                              {item.discount > 0 ? (
+                                <span className="text-amber-600 dark:text-amber-400">
+                                  -{formatVNDFull(Math.round(item.discount))}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-2.5 py-2 text-right font-bold tabular-nums text-sky-700 dark:text-sky-400">
                               {formatVNDFull(Math.round(item.net))}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot className="border-t border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-600 dark:border-[#2a3547] dark:bg-[#172133] dark:text-slate-300">
+                        <tr>
+                          <td colSpan={2} className="px-2 py-2 uppercase">
+                            Tổng cộng ({parsedDetailLines.length} SP)
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-2 text-center text-slate-900 dark:text-white">
+                            <div>{sumCartons}T {sumLoose} Lẻ</div>
+                            <div className="text-[9px] font-normal text-slate-500 dark:text-slate-400">
+                              SL: {formatNumber(sumQty)}
                             </div>
-                            {item.discount > 0 && (
-                              <div className="text-[10px] font-semibold tabular-nums text-amber-600 dark:text-amber-400">
-                                CK: -{formatVNDFull(Math.round(item.discount))}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-2 text-center tabular-nums text-emerald-700 dark:text-emerald-400">
+                            {sumPromo > 0 ? `+${formatNumber(sumPromo)}` : "—"}
+                          </td>
+                          <td className="px-2 py-2 text-right">—</td>
+                          <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-amber-700 dark:text-amber-400">
+                            {sumDiscount > 0 ? `-${formatVNDFull(Math.round(sumDiscount))}` : "—"}
+                          </td>
+                          <td className="whitespace-nowrap px-2.5 py-2 text-right text-xs font-extrabold tabular-nums text-sky-700 dark:text-sky-400">
+                            {formatVNDFull(Math.round(sumNet))}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                )}
               </div>
 
               {/* Footer tổng kết chuẩn GEMINI.md */}

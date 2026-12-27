@@ -229,6 +229,33 @@ def test_kiotviet_rows_map_to_dms_canonical_order_lines():
     assert orders[0].items[0].line_total == 19000
 
 
+def test_kiotviet_walkin_customer_keeps_empty_code_and_khach_le_name():
+    rows = [
+        {
+            "Code": "HD636793",
+            "PurchaseDate": "2026-12-27T10:10:03",
+            "CustomerCode": "",
+            "CustomerName": "",
+            "ProductCode": "SP001",
+            "ProductName": "Sản phẩm",
+            "Quantity": 1,
+            "Price": 68000,
+            "SubTotal": 68000,
+        }
+    ]
+
+    orders = DynamicFieldMapper.transform_rows_to_canonical(
+        raw_rows=rows,
+        supplier_code="KIOTVIET",
+        field_mapping=SUPPLIER_FIELD_MAPPING_PRESETS["KIOTVIET"]["field_mapping"],
+        distributor_code="NPPLOITHIEN01",
+    )
+
+    assert len(orders) == 1
+    assert orders[0].customer_code == ""
+    assert orders[0].customer_name == "Khách lẻ"
+
+
 @pytest.mark.parametrize(
     ("auth_type", "configured_secret"),
     [

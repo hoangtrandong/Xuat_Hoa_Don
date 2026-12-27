@@ -2090,6 +2090,8 @@ export default function MultiTenantSupplierConfigsPage() {
                   : "Tài khoản đăng nhập"}
               </label>
               <input
+                name="supplier_config_username"
+                autoComplete="off"
                 value={supForm.username}
                 onChange={(e) => setSupForm({ ...supForm, username: e.target.value })}
                 placeholder={
@@ -2137,6 +2139,8 @@ export default function MultiTenantSupplierConfigsPage() {
               <div className="relative mt-1">
                 <input
                   type={showSecret ? "text" : "password"}
+                  name="supplier_config_secret"
+                  autoComplete="new-password"
                   value={supForm.encrypted_secret}
                   onChange={(e) => setSupForm({ ...supForm, encrypted_secret: e.target.value })}
                   placeholder={

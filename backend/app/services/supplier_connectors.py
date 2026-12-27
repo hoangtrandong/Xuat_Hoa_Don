@@ -794,23 +794,26 @@ class DynamicFieldMapper:
                 ),
                 fallback=order_date,
             )
-            raw_customer_code = str(
-                _extract_value(
-                    row,
-                    field_mapping.get("customer_code"),
-                    ("customerCode", "ma_khach_hang", "outletCode", "CustID", "Mã KH"),
-                )
-                or f"KH-{supplier_code}-001"
-            ).strip()
+            is_kiotviet_source = (supplier_code or "").strip().upper() == "KIOTVIET"
+            extracted_customer_code = _extract_value(
+                row,
+                field_mapping.get("customer_code"),
+                ("customerCode", "ma_khach_hang", "outletCode", "CustID", "Mã KH"),
+            )
+            if extracted_customer_code is not None and str(extracted_customer_code).strip() != "":
+                raw_customer_code = str(extracted_customer_code).strip()
+            else:
+                raw_customer_code = "" if is_kiotviet_source else f"KH-{supplier_code}-001"
             customer_code = normalize_vinamilk_customer_code(raw_customer_code, supplier_code)
-            customer_name = str(
-                _extract_value(
-                    row,
-                    field_mapping.get("customer_name"),
-                    ("customerName", "ten_khach_hang", "outletName", "CustName", "Tên KH"),
-                )
-                or "Khách hàng đại lý"
-            ).strip()
+            extracted_customer_name = _extract_value(
+                row,
+                field_mapping.get("customer_name"),
+                ("customerName", "ten_khach_hang", "outletName", "CustName", "Tên KH"),
+            )
+            if extracted_customer_name is not None and str(extracted_customer_name).strip() != "":
+                customer_name = str(extracted_customer_name).strip()
+            else:
+                customer_name = "Khách lẻ" if is_kiotviet_source else "Khách hàng đại lý"
             customer_tax_code = str(
                 _extract_value(
                     row,

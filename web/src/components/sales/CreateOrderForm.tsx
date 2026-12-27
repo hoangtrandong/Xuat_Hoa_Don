@@ -1852,15 +1852,37 @@ export default function CreateOrderForm({
                           )}
                         </td>
                         <td className="px-2 py-1.5">
-                          <span
+                          <input
+                            type="number"
+                            min={0}
+                            step="any"
                             aria-label={`Số lượng khuyến mại ${line.productCode}`}
-                            className={cn("block text-center", line.promotionId == null && "text-slate-400")}
-                            title={line.promotionId == null ? "Chọn chương trình khuyến mại để áp dụng chính sách" : "Số lượng theo chính sách chương trình"}
-                          >
-                            {formatNumber(line.promoQuantity)}
-                          </span>
+                            value={line.promoQuantity}
+                            onChange={(event) =>
+                              updateLine(index, {
+                                promoQuantity: Math.max(0, Number(event.target.value) || 0),
+                              })
+                            }
+                            className="w-16 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-center text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                            title="Nhập hoặc chỉnh sửa trực tiếp số lượng khuyến mãi"
+                          />
                         </td>
-                        <td className="px-2 py-1.5 text-right text-slate-600">{formatVNDFull(line.discountAmount)}</td>
+                        <td className="px-2 py-1.5 text-right">
+                          <input
+                            type="number"
+                            min={0}
+                            step="any"
+                            aria-label={`Tiền chiết khấu ${line.productCode}`}
+                            value={line.discountAmount}
+                            onChange={(event) =>
+                              updateLine(index, {
+                                discountAmount: Math.max(0, Number(event.target.value) || 0),
+                              })
+                            }
+                            className="w-24 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-right text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                            title="Nhập hoặc chỉnh sửa trực tiếp tiền chiết khấu"
+                          />
+                        </td>
                       </tr>
                     );
                   })}

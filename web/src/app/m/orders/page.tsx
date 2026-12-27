@@ -38,13 +38,14 @@ type MobileSplitSourceLine = {
   productName: string;
   quantity: number;
   promoQuantity: number;
+  discountAmount: number;
 };
 
 type MobileSplitTarget = {
   id: string;
   customerCode: string;
   customerName: string;
-  items: Record<number, { quantity: number; promoQuantity: number }>;
+  items: Record<number, { quantity: number; promoQuantity: number; discountAmount: number | null }>;
 };
 
 function strVal(row: RemoteRow, ...keys: string[]): string {
@@ -414,6 +415,7 @@ export default function MobileOrdersPage() {
       const parsed: MobileSplitSourceLine[] = lines.map((line) => {
         const quantity = numVal(line, "Số lượng", "quantity");
         const promoQuantity = numVal(line, "SL khuyến mãi", "Số lượng KM", "promoQuantity", "promo_quantity");
+        const discountAmount = numVal(line, "Số tiền CK", "Chiết khấu", "discountAmount", "discount_amount");
         const snapshotId = numVal(line, "_local_id", "id");
         if (!snapshotId) throw new Error("Thiếu mã dòng đơn hàng, vui lòng tải lại danh sách.");
         return {
@@ -422,19 +424,21 @@ export default function MobileOrdersPage() {
           productName: strVal(line, "Tên sản phẩm", "productName", "product_name", "Sản phẩm"),
           quantity,
           promoQuantity,
+          discountAmount,
         };
       });
       if (!parsed.length) throw new Error("Đơn không có dòng sản phẩm để chia.");
       setSplitSourceLines(parsed);
-      const items1: Record<number, { quantity: number; promoQuantity: number }> = {};
-      const items2: Record<number, { quantity: number; promoQuantity: number }> = {};
+      const items1: Record<number, { quantity: number; promoQuantity: number; discountAmount: number | null }> = {};
+      const items2: Record<number, { quantity: number; promoQuantity: number; discountAmount: number | null }> = {};
       for (const l of parsed) {
         const q1 = Math.floor(l.quantity / 2);
         const p1 = Math.floor(l.promoQuantity / 2);
-        items1[l.snapshotId] = { quantity: q1, promoQuantity: p1 };
+        items1[l.snapshotId] = { quantity: q1, promoQuantity: p1, discountAmount: null };
         items2[l.snapshotId] = {
           quantity: Math.max(0, Math.round((l.quantity - q1) * 100) / 100),
           promoQuantity: Math.max(0, Math.round((l.promoQuantity - p1) * 100) / 100),
+          discountAmount: null,
         };
       }
       setSplitTargets([
@@ -448,9 +452,9 @@ export default function MobileOrdersPage() {
   }
 
   function addSplitTarget() {
-    const emptyItems: Record<number, { quantity: number; promoQuantity: number }> = {};
+    const emptyItems: Record<number, { quantity: number; promoQuantity: number; discountAmount: number | null }> = {};
     for (const l of splitSourceLines) {
-      emptyItems[l.snapshotId] = { quantity: 0, promoQuantity: 0 };
+      emptyItems[l.snapshotId] = { quantity: 0, promoQuantity: 0, discountAmount: null };
     }
     setSplitTargets((prev) => [
       ...prev,
@@ -471,8 +475,8 @@ export default function MobileOrdersPage() {
   function updateSplitTargetItem(
     targetId: string,
     snapshotId: number,
-    field: "quantity" | "promoQuantity",
-    val: number,
+    field: "quantity" | "promoQuantity" | "discountAmount",
+    val: number | null,
   ) {
     setSplitTargets((prev) =>
       prev.map((t) =>
@@ -482,8 +486,8 @@ export default function MobileOrdersPage() {
               items: {
                 ...t.items,
                 [snapshotId]: {
-                  ...(t.items[snapshotId] || { quantity: 0, promoQuantity: 0 }),
-                  [field]: Math.max(0, val),
+                  ...(t.items[snapshotId] || { quantity: 0, promoQuantity: 0, discountAmount: null }),
+                  [field]: val === null ? null : Math.max(0, val),
                 },
               },
             }
@@ -497,11 +501,15 @@ export default function MobileOrdersPage() {
     const splitsPayload = splitTargets.map((t) => ({
       customer_code: t.customerCode || splitCustomerCode,
       customer_name: t.customerName || splitCustomerName,
-      items: splitSourceLines.map((l) => ({
-        snapshot_id: l.snapshotId,
-        quantity: t.items[l.snapshotId]?.quantity ?? 0,
-        promo_quantity: t.items[l.snapshotId]?.promoQuantity ?? 0,
-      })),
+      items: splitSourceLines.map((l) => {
+        const it = t.items[l.snapshotId];
+        return {
+          snapshot_id: l.snapshotId,
+          quantity: it?.quantity ?? 0,
+          promo_quantity: it?.promoQuantity ?? 0,
+          ...(it?.discountAmount != null ? { discount_amount: it.discountAmount } : {}),
+        };
+      }),
     }));
     const hasEmptyTarget = splitsPayload.some(
       (s) => !s.items.some((item) => item.quantity > 0 || item.promo_quantity > 0),
@@ -1096,15 +1104,19 @@ export default function MobileOrdersPage() {
                   </div>
                   <div className="divide-y divide-slate-100 p-2.5 space-y-2">
                     {splitSourceLines.map((line) => {
-                      const alloc = target.items[line.snapshotId] || { quantity: 0, promoQuantity: 0 };
+                      const alloc = target.items[line.snapshotId] || {
+                        quantity: 0,
+                        promoQuantity: 0,
+                        discountAmount: null,
+                      };
                       return (
                         <div key={line.snapshotId} className="pt-1.5 first:pt-0">
                           <div className="text-[11px] font-bold text-slate-800">
                             {line.productName || line.productCode}
                           </div>
-                          <div className="mt-1 grid grid-cols-2 gap-2">
+                          <div className="mt-1 grid grid-cols-3 gap-1.5">
                             <label className="text-[10px] font-semibold text-slate-600">
-                              SL bán (gốc: {formatNumber(line.quantity)})
+                              SL bán ({formatNumber(line.quantity)})
                               <input
                                 type="number"
                                 min={0}
@@ -1118,29 +1130,47 @@ export default function MobileOrdersPage() {
                                     Number(e.target.value) || 0,
                                   )
                                 }
-                                className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                                className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800"
                               />
                             </label>
-                            {line.promoQuantity > 0 && (
-                              <label className="text-[10px] font-semibold text-emerald-700">
-                                SL KM (gốc: {formatNumber(line.promoQuantity)})
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step="any"
-                                  value={alloc.promoQuantity}
-                                  onChange={(e) =>
-                                    updateSplitTargetItem(
-                                      target.id,
-                                      line.snapshotId,
-                                      "promoQuantity",
-                                      Number(e.target.value) || 0,
-                                    )
-                                  }
-                                  className="mt-0.5 w-full rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                                />
-                              </label>
-                            )}
+                            <label className="text-[10px] font-semibold text-emerald-700">
+                              SL KM ({formatNumber(line.promoQuantity)})
+                              <input
+                                type="number"
+                                min={0}
+                                step="any"
+                                value={alloc.promoQuantity}
+                                onChange={(e) =>
+                                  updateSplitTargetItem(
+                                    target.id,
+                                    line.snapshotId,
+                                    "promoQuantity",
+                                    Number(e.target.value) || 0,
+                                  )
+                                }
+                                className="mt-0.5 w-full rounded-lg border border-emerald-200 bg-white px-2 py-1.5 text-xs text-slate-800"
+                              />
+                            </label>
+                            <label className="text-[10px] font-semibold text-amber-700">
+                              Tiền CK ({formatNumber(line.discountAmount)})
+                              <input
+                                type="number"
+                                min={0}
+                                step="any"
+                                placeholder="Tự chia"
+                                value={alloc.discountAmount ?? ""}
+                                onChange={(e) => {
+                                  const raw = e.target.value.trim();
+                                  updateSplitTargetItem(
+                                    target.id,
+                                    line.snapshotId,
+                                    "discountAmount",
+                                    raw === "" ? null : Number(raw) || 0,
+                                  );
+                                }}
+                                className="mt-0.5 w-full rounded-lg border border-amber-200 bg-white px-2 py-1.5 text-xs text-slate-800"
+                              />
+                            </label>
                           </div>
                         </div>
                       );

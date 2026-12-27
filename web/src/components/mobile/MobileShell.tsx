@@ -77,9 +77,28 @@ export default function MobileShell({ children }: { children: React.ReactNode })
                   </span>
                 )}
               </div>
-              <p className="truncate text-[10px] text-slate-300">
-                {effectiveDistributor?.name || session.distributorName || "DMS Mobile Sales"}
-              </p>
+              {isSuperAdmin && distributors.length > 0 ? (
+                <select
+                  value={effectiveDistributorId ?? ""}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setSelectedDistributorId(raw ? Number(raw) : null);
+                  }}
+                  className="mt-0.5 max-w-[190px] truncate rounded border border-sky-400/40 bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-sky-100 focus:border-sky-300 focus:outline-none [&>option]:bg-[#14263d] [&>option]:text-white"
+                  aria-label="Chọn Nhà phân phối"
+                >
+                  <option value="">Tất cả NPP</option>
+                  {distributors.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.code ? `${d.code} — ${d.name}` : d.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <p className="truncate text-[10px] text-slate-300">
+                  {effectiveDistributor?.name || session.distributorName || "DMS Mobile Sales"}
+                </p>
+              )}
             </div>
           </div>
 
@@ -107,33 +126,6 @@ export default function MobileShell({ children }: { children: React.ReactNode })
           </div>
         </div>
       </header>
-
-      {/* Super Admin Distributor Switcher Bar */}
-      {isSuperAdmin && distributors.length > 0 && (
-        <div className="border-b border-slate-200 bg-sky-50 px-3 py-1.5 dark:border-[#2a3547] dark:bg-[#10192b]">
-          <div className="mx-auto flex max-w-2xl items-center gap-2">
-            <span className="shrink-0 text-[10px] font-bold uppercase tracking-wide text-sky-800 dark:text-sky-300">
-              NPP:
-            </span>
-            <select
-              value={effectiveDistributorId ?? ""}
-              onChange={(e) => {
-                const raw = e.target.value;
-                setSelectedDistributorId(raw ? Number(raw) : null);
-              }}
-              className="w-full min-w-0 rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 focus:border-sky-500 focus:outline-none dark:border-[#2a3547] dark:bg-[#151d2b] dark:text-slate-100"
-              aria-label="Chọn Nhà phân phối"
-            >
-              <option value="">Tất cả Nhà phân phối</option>
-              {distributors.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.code ? `${d.code} — ${d.name}` : d.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-      )}
 
       {/* Offline banner */}
       {!online && (

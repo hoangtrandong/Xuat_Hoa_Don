@@ -184,7 +184,7 @@ export default function MobileOrdersPage() {
     const q = normalizeSearchText(customerPickerQuery.trim());
     const list = q
       ? customerOptions.filter((c) =>
-          [c.storeName, c.code, c.name, c.phone, c.salesRoute].some((v) =>
+          [c.storeName, c.code, c.name, c.phone, c.salesRoute, c.address].some((v) =>
             normalizeSearchText(v).includes(q),
           ),
         )
@@ -1295,6 +1295,11 @@ export default function MobileOrdersPage() {
                         </span>
                         <span className="truncate text-xs font-bold text-slate-900">{c.name}</span>
                       </div>
+                      {c.address && (
+                        <div className="mt-0.5 line-clamp-1 text-[10px] text-slate-500">
+                          {c.address}
+                        </div>
+                      )}
                     </div>
                   </button>
                 ))

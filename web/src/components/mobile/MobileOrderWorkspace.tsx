@@ -239,22 +239,31 @@ export default function MobileOrderWorkspace() {
 
           loadedCustomers = custRows
             .filter((row) => row.status !== "inactive")
-            .map((row) => ({
-              id: Number(row.id),
-              code: String(row.code ?? ""),
-              name: String(row.name ?? ""),
-              type:
-                CUSTOMER_TYPE_LABELS[String(row.type ?? "")] ??
-                String(row.type ?? ""),
-              tier: String(row.tier ?? ""),
-              status: String(row.status ?? "active"),
-              staffCode: String(row.staff_code ?? ""),
-              staffName: String(row.staff_name ?? ""),
-              storeName: String(row.store_name ?? ""),
-              salesRoute: String(row.store_route ?? ""),
-              phone: String(row.phone ?? ""),
-              address: String(row.address ?? ""),
-            }));
+            .map((row) => {
+              const rawAddrs = Array.isArray(row.addresses)
+                ? (row.addresses as Array<{ address?: string; district?: string; city?: string; is_default?: boolean }>)
+                : [];
+              const defAddr = rawAddrs.find((a) => a?.is_default) || rawAddrs[0];
+              const fallbackAddr = defAddr
+                ? [defAddr.address, defAddr.district, defAddr.city].filter(Boolean).join(", ")
+                : "";
+              return {
+                id: Number(row.id),
+                code: String(row.code ?? ""),
+                name: String(row.name ?? ""),
+                type:
+                  CUSTOMER_TYPE_LABELS[String(row.type ?? "")] ??
+                  String(row.type ?? ""),
+                tier: String(row.tier ?? ""),
+                status: String(row.status ?? "active"),
+                staffCode: String(row.staff_code ?? ""),
+                staffName: String(row.staff_name ?? ""),
+                storeName: String(row.store_name ?? ""),
+                salesRoute: String(row.store_route ?? ""),
+                phone: String(row.phone ?? ""),
+                address: String(row.address || fallbackAddr || ""),
+              };
+            });
 
           const seenMobileSkus = new Set<string>();
           loadedProducts = [];
@@ -1437,6 +1446,11 @@ export default function MobileOrderWorkspace() {
                               {c.staffName && <span>NV: {c.staffName}</span>}
                               {c.phone && <span>SĐT: {c.phone}</span>}
                             </div>
+                            {c.address && (
+                              <div className="mt-0.5 line-clamp-1 text-[11px] text-slate-400">
+                                {c.address}
+                              </div>
+                            )}
                           </div>
                           {isCurrent ? (
                             <CheckCircle2 size={18} className="shrink-0 text-sky-600" />
@@ -1493,6 +1507,11 @@ export default function MobileOrderWorkspace() {
                     </span>
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[10px] text-slate-500">
+                    {selectedCustomer.storeName && (
+                      <span className="inline-flex items-center gap-0.5 font-medium text-slate-700 dark:text-slate-300">
+                        <Building2 size={10} /> {selectedCustomer.storeName}
+                      </span>
+                    )}
                     {selectedCustomer.salesRoute && (
                       <span className="inline-flex items-center gap-0.5 text-sky-700 font-medium">
                         <MapPin size={10} /> {selectedCustomer.salesRoute}
@@ -1504,6 +1523,11 @@ export default function MobileOrderWorkspace() {
                       </span>
                     )}
                   </div>
+                  {selectedCustomer.address && (
+                    <div className="mt-0.5 line-clamp-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      {selectedCustomer.address}
+                    </div>
+                  )}
                 </div>
                 {!isEditMode && (
                   <button

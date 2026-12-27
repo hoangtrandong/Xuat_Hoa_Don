@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
+import { useDistributorContext } from "@/lib/distributor-context";
 import { formatVND } from "@/lib/format";
 import PodCaptureWidget, { type PodCaptureResult } from "@/components/mobile/PodCaptureWidget";
 
@@ -93,6 +94,7 @@ const inputCls =
   "w-full min-w-0 rounded border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500";
 
 export default function MobileDeliveriesPage() {
+  const { effectiveDistributorId } = useDistributorContext();
   const [trips, setTrips] = useState<TripSummary[]>([]);
   const [selectedTripId, setSelectedTripId] = useState<number | null>(null);
   const [tripDetail, setTripDetail] = useState<TripDetail | null>(null);
@@ -154,20 +156,25 @@ export default function MobileDeliveriesPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await apiFetch(`${API_URL}/delivery-requests?limit=30`);
+      const res = await apiFetch(`${API_URL}/delivery-requests/?limit=30`);
       if (!res.ok) throw new Error("Không thể tải danh sách chuyến giao hàng.");
       const data = (await res.json()) as TripSummary[];
       const activeTrips = data.filter((t) => t.status !== "CANCELLED");
       setTrips(activeTrips);
-      if (activeTrips.length > 0 && !selectedTripId) {
-        setSelectedTripId(activeTrips[0].id);
+      if (activeTrips.length > 0) {
+        setSelectedTripId((prev) =>
+          prev && activeTrips.some((t) => t.id === prev) ? prev : activeTrips[0].id,
+        );
+      } else {
+        setSelectedTripId(null);
+        setTripDetail(null);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Lỗi tải chuyến xe.");
     } finally {
       setLoading(false);
     }
-  }, [selectedTripId]);
+  }, [effectiveDistributorId]);
 
   const loadTripDetail = useCallback(async (tripId: number) => {
     setLoading(true);

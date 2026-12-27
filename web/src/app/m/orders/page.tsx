@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
+import { useDistributorContext } from "@/lib/distributor-context";
 import { formatNumber, formatVNDFull } from "@/lib/format";
 import { type MobileCurrentUser, todayInputDate } from "@/lib/mobile-sales";
 import { cn } from "@/lib/utils";
@@ -59,8 +60,27 @@ function offsetDate(daysAgo: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+function formatApiError(detail: unknown, fallback: string): string {
+  if (!detail) return fallback;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const msgs = detail
+      .map((item) =>
+        item && typeof item === "object" && "msg" in item
+          ? String((item as { msg?: unknown }).msg ?? "")
+          : String(item ?? ""),
+      )
+      .filter(Boolean);
+    if (msgs.length > 0) return msgs.join("; ");
+  }
+  return fallback;
+}
+
 export default function MobileOrdersPage() {
   const session = useAuthSession();
+  const { effectiveDistributorId, effectiveDistributor } = useDistributorContext();
+  const activeDistributorCode =
+    effectiveDistributor?.code?.trim() || session.distributorCode || "";
   const [rangePreset, setRangePreset] = useState<"today" | "yesterday" | "7d">("today");
   const [fromDate, setFromDate] = useState(todayInputDate());
   const [toDate, setToDate] = useState(todayInputDate());
@@ -123,8 +143,8 @@ export default function MobileOrdersPage() {
         if (onlyMyOrders && ownStaffCode) {
           params.set("staff", ownStaffCode);
         }
-        if (session.distributorCode) {
-          params.set("distributor_code", session.distributorCode);
+        if (activeDistributorCode) {
+          params.set("distributor_code", activeDistributorCode);
         }
         const res = await apiFetch(
           `${API_URL}/sync/vinamilk-orders/grouped?${params.toString()}`,
@@ -134,10 +154,10 @@ export default function MobileOrdersPage() {
           total?: number;
           total_value?: number;
           total_discount?: number;
-          detail?: string;
+          detail?: unknown;
         };
         if (!res.ok || !Array.isArray(payload.rows)) {
-          throw new Error(payload.detail || "Không thể tải danh sách đơn hàng.");
+          throw new Error(formatApiError(payload.detail, "Không thể tải danh sách đơn hàng."));
         }
         if (!cancelled) {
           setOrders(payload.rows);
@@ -157,7 +177,7 @@ export default function MobileOrdersPage() {
     return () => {
       cancelled = true;
     };
-  }, [fromDate, toDate, onlyMyOrders, ownStaffCode, session.distributorCode, refreshTick]);
+  }, [fromDate, toDate, onlyMyOrders, ownStaffCode, activeDistributorCode, effectiveDistributorId, refreshTick]);
 
   function selectPreset(preset: "today" | "yesterday" | "7d") {
     setMergeSelectionMode(false);
@@ -218,8 +238,8 @@ export default function MobileOrdersPage() {
       );
       if (first) {
         const sameCustomer =
-          strVal(first, "Mã khách hàng", "customerCode", "customer_code").toUpperCase() ===
-          strVal(row, "Mã khách hàng", "customerCode", "customer_code").toUpperCase();
+          strVal(first, "Mã KH", "Mã khách hàng", "customerCode", "customer_code").toUpperCase() ===
+          strVal(row, "Mã KH", "Mã khách hàng", "customerCode", "customer_code").toUpperCase();
         const sameDate =
           strVal(first, "_order_created_date", "Ngày đơn hàng", "order_date") ===
           strVal(row, "_order_created_date", "Ngày đơn hàng", "order_date");
@@ -247,22 +267,24 @@ export default function MobileOrdersPage() {
     setDetailLoading(true);
     try {
       const params = new URLSearchParams({
+        from_date: fromDate,
+        to_date: toDate,
         order_search: orderNo,
         skip: "0",
         limit: "200",
       });
-      if (session.distributorCode) {
-        params.set("distributor_code", session.distributorCode);
+      if (activeDistributorCode) {
+        params.set("distributor_code", activeDistributorCode);
       }
       const res = await apiFetch(
         `${API_URL}/sync/vinamilk-orders?${params.toString()}`,
       );
       const payload = (await res.json().catch(() => ({}))) as {
         rows?: RemoteRow[];
-        detail?: string;
+        detail?: unknown;
       };
       if (!res.ok || !Array.isArray(payload.rows)) {
-        throw new Error(payload.detail || "Không thể tải chi tiết đơn hàng.");
+        throw new Error(formatApiError(payload.detail, "Không thể tải chi tiết đơn hàng."));
       }
       return payload.rows.filter(
         (row) => strVal(row, "Số đơn hàng", "orderNumber", "order_number") === orderNo,
@@ -286,8 +308,8 @@ export default function MobileOrdersPage() {
     const orderNo = strVal(row, "Số đơn hàng", "orderNumber", "order_number");
     setSplitError("");
     setSplitSourceOrderNumber(orderNo);
-    setSplitCustomerCode(strVal(row, "Mã khách hàng", "customerCode", "customer_code"));
-    setSplitCustomerName(strVal(row, "Tên khách hàng", "customerName", "customer_name"));
+    setSplitCustomerCode(strVal(row, "Mã KH", "Mã khách hàng", "customerCode", "customer_code"));
+    setSplitCustomerName(strVal(row, "Tên KH", "Tên khách hàng", "customerName", "customer_name"));
     setSplitAllocations([]);
     try {
       const lines = await fetchOrderLines(orderNo);
@@ -545,12 +567,22 @@ export default function MobileOrdersPage() {
         ) : (
           orders.map((row, idx) => {
             const orderNo = strVal(row, "Số đơn hàng", "orderNumber", "order_number");
-            const customerName = strVal(row, "Tên khách hàng", "customerName", "customer_name");
-            const customerCode = strVal(row, "Mã khách hàng", "customerCode", "customer_code");
-            const orderDateStr = strVal(row, "Ngày đơn hàng", "orderDate", "order_date");
+            const customerName = strVal(row, "Tên KH", "Tên khách hàng", "customerName", "customer_name");
+            const customerCode = strVal(row, "Mã KH", "Mã khách hàng", "customerCode", "customer_code");
+            const orderDateStr = strVal(row, "Ngày đơn hàng", "Ngày tạo", "orderDate", "order_date");
             const status = strVal(row, "Tình trạng xuất kho", "_delivery_status", "Trạng thái", "orderStatus");
             const productCount = numVal(row, "_product_count", "Số sản phẩm");
-            const value = numVal(row, "Tổng tiền", "Thành tiền", "totalAmount", "total_amount", "amount");
+            const value = numVal(
+              row,
+              "Thành tiền",
+              "Giá trị",
+              "Tổng thanh toán",
+              "Tổng tiền",
+              "totalValue",
+              "totalAmount",
+              "total_amount",
+              "amount",
+            );
             const isManual = orderNo.toUpperCase().startsWith("TC-");
             const canManage = isEligibleManualOrder(row);
             const isMergeSelected = selectedMergeOrderNumbers.includes(orderNo);
@@ -685,9 +717,9 @@ export default function MobileOrdersPage() {
                   <div key={orderNo} className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
                     <div className="min-w-0">
                       <div className="font-mono font-bold text-slate-800">{orderNo}</div>
-                      <div className="truncate text-[10px] text-slate-500">{strVal(row, "Tên khách hàng", "customerName", "customer_name")}</div>
+                      <div className="truncate text-[10px] text-slate-500">{strVal(row, "Tên KH", "Tên khách hàng", "customerName", "customer_name")}</div>
                     </div>
-                    <div className="font-bold text-sky-700">{formatVNDFull(numVal(row, "Tổng tiền", "totalValue", "total_amount"))}</div>
+                    <div className="font-bold text-sky-700">{formatVNDFull(numVal(row, "Thành tiền", "Giá trị", "Tổng tiền", "totalValue", "total_amount"))}</div>
                   </div>
                 );
               })}
@@ -872,10 +904,10 @@ export default function MobileOrdersPage() {
               ) : (
                 detailLines.map((line, i) => {
                   const sku = strVal(line, "Mã sản phẩm", "productCode", "product_code");
-                  const name = strVal(line, "Tên sản phẩm", "productName", "product_name");
+                  const name = strVal(line, "Tên sản phẩm", "Sản phẩm", "productName", "product_name");
                   const qty = numVal(line, "Số lượng", "quantity");
-                  const promo = numVal(line, "SL khuyến mãi", "promoQuantity", "promo_quantity");
-                  const amount = numVal(line, "Thành tiền", "Tổng tiền", "amount", "totalAmount");
+                  const promo = numVal(line, "Số lượng KM", "SL khuyến mãi", "promoQuantity", "promo_quantity");
+                  const amount = numVal(line, "Thành tiền", "Giá trị", "Tổng tiền", "amount", "totalAmount");
                   return (
                     <div
                       key={`${sku}-${i}`}

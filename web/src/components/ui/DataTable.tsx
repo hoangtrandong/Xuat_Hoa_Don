@@ -254,7 +254,7 @@ export default function DataTable<T>({
                         ? "border-b text-[11px] transition-colors"
                         : "transition-colors",
                       isRowSelected
-                        ? "bg-sky-100 hover:bg-sky-200/70 border-sky-300 shadow-[inset_3px_0_0_0_#0284c7]"
+                        ? "bg-sky-200/75 hover:bg-sky-200 border-y border-sky-400 dark:bg-sky-900/55 dark:hover:bg-sky-900/70 dark:border-sky-500"
                         : compact
                           ? "border-slate-100 even:bg-amber-50/40 hover:bg-sky-50/50"
                           : "hover:bg-gray-50",
@@ -262,7 +262,13 @@ export default function DataTable<T>({
                     )}
                   >
                     {selectable && (
-                      <td className="w-10 min-w-10 px-4 py-3 align-middle" onClick={(event) => event.stopPropagation()}>
+                      <td
+                        className={cn(
+                          "w-10 min-w-10 px-4 py-3 align-middle",
+                          isRowSelected && "border-l-4 border-l-sky-600 pl-3 bg-sky-200/75 dark:bg-sky-900/55"
+                        )}
+                        onClick={(event) => event.stopPropagation()}
+                      >
                         <input
                           type="checkbox"
                           checked={isRowSelected}
@@ -280,7 +286,7 @@ export default function DataTable<T>({
                         className={cn(
                           compact ? "px-3 py-1.5 align-middle" : "px-4 py-3 align-middle",
                           isRowSelected
-                            ? "font-medium text-slate-900"
+                            ? "bg-sky-200/75 font-semibold text-slate-900 dark:bg-sky-900/55 dark:text-white"
                             : compact
                               ? "text-slate-700"
                               : "text-gray-700",

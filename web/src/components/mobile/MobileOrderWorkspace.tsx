@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import { API_URL, apiFetch } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
-import { formatCustomerCode, formatNumber, formatVNDFull } from "@/lib/format";
+import { formatCustomerCode, formatNumber, formatVNDFull, splitCartons } from "@/lib/format";
 import {
   CUSTOMER_TYPE_LABELS,
   MOBILE_ORDER_TYPES,
@@ -125,8 +125,8 @@ export default function MobileOrderWorkspace() {
   const [promotionError, setPromotionError] = useState("");
   const [draftRestored, setDraftRestored] = useState(false);
 
-  // UI state
-  const [customerSheetOpen, setCustomerSheetOpen] = useState(false);
+  // UI state: 2-step mobile flow (Step 1: Customer -> Step 2: Products & Qty)
+  const [orderStep, setOrderStep] = useState<"customer" | "products">("customer");
   const [customerQuery, setCustomerQuery] = useState("");
   const [selectedRouteFilter, setSelectedRouteFilter] = useState("ALL");
 
@@ -342,7 +342,10 @@ export default function MobileOrderWorkspace() {
               c.code.trim().toUpperCase() ===
               editDetail.customer_code.trim().toUpperCase(),
           );
-          if (matchedCustomer) setSelectedCustomer(matchedCustomer);
+          if (matchedCustomer) {
+            setSelectedCustomer(matchedCustomer);
+            setOrderStep("products");
+          }
 
           const productBySku = new Map(
             loadedProducts.map((p) => [p.sku.trim().toUpperCase(), p]),
@@ -400,6 +403,7 @@ export default function MobileOrderWorkspace() {
             );
             if (found) {
               setSelectedCustomer(found);
+              setOrderStep("products");
               setSalesRoute(found.salesRoute);
               if (!hasOwnStaffRef.current) {
                 setStaffCode(found.staffCode);
@@ -415,6 +419,7 @@ export default function MobileOrderWorkspace() {
               );
               if (found) {
                 setSelectedCustomer(found);
+                setOrderStep("products");
                 setSalesRoute(found.salesRoute);
                 if (!hasOwnStaffRef.current) {
                   setStaffCode(found.staffCode);
@@ -716,8 +721,11 @@ export default function MobileOrderWorkspace() {
         discountAmount: 0,
       })),
     );
-    setCustomerSheetOpen(false);
+    setOrderStep("products");
     setCustomerQuery("");
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
   }
 
   function setProductQty(
@@ -805,6 +813,97 @@ export default function MobileOrderWorkspace() {
     );
   }
 
+  function addProductToOrder(product: MobileProduct) {
+    setLines((prev) => {
+      const existingIdx = prev.findIndex((l) => l.productCode === product.sku);
+      if (existingIdx >= 0) {
+        // Đưa sản phẩm đã có lên đầu danh sách để sale nhập tiếp nhanh
+        const existing = prev[existingIdx];
+        return [existing, ...prev.filter((_, i) => i !== existingIdx)];
+      }
+      const bpc = product.boxesPerCarton;
+      const split = splitCartons(1, bpc);
+      const created: MobileCartLine = {
+        productId: product.id,
+        productCode: product.sku,
+        nppCode: product.nppCode,
+        productName: product.name,
+        unit: product.unit,
+        supplier: product.supplier,
+        boxesPerCarton: bpc,
+        cartons: split.cartons,
+        boxes: split.looseBoxes,
+        quantity: 1,
+        promoQuantity: 0,
+        price: product.basePrice,
+        discountAmount: 0,
+        promotionId: null,
+      };
+      return [created, ...prev];
+    });
+    setProductQuery("");
+  }
+
+  function updateLineFields(
+    sku: string,
+    patch: {
+      cartons?: number;
+      boxes?: number;
+      price?: number;
+      promoQuantity?: number;
+      discountAmount?: number;
+    },
+  ) {
+    setLines((prev) =>
+      prev.map((line) => {
+        if (line.productCode !== sku) return line;
+        const bpc = line.boxesPerCarton;
+        let nextCartons = patch.cartons !== undefined ? Math.max(0, Math.floor(patch.cartons)) : line.cartons;
+        let nextBoxes = patch.boxes !== undefined ? Math.max(0, Math.floor(patch.boxes)) : line.boxes;
+        let nextQuantity = line.quantity;
+        if (patch.cartons !== undefined || patch.boxes !== undefined) {
+          const rawTotal = bpc > 1 ? nextCartons * bpc + nextBoxes : nextBoxes;
+          const normalized = splitCartons(Math.max(0, rawTotal), bpc);
+          nextCartons = normalized.cartons;
+          nextBoxes = normalized.looseBoxes;
+          nextQuantity = Math.max(0, rawTotal);
+        }
+        const updated: MobileCartLine = {
+          ...line,
+          cartons: nextCartons,
+          boxes: nextBoxes,
+          quantity: nextQuantity,
+          price: patch.price !== undefined ? Math.max(0, patch.price) : line.price,
+          promoQuantity:
+            patch.promoQuantity !== undefined
+              ? Math.max(0, Math.floor(patch.promoQuantity))
+              : line.promoQuantity,
+          discountAmount:
+            patch.discountAmount !== undefined
+              ? Math.max(0, patch.discountAmount)
+              : line.discountAmount,
+        };
+        if (
+          (patch.cartons !== undefined || patch.boxes !== undefined) &&
+          orderType === "001-Xuất hàng" &&
+          updated.promotionId != null
+        ) {
+          const promo = promotions.find((p) => p.id === updated.promotionId);
+          const reward = promo
+            ? getMobilePromotionReward(promo, updated, products)
+            : null;
+          if (reward) {
+            updated.promoQuantity = reward.promoQuantity;
+            updated.discountAmount = reward.discountAmount;
+          } else {
+            updated.promotionId = null;
+          }
+        }
+        return updated;
+      }),
+    );
+  }
+
   function removeLine(sku: string) {
     setLines((prev) => prev.filter((l) => l.productCode !== sku));
   }
@@ -812,6 +911,7 @@ export default function MobileOrderWorkspace() {
   function clearDraftAndReset() {
     clearMobileOrderDraft(session.username, session.distributorCode);
     setSelectedCustomer(null);
+    setOrderStep("customer");
     setLines([]);
     setNote("");
     setDraftRestored(false);
@@ -828,7 +928,7 @@ export default function MobileOrderWorkspace() {
     if (!selectedCustomer) {
       setSubmitError("Vui lòng chọn khách hàng trước khi gửi đơn.");
       setCartSheetOpen(false);
-      setCustomerSheetOpen(true);
+      setOrderStep("customer");
       return;
     }
     if (lines.length === 0) {
@@ -995,6 +1095,7 @@ export default function MobileOrderWorkspace() {
             onClick={() => {
               setSavedSuccess(null);
               setSelectedCustomer(null);
+              setOrderStep("customer");
             }}
             className="flex items-center justify-center rounded-xl bg-sky-600 px-4 py-3 text-sm font-bold text-white shadow-sm active:scale-[0.98]"
           >
@@ -1035,284 +1136,494 @@ export default function MobileOrderWorkspace() {
         </div>
       )}
 
-      {/* Step 1: Customer Selector Card */}
-      <section className="px-3 pt-3">
-        {selectedCustomer ? (
-          <div className="rounded-2xl border border-sky-200 bg-white p-3 shadow-sm dark:border-[#2a3547] dark:bg-[#151d2b]">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="rounded bg-[#14263d] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                    {formatCustomerCode(selectedCustomer.code) || selectedCustomer.code}
-                  </span>
-                  <span className="truncate text-sm font-bold text-slate-900 dark:text-white">
-                    {selectedCustomer.name}
-                  </span>
-                </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
-                  {selectedCustomer.salesRoute && (
-                    <span className="inline-flex items-center gap-1">
-                      <MapPin size={11} className="text-sky-600" />
-                      {selectedCustomer.salesRoute}
-                    </span>
-                  )}
-                  {selectedCustomer.type && (
-                    <span className="inline-flex items-center gap-1">
-                      <Building2 size={11} />
-                      {selectedCustomer.type}
-                    </span>
-                  )}
-                  {promotions.length > 0 && (
-                    <span className="inline-flex items-center gap-1 font-semibold text-emerald-600">
-                      <Gift size={11} /> {promotions.length} CTKM
-                    </span>
-                  )}
-                </div>
+      {/* 2-Step Mobile Wizard Bar */}
+      <div className="border-b border-slate-200 bg-white px-3 py-2 dark:border-[#2a3547] dark:bg-[#151d2b]">
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            disabled={isEditMode}
+            onClick={() => setOrderStep("customer")}
+            className={cn(
+              "flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-bold transition",
+              orderStep === "customer"
+                ? "bg-[#14263d] text-white shadow-xs"
+                : selectedCustomer
+                  ? "border border-emerald-200 bg-emerald-50 text-emerald-800"
+                  : "border border-slate-200 bg-slate-50 text-slate-600",
+              isEditMode && "opacity-70",
+            )}
+          >
+            {selectedCustomer && orderStep !== "customer" ? (
+              <CheckCircle2 size={14} className="shrink-0 text-emerald-600" />
+            ) : (
+              <span
+                className={cn(
+                  "flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-extrabold",
+                  orderStep === "customer"
+                    ? "bg-sky-500 text-white"
+                    : "bg-slate-200 text-slate-700",
+                )}
+              >
+                1
+              </span>
+            )}
+            <span className="truncate">1. Khách hàng</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!selectedCustomer}
+            onClick={() => {
+              if (selectedCustomer) setOrderStep("products");
+            }}
+            className={cn(
+              "flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-bold transition",
+              orderStep === "products"
+                ? "bg-[#14263d] text-white shadow-xs"
+                : selectedCustomer
+                  ? "border border-sky-200 bg-sky-50 text-sky-800"
+                  : "border border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed",
+            )}
+          >
+            <span
+              className={cn(
+                "flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-extrabold",
+                orderStep === "products"
+                  ? "bg-sky-500 text-white"
+                  : selectedCustomer
+                    ? "bg-sky-200 text-sky-900"
+                    : "bg-slate-200 text-slate-500",
+              )}
+            >
+              2
+            </span>
+            <span className="truncate">
+              2. Sản phẩm {lines.length > 0 ? `(${lines.length})` : "& SL"}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* ================= STEP 1: CHỌN KHÁCH HÀNG (TOÀN MÀN HÌNH) ================= */}
+      {orderStep === "customer" ? (
+        <div className="flex flex-1 flex-col">
+          <section className="sticky top-[calc(3.25rem+env(safe-area-inset-top))] z-20 border-b border-slate-200 bg-slate-100/95 px-3 py-2.5 backdrop-blur-sm dark:border-[#2a3547] dark:bg-[#0b1020]/95 space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
+                <UserCheck size={15} className="text-sky-600" />
+                <span>Chọn khách hàng lên đơn ({filteredCustomers.length})</span>
               </div>
-              {!isEditMode && (
+              {selectedCustomer && (
+                <span className="truncate max-w-[45%] rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                  Đang chọn: {formatCustomerCode(selectedCustomer.code) || selectedCustomer.code}
+                </span>
+              )}
+            </div>
+
+            <div className="relative">
+              <Search
+                size={17}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="search"
+                value={customerQuery}
+                onChange={(e) => setCustomerQuery(e.target.value)}
+                placeholder="Tìm mã KH, tên cửa hàng, SĐT, tuyến..."
+                className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-9 text-base text-slate-900 shadow-xs focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/25"
+              />
+              {customerQuery && (
                 <button
                   type="button"
-                  onClick={() => setCustomerSheetOpen(true)}
-                  className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-sky-700 active:scale-95"
+                  onClick={() => setCustomerQuery("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:bg-slate-100"
+                  aria-label="Xóa từ khóa khách hàng"
                 >
-                  Đổi KH
+                  <X size={16} />
                 </button>
               )}
             </div>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setCustomerSheetOpen(true)}
-            className="flex w-full items-center justify-between gap-3 rounded-2xl border-2 border-dashed border-sky-400 bg-sky-50/70 px-4 py-3.5 text-left transition active:scale-[0.99]"
-          >
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-600 text-white shadow-sm">
-                <UserCheck size={20} />
-              </div>
-              <div>
-                <div className="text-sm font-bold text-sky-900">
-                  1. Chọn khách hàng
-                </div>
-                <div className="text-xs text-sky-700">
-                  Chạm để chọn khách hàng theo tuyến hoặc tìm nhanh
-                </div>
-              </div>
-            </div>
-            <ChevronRight size={20} className="shrink-0 text-sky-600" />
-          </button>
-        )}
-      </section>
 
-      {/* Step 2: Sticky Product Search + Supplier Chips */}
-      <section className="sticky top-[calc(3.25rem+env(safe-area-inset-top))] z-20 mt-2.5 border-y border-slate-200 bg-slate-100/95 px-3 py-2 backdrop-blur-sm dark:border-[#2a3547] dark:bg-[#0b1020]/95">
-        <div className="relative">
-          <Search
-            size={17}
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-          />
-          <input
-            type="search"
-            value={productQuery}
-            onChange={(e) => {
-              setProductQuery(e.target.value);
-              setVisibleProductCount(PAGE_STEP);
-            }}
-            placeholder="Tìm SKU, tên sản phẩm, nhà cung cấp..."
-            className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-9 text-base text-slate-900 shadow-xs focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/25"
-          />
-          {productQuery && (
-            <button
-              type="button"
-              onClick={() => setProductQuery("")}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:bg-slate-100"
-              aria-label="Xóa từ khóa"
-            >
-              <X size={16} />
-            </button>
-          )}
-        </div>
-
-        {/* Horizontal Filter Chips */}
-        <div className="no-scrollbar mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          <button
-            type="button"
-            onClick={() => {
-              setOnlySelectedFilter(false);
-              setSupplierFilter("ALL");
-              setVisibleProductCount(PAGE_STEP);
-            }}
-            className={cn(
-              "shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition",
-              !onlySelectedFilter && supplierFilter === "ALL"
-                ? "bg-[#14263d] text-white"
-                : "border border-slate-300 bg-white text-slate-700",
-            )}
-          >
-            Tất cả ({products.length})
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setOnlySelectedFilter((prev) => !prev);
-              setVisibleProductCount(PAGE_STEP);
-            }}
-            className={cn(
-              "shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition",
-              onlySelectedFilter
-                ? "bg-sky-600 text-white"
-                : "border border-sky-200 bg-sky-50 text-sky-700",
-            )}
-          >
-            Đang chọn ({lines.length})
-          </button>
-
-          {suppliers.map((sup) => (
-            <button
-              key={sup}
-              type="button"
-              onClick={() => {
-                setOnlySelectedFilter(false);
-                setSupplierFilter((prev) => (prev === sup ? "ALL" : sup));
-                setVisibleProductCount(PAGE_STEP);
-              }}
-              className={cn(
-                "shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition",
-                !onlySelectedFilter && supplierFilter === sup
-                  ? "bg-sky-600 text-white"
-                  : "border border-slate-300 bg-white text-slate-700",
-              )}
-            >
-              {sup}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {/* Product Cards List */}
-      <section
-        className={cn(
-          "flex-1 space-y-2.5 px-3 pt-2.5",
-          lines.length > 0 ? "pb-24" : "pb-4",
-        )}
-      >
-        {visibleProducts.length === 0 ? (
-          <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-slate-500">
-            <Package size={32} className="mx-auto mb-2 text-slate-300" />
-            <p className="text-sm font-medium">Không tìm thấy sản phẩm phù hợp</p>
-            {(productQuery || supplierFilter !== "ALL" || onlySelectedFilter) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setProductQuery("");
-                  setSupplierFilter("ALL");
-                  setOnlySelectedFilter(false);
-                }}
-                className="mt-2 text-xs font-semibold text-sky-600 underline"
-              >
-                Xóa bộ lọc
-              </button>
-            )}
-          </div>
-        ) : (
-          <>
-            {visibleProducts.map((product) => {
-              const cartLine = lineBySku.get(product.sku);
-              const inCart = Boolean(cartLine);
-              const cartons = cartLine?.cartons ?? 0;
-              const boxes = cartLine?.boxes ?? 0;
-              const totalQty = cartLine?.quantity ?? 0;
-              const stock = stockMap.get(product.sku.toUpperCase());
-              const isOverStock =
-                stock != null && totalQty + (cartLine?.promoQuantity ?? 0) > stock;
-              const hasCarton = product.boxesPerCarton > 1;
-
-              return (
-                <article
-                  key={product.id}
+            {routes.length > 0 && (
+              <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedRouteFilter("ALL")}
                   className={cn(
-                    "rounded-2xl border bg-white p-3 shadow-xs transition-colors dark:bg-[#151d2b]",
-                    inCart
-                      ? "border-sky-500 ring-1 ring-sky-500/25"
-                      : "border-slate-200 dark:border-[#2a3547]",
+                    "shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition",
+                    selectedRouteFilter === "ALL"
+                      ? "bg-[#14263d] text-white"
+                      : "border border-slate-300 bg-white text-slate-700",
                   )}
                 >
-                  {/* Top row: Name & Unit price */}
-                  <div className="flex items-start justify-between gap-2">
+                  Tất cả tuyến
+                </button>
+                {routes.map((route) => (
+                  <button
+                    key={route}
+                    type="button"
+                    onClick={() => setSelectedRouteFilter(route)}
+                    className={cn(
+                      "shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition",
+                      selectedRouteFilter === route
+                        ? "bg-sky-600 text-white"
+                        : "border border-slate-300 bg-white text-slate-700",
+                    )}
+                  >
+                    {route}
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section
+            className={cn(
+              "flex-1 divide-y divide-slate-200 bg-white dark:divide-[#2a3547] dark:bg-[#151d2b]",
+              selectedCustomer ? "pb-24" : "pb-6",
+            )}
+          >
+            {filteredCustomers.length === 0 ? (
+              <div className="p-10 text-center text-slate-500">
+                <UserCheck size={32} className="mx-auto mb-2 text-slate-300" />
+                <p className="text-sm font-medium">Không tìm thấy khách hàng phù hợp.</p>
+                {(customerQuery || selectedRouteFilter !== "ALL") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomerQuery("");
+                      setSelectedRouteFilter("ALL");
+                    }}
+                    className="mt-2 text-xs font-semibold text-sky-600 underline"
+                  >
+                    Xóa bộ lọc
+                  </button>
+                )}
+              </div>
+            ) : (
+              filteredCustomers.map((c) => {
+                const isCurrent = selectedCustomer?.id === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => handleSelectCustomer(c)}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-2.5 px-3.5 py-3 text-left transition active:bg-sky-100",
+                      isCurrent
+                        ? "border-l-4 border-l-sky-600 bg-sky-50/90 pl-2.5 dark:bg-sky-900/30"
+                        : "hover:bg-slate-50 dark:hover:bg-slate-800/40",
+                    )}
+                  >
                     <div className="min-w-0 flex-1">
-                      <h3 className="text-[13px] font-bold leading-snug text-slate-900 dark:text-white">
-                        {product.name}
-                      </h3>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-600">
-                          {product.sku}
+                      <div className="flex items-center gap-1.5">
+                        <span className="rounded bg-[#14263d] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                          {formatCustomerCode(c.code) || c.code}
                         </span>
-                        {hasCarton && (
-                          <span className="text-slate-500">
-                            {product.boxesPerCarton} {product.unit || "hộp"}/thùng
+                        <span className="truncate text-sm font-bold text-slate-900 dark:text-white">
+                          {c.name}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500">
+                        {c.salesRoute && (
+                          <span className="inline-flex items-center gap-0.5 font-medium text-sky-700">
+                            <MapPin size={10} /> {c.salesRoute}
                           </span>
                         )}
-                        {stock != null ? (
-                          <span
-                            className={cn(
-                              "rounded-full px-2 py-0.5 text-[10px] font-semibold",
-                              isOverStock || stock <= 0
-                                ? "bg-red-100 text-red-700"
-                                : stock <= 10
-                                  ? "bg-amber-100 text-amber-800"
-                                  : "bg-emerald-50 text-emerald-700",
-                            )}
-                          >
-                            Tồn: {formatNumber(stock)}
+                        {c.type && (
+                          <span className="inline-flex items-center gap-0.5">
+                            <Building2 size={10} /> {c.type}
                           </span>
-                        ) : stockLoading ? (
-                          <span className="text-[10px] text-slate-400">...</span>
-                        ) : null}
+                        )}
+                        {c.storeName && <span>{c.storeName}</span>}
+                        {c.staffName && <span>NV: {c.staffName}</span>}
                       </div>
                     </div>
+                    {isCurrent ? (
+                      <CheckCircle2 size={20} className="shrink-0 text-sky-600" />
+                    ) : (
+                      <ChevronRight size={18} className="shrink-0 text-slate-400" />
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </section>
 
-                    <div className="shrink-0 text-right">
-                      <div className="text-xs font-bold text-sky-700">
-                        {formatVNDFull(product.basePrice)}
-                      </div>
-                      <div className="text-[10px] text-slate-400">
-                        /{product.unit || "đv"}
-                      </div>
+          {selectedCustomer && (
+            <div className="fixed inset-x-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-20 px-3">
+              <div className="mx-auto max-w-2xl">
+                <button
+                  type="button"
+                  onClick={() => setOrderStep("products")}
+                  className="flex w-full items-center justify-between gap-3 rounded-2xl bg-sky-600 px-4 py-3 text-white shadow-xl transition active:scale-[0.99]"
+                >
+                  <div className="min-w-0 text-left">
+                    <div className="text-[10px] font-semibold uppercase text-sky-100">
+                      Khách hàng đã chọn
+                    </div>
+                    <div className="truncate text-sm font-bold text-white">
+                      {selectedCustomer.name}
                     </div>
                   </div>
+                  <span className="shrink-0 rounded-xl bg-white/20 px-3 py-1.5 text-xs font-bold text-white">
+                    Chọn sản phẩm →
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* ================= STEP 2: CHỌN SẢN PHẨM & SỐ LƯỢNG ================= */
+        <div className="flex flex-1 flex-col">
+          {/* Selected Customer Compact Banner */}
+          {selectedCustomer && (
+            <section className="px-3 pt-2.5">
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 dark:border-[#2a3547] dark:bg-[#151d2b]">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded bg-[#14263d] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                      {formatCustomerCode(selectedCustomer.code) || selectedCustomer.code}
+                    </span>
+                    <span className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                      {selectedCustomer.name}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[10px] text-slate-500">
+                    {selectedCustomer.salesRoute && (
+                      <span className="inline-flex items-center gap-0.5 text-sky-700 font-medium">
+                        <MapPin size={10} /> {selectedCustomer.salesRoute}
+                      </span>
+                    )}
+                    {promotions.length > 0 && (
+                      <span className="inline-flex items-center gap-0.5 font-semibold text-emerald-600">
+                        <Gift size={10} /> {promotions.length} CTKM
+                      </span>
+                    )}
+                  </div>
+                </div>
+                {!isEditMode && (
+                  <button
+                    type="button"
+                    onClick={() => setOrderStep("customer")}
+                    className="shrink-0 rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-[11px] font-bold text-sky-700 active:scale-95"
+                  >
+                    Đổi KH
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
 
-                  {/* Stepper Controls: Thumb-friendly Thùng & Lẻ */}
-                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
-                    <div className="flex flex-1 items-center gap-2">
+          {/* Step 2: Sticky Product Search (chỉ hiện gợi ý khi sale gõ tìm kiếm) */}
+          <section className="sticky top-[calc(3.25rem+env(safe-area-inset-top))] z-20 mt-2 border-y border-slate-200 bg-slate-100/95 px-3 py-2 backdrop-blur-sm dark:border-[#2a3547] dark:bg-[#0b1020]/95">
+            <div className="relative">
+              <Search
+                size={17}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="search"
+                value={productQuery}
+                onChange={(e) => setProductQuery(e.target.value)}
+                placeholder="Gõ mã SKU hoặc tên sản phẩm để thêm vào đơn..."
+                className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-9 text-base text-slate-900 shadow-xs focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/25"
+              />
+              {productQuery && (
+                <button
+                  type="button"
+                  onClick={() => setProductQuery("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:bg-slate-100"
+                  aria-label="Xóa từ khóa"
+                >
+                  <X size={16} />
+                </button>
+              )}
+            </div>
+
+            {/* Kết quả tìm kiếm nhanh — chỉ hiển thị khi sale đang gõ tìm */}
+            {productQuery.trim().length > 0 && (
+              <div className="mt-2 max-h-72 overflow-y-auto rounded-xl border border-sky-200 bg-white shadow-lg divide-y divide-slate-100 dark:border-[#2a3547] dark:bg-[#151d2b] dark:divide-[#2a3547]">
+                {filteredProducts.length === 0 ? (
+                  <div className="px-3 py-4 text-center text-xs text-slate-500">
+                    Không tìm thấy sản phẩm khớp &ldquo;{productQuery.trim()}&rdquo;
+                  </div>
+                ) : (
+                  filteredProducts.slice(0, 15).map((product) => {
+                    const alreadyInOrder = lineBySku.has(product.sku);
+                    const stock = stockMap.get(product.sku.toUpperCase());
+                    const hasCarton = product.boxesPerCarton > 1;
+                    return (
+                      <button
+                        key={product.id}
+                        type="button"
+                        onClick={() => addProductToOrder(product)}
+                        className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition active:bg-sky-50 hover:bg-sky-50/60"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                            {product.name}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-700">
+                              {product.sku}
+                            </span>
+                            {hasCarton ? (
+                              <span>
+                                1T = {product.boxesPerCarton} {product.unit || "đơn vị"}
+                              </span>
+                            ) : (
+                              <span className="font-semibold text-amber-700">
+                                ⚠ Chưa ĐK quy cách
+                              </span>
+                            )}
+                            {stock != null && (
+                              <span
+                                className={cn(
+                                  "rounded-full px-1.5 py-0.5 font-semibold",
+                                  stock <= 0
+                                    ? "bg-red-100 text-red-700"
+                                    : "bg-emerald-50 text-emerald-700",
+                                )}
+                              >
+                                Tồn: {formatNumber(stock)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <div className="text-xs font-bold text-sky-700">
+                            {formatVNDFull(product.basePrice)}
+                          </div>
+                          <span
+                            className={cn(
+                              "mt-0.5 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold",
+                              alreadyInOrder
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-sky-600 text-white",
+                            )}
+                          >
+                            {alreadyInOrder ? "Đã chọn" : "+ Thêm"}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+                {filteredProducts.length > 15 && (
+                  <div className="bg-slate-50 px-3 py-1.5 text-center text-[10px] text-slate-500">
+                    Đang hiện 15/{filteredProducts.length} kết quả — gõ chi tiết hơn để lọc nhanh.
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* Danh sách sản phẩm SALE ĐÃ CHỌN vào đơn */}
+          <section
+            className={cn(
+              "flex-1 space-y-2.5 px-3 pt-2.5",
+              lines.length > 0 ? "pb-24" : "pb-6",
+            )}
+          >
+            {lines.length === 0 ? (
+              <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center text-slate-500 dark:border-[#2a3547] dark:bg-[#151d2b]">
+                <Search size={30} className="mx-auto mb-2 text-sky-500" />
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                  Chưa có sản phẩm nào trong đơn
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Gõ mã SKU hoặc tên sản phẩm vào ô tìm kiếm phía trên rồi chạm chọn để thêm vào đơn hàng.
+                </p>
+              </div>
+            ) : (
+              lines.map((line) => {
+                const stock = stockMap.get(line.productCode.toUpperCase());
+                const isOverStock =
+                  stock != null && line.quantity + line.promoQuantity > stock;
+                const hasCarton = line.boxesPerCarton > 1;
+                const unitLabel = line.unit || "đơn vị";
+                const lineTotal = lineNetAmount(line);
+
+                return (
+                  <article
+                    key={line.productCode}
+                    className="rounded-2xl border border-sky-300 bg-white p-3 shadow-xs dark:border-[#2a3547] dark:bg-[#151d2b]"
+                  >
+                    {/* Header sản phẩm */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <h3 className="text-[13px] font-bold leading-snug text-slate-900 dark:text-white">
+                          {line.productName}
+                        </h3>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-700">
+                            {line.productCode}
+                          </span>
+                          {hasCarton ? (
+                            <span className="text-slate-500">
+                              1T = {line.boxesPerCarton} {unitLabel}
+                            </span>
+                          ) : (
+                            <span className="font-semibold text-amber-700">
+                              ⚠ Chưa ĐK quy cách
+                            </span>
+                          )}
+                          {stock != null && (
+                            <span
+                              className={cn(
+                                "rounded-full px-1.5 py-0.5 font-semibold",
+                                isOverStock || stock <= 0
+                                  ? "bg-red-100 text-red-700"
+                                  : "bg-emerald-50 text-emerald-700",
+                              )}
+                            >
+                              Tồn: {formatNumber(stock)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeLine(line.productCode)}
+                        className="shrink-0 rounded-lg p-1.5 text-red-500 hover:bg-red-50 active:scale-95"
+                        aria-label="Xóa sản phẩm khỏi đơn"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+
+                    {/* Nhập Số lượng (Thùng / Lẻ) */}
+                    <div className="mt-2.5 flex items-center gap-2 border-t border-slate-100 pt-2.5">
                       {hasCarton && (
                         <div className="flex flex-1 items-center justify-between rounded-xl border border-slate-200 bg-slate-50 p-1">
                           <button
                             type="button"
                             onClick={() =>
-                              setProductQty(product, Math.max(0, cartons - 1), boxes)
+                              updateLineFields(line.productCode, {
+                                cartons: Math.max(0, line.cartons - 1),
+                              })
                             }
-                            disabled={cartons <= 0}
-                            className="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-slate-700 shadow-xs active:scale-95 disabled:opacity-35"
+                            disabled={line.cartons <= 0}
+                            className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-slate-700 shadow-xs active:scale-95 disabled:opacity-35"
                             aria-label="Giảm thùng"
                           >
-                            <Minus size={16} />
+                            <Minus size={15} />
                           </button>
-                          <div className="min-w-[48px] text-center">
+                          <div className="min-w-[44px] text-center">
                             <input
                               type="number"
                               inputMode="numeric"
                               min={0}
-                              value={cartons === 0 ? "" : cartons}
+                              value={line.cartons === 0 ? "" : line.cartons}
                               placeholder="0"
                               onChange={(e) =>
-                                setProductQty(
-                                  product,
-                                  Math.max(0, parseInt(e.target.value || "0", 10) || 0),
-                                  boxes,
-                                )
+                                updateLineFields(line.productCode, {
+                                  cartons: parseInt(e.target.value || "0", 10) || 0,
+                                })
                               }
-                              className="w-11 bg-transparent text-center text-sm font-bold text-slate-900 focus:outline-none"
+                              className="w-12 bg-transparent text-center text-sm font-bold text-slate-900 focus:outline-none"
                             />
                             <div className="text-[9px] font-semibold uppercase text-slate-400">
                               Thùng
@@ -1320,11 +1631,15 @@ export default function MobileOrderWorkspace() {
                           </div>
                           <button
                             type="button"
-                            onClick={() => setProductQty(product, cartons + 1, boxes)}
-                            className="flex h-9 w-9 items-center justify-center rounded-lg bg-sky-600 text-white shadow-xs active:scale-95"
+                            onClick={() =>
+                              updateLineFields(line.productCode, {
+                                cartons: line.cartons + 1,
+                              })
+                            }
+                            className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-600 text-white shadow-xs active:scale-95"
                             aria-label="Tăng thùng"
                           >
-                            <Plus size={16} />
+                            <Plus size={15} />
                           </button>
                         </div>
                       )}
@@ -1333,91 +1648,138 @@ export default function MobileOrderWorkspace() {
                         <button
                           type="button"
                           onClick={() =>
-                            setProductQty(product, cartons, Math.max(0, boxes - 1))
+                            updateLineFields(line.productCode, {
+                              boxes: Math.max(0, line.boxes - 1),
+                            })
                           }
-                          disabled={boxes <= 0}
-                          className="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-slate-700 shadow-xs active:scale-95 disabled:opacity-35"
+                          disabled={line.boxes <= 0}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-slate-700 shadow-xs active:scale-95 disabled:opacity-35"
                           aria-label="Giảm lẻ"
                         >
-                          <Minus size={16} />
+                          <Minus size={15} />
                         </button>
-                        <div className="min-w-[48px] text-center">
+                        <div className="min-w-[44px] text-center">
                           <input
                             type="number"
                             inputMode="numeric"
                             min={0}
-                            value={boxes === 0 ? "" : boxes}
+                            value={line.boxes === 0 ? "" : line.boxes}
                             placeholder="0"
                             onChange={(e) =>
-                              setProductQty(
-                                product,
-                                cartons,
-                                Math.max(0, parseInt(e.target.value || "0", 10) || 0),
-                              )
+                              updateLineFields(line.productCode, {
+                                boxes: parseInt(e.target.value || "0", 10) || 0,
+                              })
                             }
-                            className="w-11 bg-transparent text-center text-sm font-bold text-slate-900 focus:outline-none"
+                            className="w-12 bg-transparent text-center text-sm font-bold text-slate-900 focus:outline-none"
                           />
                           <div className="text-[9px] font-semibold uppercase text-slate-400">
-                            {hasCarton ? "Lẻ" : product.unit || "SL"}
+                            {hasCarton ? `Lẻ (${unitLabel})` : unitLabel}
                           </div>
                         </div>
                         <button
                           type="button"
-                          onClick={() => setProductQty(product, cartons, boxes + 1)}
-                          className="flex h-9 w-9 items-center justify-center rounded-lg bg-sky-600 text-white shadow-xs active:scale-95"
+                          onClick={() =>
+                            updateLineFields(line.productCode, {
+                              boxes: line.boxes + 1,
+                            })
+                          }
+                          className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-600 text-white shadow-xs active:scale-95"
                           aria-label="Tăng lẻ"
                         >
-                          <Plus size={16} />
+                          <Plus size={15} />
                         </button>
                       </div>
                     </div>
-                  </div>
 
-                  {/* Line summary when selected */}
-                  {inCart && cartLine && (
-                    <div className="mt-2 flex items-center justify-between rounded-xl bg-sky-50/80 px-2.5 py-1.5 text-xs">
+                    {/* Giá bán · SL KM · Số tiền CK */}
+                    <div className="mt-2 grid grid-cols-3 gap-2">
+                      <label className="block">
+                        <span className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                          Giá bán (đ)
+                        </span>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          value={line.price === 0 ? "" : line.price}
+                          placeholder="0"
+                          onChange={(e) =>
+                            updateLineFields(line.productCode, {
+                              price: parseFloat(e.target.value || "0") || 0,
+                            })
+                          }
+                          className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-right text-xs font-semibold tabular-nums text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                        />
+                      </label>
+
+                      <label className="block">
+                        <span className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                          SL KM ({unitLabel})
+                        </span>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          value={line.promoQuantity === 0 ? "" : line.promoQuantity}
+                          placeholder="0"
+                          onChange={(e) =>
+                            updateLineFields(line.productCode, {
+                              promoQuantity: parseInt(e.target.value || "0", 10) || 0,
+                            })
+                          }
+                          className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center text-xs font-semibold tabular-nums text-emerald-700 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                        />
+                      </label>
+
+                      <label className="block">
+                        <span className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                          Tiền CK (đ)
+                        </span>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          value={line.discountAmount === 0 ? "" : line.discountAmount}
+                          placeholder="0"
+                          onChange={(e) =>
+                            updateLineFields(line.productCode, {
+                              discountAmount: parseFloat(e.target.value || "0") || 0,
+                            })
+                          }
+                          className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-right text-xs font-semibold tabular-nums text-amber-700 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                        />
+                      </label>
+                    </div>
+
+                    {/* Thành tiền tự động tính */}
+                    <div className="mt-2 flex items-center justify-between rounded-xl bg-sky-50 px-2.5 py-1.5 text-xs">
                       <span className="font-medium text-sky-900">
-                        SL: <strong>{formatNumber(cartLine.quantity)}</strong>{" "}
-                        {product.unit || "đv"}
+                        Tổng SL: <strong>{formatNumber(line.quantity)}</strong> {unitLabel}
+                        {line.promoQuantity > 0 && (
+                          <span className="ml-1 font-semibold text-emerald-700">
+                            +{formatNumber(line.promoQuantity)} KM
+                          </span>
+                        )}
                         {isOverStock && (
                           <span className="ml-1.5 font-bold text-red-600">
                             (Vượt tồn!)
                           </span>
                         )}
                       </span>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-sky-800">
-                          {formatVNDFull(lineNetAmount(cartLine))}
+                      <div className="text-right">
+                        <span className="text-[10px] text-slate-500 mr-1">Thành tiền:</span>
+                        <span className="text-sm font-extrabold tabular-nums text-sky-800">
+                          {formatVNDFull(lineTotal)}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => removeLine(product.sku)}
-                          className="rounded p-1 text-red-500 hover:bg-red-50"
-                          aria-label="Xóa sản phẩm"
-                        >
-                          <Trash2 size={14} />
-                        </button>
                       </div>
                     </div>
-                  )}
-                </article>
-              );
-            })}
-
-            {filteredProducts.length > visibleProductCount && (
-              <button
-                type="button"
-                onClick={() => setVisibleProductCount((c) => c + PAGE_STEP)}
-                className="w-full rounded-xl border border-slate-300 bg-white py-3 text-xs font-bold text-sky-700 active:scale-[0.99]"
-              >
-                Xem thêm ({filteredProducts.length - visibleProductCount} sản phẩm nữa)
-              </button>
+                  </article>
+                );
+              })
             )}
-          </>
-        )}
-      </section>
+          </section>
 
-      {/* Floating Sticky Cart Summary Bar */}
+      {/* Floating Sticky Cart Summary Bar (Step 2) */}
       {lines.length > 0 && (
         <div className="fixed inset-x-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-20 px-3">
           <div className="mx-auto max-w-2xl">
@@ -1454,126 +1816,6 @@ export default function MobileOrderWorkspace() {
           </div>
         </div>
       )}
-
-      {/* Bottom Sheet: Chọn Khách Hàng */}
-      {customerSheetOpen && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end bg-black/50">
-          <div
-            className="flex-1"
-            onClick={() => setCustomerSheetOpen(false)}
-          />
-          <div className="mobile-sheet-enter mx-auto flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl dark:bg-[#151d2b]">
-            <div className="flex items-center justify-between bg-[#14263d] px-4 py-3 text-white">
-              <div className="flex items-center gap-2">
-                <UserCheck size={17} className="text-red-400" />
-                <span className="text-xs font-bold uppercase tracking-wide">
-                  Chọn Khách Hàng ({filteredCustomers.length})
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCustomerSheetOpen(false)}
-                className="rounded-lg p-1.5 text-white hover:bg-white/10"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="border-b border-slate-200 p-3 space-y-2">
-              <div className="relative">
-                <Search
-                  size={16}
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-                />
-                <input
-                  autoFocus
-                  type="search"
-                  value={customerQuery}
-                  onChange={(e) => setCustomerQuery(e.target.value)}
-                  placeholder="Tìm mã KH, tên cửa hàng, SĐT, tuyến..."
-                  className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-base text-slate-900 focus:border-sky-500 focus:outline-none"
-                />
-              </div>
-
-              {routes.length > 0 && (
-                <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedRouteFilter("ALL")}
-                    className={cn(
-                      "shrink-0 rounded-full px-3 py-1 text-xs font-semibold",
-                      selectedRouteFilter === "ALL"
-                        ? "bg-[#14263d] text-white"
-                        : "bg-slate-100 text-slate-600",
-                    )}
-                  >
-                    Tất cả tuyến
-                  </button>
-                  {routes.map((route) => (
-                    <button
-                      key={route}
-                      type="button"
-                      onClick={() => setSelectedRouteFilter(route)}
-                      className={cn(
-                        "shrink-0 rounded-full px-3 py-1 text-xs font-semibold",
-                        selectedRouteFilter === route
-                          ? "bg-sky-600 text-white"
-                          : "bg-slate-100 text-slate-600",
-                      )}
-                    >
-                      {route}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="flex-1 divide-y divide-slate-100 overflow-y-auto pb-[env(safe-area-inset-bottom)]">
-              {filteredCustomers.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-500">
-                  Không tìm thấy khách hàng nào.
-                </div>
-              ) : (
-                filteredCustomers.map((c) => {
-                  const isCurrent = selectedCustomer?.id === c.id;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => handleSelectCustomer(c)}
-                      className={cn(
-                        "flex w-full items-start justify-between gap-2 px-4 py-3 text-left transition active:bg-sky-50",
-                        isCurrent ? "bg-sky-50/80" : "hover:bg-slate-50",
-                      )}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700">
-                            {formatCustomerCode(c.code) || c.code}
-                          </span>
-                          <span className="truncate text-sm font-bold text-slate-900">
-                            {c.name}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[11px] text-slate-500">
-                          {c.salesRoute && (
-                            <span className="inline-flex items-center gap-0.5 text-sky-700 font-medium">
-                              <MapPin size={10} /> {c.salesRoute}
-                            </span>
-                          )}
-                          {c.storeName && <span>{c.storeName}</span>}
-                          {c.staffName && <span>NV: {c.staffName}</span>}
-                        </div>
-                      </div>
-                      {isCurrent && (
-                        <CheckCircle2 size={18} className="shrink-0 text-sky-600" />
-                      )}
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
         </div>
       )}
 
@@ -1625,7 +1867,7 @@ export default function MobileOrderWorkspace() {
                       type="button"
                       onClick={() => {
                         setCartSheetOpen(false);
-                        setCustomerSheetOpen(true);
+                        setOrderStep("customer");
                       }}
                       className="shrink-0 text-xs font-bold text-sky-700 underline"
                     >
@@ -1638,7 +1880,7 @@ export default function MobileOrderWorkspace() {
                   type="button"
                   onClick={() => {
                     setCartSheetOpen(false);
-                    setCustomerSheetOpen(true);
+                    setOrderStep("customer");
                   }}
                   className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs font-bold text-amber-800"
                 >

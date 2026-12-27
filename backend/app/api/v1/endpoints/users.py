@@ -117,7 +117,9 @@ def _serialize_role_detail(role: Role, effective_dist_id: Optional[int]) -> Role
         description=role.description,
         distributor_id=role.distributor_id,
         is_system=bool(getattr(role, "is_system", False)),
-        permissions=sorted({p.code for p in (role.permissions or []) if p and p.code}),
+        permissions=sorted(
+            {p.code for p in (role.permissions or []) if p and p.code in ALL_PERMISSION_CODE_SET}
+        ),
         member_count=len(scoped_users),
         member_ids=[u.id for u in scoped_users],
     )
@@ -243,7 +245,12 @@ def update_role(
         if (role.name or "").strip().lower() == "admin":
             raise HTTPException(status_code=400, detail="Nhóm Quản trị viên (admin) luôn có toàn quyền hệ thống.")
         norm_codes = _normalize_permission_codes(payload.permission_codes)
-        role.permissions = [perm_by_code[c] for c in norm_codes if c in perm_by_code]
+        # Bảo toàn các quyền legacy (resource:read/write, SoD) ngoài bộ quyền màn hình mới
+        legacy_perms = [
+            p for p in (role.permissions or []) if p and p.code not in ALL_PERMISSION_CODE_SET
+        ]
+        new_screen_perms = [perm_by_code[c] for c in norm_codes if c in perm_by_code]
+        role.permissions = legacy_perms + new_screen_perms
 
     db.commit()
     db.refresh(role)

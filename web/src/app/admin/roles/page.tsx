@@ -96,13 +96,18 @@ export default function RolesPermissionsPage() {
     setError(null);
     try {
       const distQuery = effectiveDistributorId ? `?distributor_id=${effectiveDistributorId}` : "";
-      const [regRes, rolesRes, usersRes] = await Promise.all([
-        apiFetch(`${API_URL}/users/roles/registry`),
+      const regRes = await apiFetch(`${API_URL}/users/roles/registry`);
+      const [rolesRes, usersRes] = await Promise.all([
         apiFetch(`${API_URL}/users/roles/${distQuery}`),
         apiFetch(`${API_URL}/users/${distQuery}`),
       ]);
       if (!regRes.ok || !rolesRes.ok || !usersRes.ok) {
-        throw new Error("Không thể tải dữ liệu phân quyền. Vui lòng thử lại.");
+        const failed = [
+          !regRes.ok ? `registry (${regRes.status})` : null,
+          !rolesRes.ok ? `roles (${rolesRes.status})` : null,
+          !usersRes.ok ? `users (${usersRes.status})` : null,
+        ].filter(Boolean);
+        throw new Error(`Không thể tải dữ liệu phân quyền: ${failed.join(", ")}.`);
       }
       const regData = await regRes.json();
       const rolesData: RoleItem[] = await rolesRes.json();

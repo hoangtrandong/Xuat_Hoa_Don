@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.user import Permission, Role
@@ -147,32 +148,67 @@ DEFAULT_ROLE_PRESETS: dict[str, dict[str, Any]] = {
             + _expand_screens(["dashboard", "sales.orders", "finance.debts"], ("view",))
         ),
     },
+    "sales_admin": {
+        "description": "Sales Admin — Quản lý đơn hàng, tách/gộp đơn, giao xuất & khách hàng",
+        "is_system": False,
+        "permissions": (
+            _expand_screens(
+                [
+                    "dashboard",
+                    "sales.orders",
+                    "sales.stock_variance",
+                    "sales.summary",
+                    "sales.returns",
+                    "warehouse.delivery_orders",
+                    "warehouse.delivery_queue",
+                    "customers.list",
+                    "customers.stores",
+                ],
+                ("view", "create", "update"),
+            )
+            + _expand_screens(["products.dms", "products.invoice", "employees.list"], ("view",))
+        ),
+    },
+    "staff": {
+        "description": "Nhân viên chuẩn — Xem đơn hàng, tổng hợp & danh mục được phân công",
+        "is_system": False,
+        "permissions": (
+            _expand_screens(["sales.orders"], ("view", "create"))
+            + _expand_screens(["dashboard", "sales.summary", "customers.list", "customers.stores"], ("view",))
+        ),
+    },
 }
 
 
 def ensure_permissions_seeded(db: Session) -> dict[str, Permission]:
-    """Đảm bảo toàn bộ quyền <screen_key>.<action> đã tồn tại trong bảng permissions."""
+    """Đảm bảo toàn bộ quyền <screen_key>.<action> đã tồn tại trong bảng permissions (an toàn race-condition)."""
     existing_rows = db.scalars(select(Permission)).all()
     by_code: dict[str, Permission] = {p.code: p for p in existing_rows}
-    created = False
-    for screen in SCREEN_REGISTRY:
-        for action, action_label in CRUD_ACTIONS:
-            code = f"{screen['key']}.{action}"
-            if code not in by_code:
-                perm = Permission(
-                    code=code,
-                    description=f"{action_label} — {screen['group']} / {screen['label']}",
-                )
+    missing = [
+        (f"{screen['key']}.{action}", f"{action_label} — {screen['group']} / {screen['label']}")
+        for screen in SCREEN_REGISTRY
+        for action, action_label in CRUD_ACTIONS
+        if f"{screen['key']}.{action}" not in by_code
+    ]
+    if not missing:
+        return by_code
+
+    for code, desc in missing:
+        try:
+            with db.begin_nested():
+                perm = Permission(code=code, description=desc)
                 db.add(perm)
+                db.flush()
                 by_code[code] = perm
-                created = True
-    if created:
-        db.flush()
+        except IntegrityError:
+            found = db.scalar(select(Permission).where(Permission.code == code))
+            if found:
+                by_code[code] = found
     return by_code
 
 
 def ensure_default_roles_seeded(db: Session) -> None:
-    """Seed các nhóm nhân viên hệ thống mặc định nếu chưa có; chỉ gán quyền mặc định cho role chưa có quyền nào."""
+    """Seed các nhóm nhân viên mặc định; chỉ bổ sung quyền màn hình nếu nhóm chưa có bất kỳ quyền màn hình nào."""
     perm_by_code = ensure_permissions_seeded(db)
     existing_roles = db.scalars(
         select(Role).options(selectinload(Role.permissions)).where(Role.distributor_id.is_(None))
@@ -183,29 +219,41 @@ def ensure_default_roles_seeded(db: Session) -> None:
     for role_name, preset in DEFAULT_ROLE_PRESETS.items():
         role = by_name_lower.get(role_name.lower())
         if role is None:
-            role = Role(
-                name=role_name,
-                description=preset["description"],
-                distributor_id=None,
-                is_system=bool(preset.get("is_system", False)),
-            )
-            role.permissions = [
-                perm_by_code[c] for c in preset["permissions"] if c in perm_by_code
-            ]
-            db.add(role)
-            changed = True
+            try:
+                with db.begin_nested():
+                    role = Role(
+                        name=role_name,
+                        description=preset["description"],
+                        distributor_id=None,
+                        is_system=bool(preset.get("is_system", False)),
+                    )
+                    role.permissions = [
+                        perm_by_code[c] for c in preset["permissions"] if c in perm_by_code
+                    ]
+                    db.add(role)
+                    db.flush()
+                    by_name_lower[role_name.lower()] = role
+                    changed = True
+            except IntegrityError:
+                continue
         else:
             if preset.get("is_system") and not getattr(role, "is_system", False):
                 role.is_system = True
                 changed = True
-            # Chỉ tự gán quyền mặc định nếu role chưa được gán quyền nào
-            if not role.permissions:
-                role.permissions = [
-                    perm_by_code[c] for c in preset["permissions"] if c in perm_by_code
-                ]
-                changed = True
+            # Chỉ tự bổ sung quyền màn hình mặc định nếu role chưa có quyền màn hình nào (bảo toàn cấu hình người dùng & quyền legacy)
+            existing_codes = {p.code for p in (role.permissions or []) if p and p.code}
+            has_screen_perms = any(c in ALL_PERMISSION_CODE_SET for c in existing_codes)
+            if not has_screen_perms:
+                for c in preset["permissions"]:
+                    if c in perm_by_code and c not in existing_codes:
+                        role.permissions.append(perm_by_code[c])
+                        existing_codes.add(c)
+                        changed = True
     if changed:
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
 
 
 def get_screen_registry_payload() -> list[dict[str, Any]]:

@@ -1304,6 +1304,8 @@ def _split_vinamilk_order(
                 status=status_label,
                 processing_status=status_label,
                 performed_by=actor,
+                distributor_code=s_row.distributor_code,
+                sync_source=s_row.sync_source,
                 is_synthetic=True,
                 warehouse_updated=s_row.warehouse_updated,
                 returned=s_row.returned,
@@ -1700,6 +1702,8 @@ def _merge_vinamilk_orders(
             status="Đơn Gộp",
             processing_status="Đơn Gộp",
             performed_by=actor,
+            distributor_code=rep_row.distributor_code,
+            sync_source=rep_row.sync_source,
             is_synthetic=True,
             warehouse_updated=warehouse_updated,
             returned=returned,
@@ -2409,6 +2413,14 @@ def _resolve_user_distributor_code(db: Session, current_user: User | None) -> st
     return (dist.code or "").strip().upper() if dist and dist.code else None
 
 
+def _snapshot_effective_distributor_code(row: VinamilkOrderSnapshot) -> str:
+    col_code = (getattr(row, "distributor_code", None) or "").strip().upper()
+    if col_code:
+        return col_code
+    raw = row.raw_payload if isinstance(row.raw_payload, dict) else {}
+    return (_field(raw, ("Mã NPP", "distributorCode")) or "").strip().upper()
+
+
 def _ensure_snapshot_order_in_scope(db: Session, order_number: str, current_user: User | None) -> None:
     user_dist_code = _resolve_user_distributor_code(db, current_user)
     if not user_dist_code:
@@ -2475,7 +2487,7 @@ def list_local_vinamilk_orders(
             )
         effective_dist_code = user_dist_code
     else:
-        effective_dist_code = req_dist_code
+        effective_dist_code = req_dist_code or user_dist_code
     all_dist_rows = db.scalars(select(Distributor)).all()
     distributors_by_code = {
         (distributor.code or "").strip().upper(): distributor
@@ -3586,9 +3598,11 @@ def list_vinamilk_customer_options(
     current_user: User = Depends(get_current_user),
 ):
     """Trả về danh sách khách hàng từ bảng customers (kèm cửa hàng/công ty) và từ các đơn DMS đã đồng bộ."""
+    from app.core.auth import resolve_distributor_scope
+
     term = search.strip()
     options_by_code: dict[str, dict[str, Any]] = {}
-    user_dist_id = getattr(current_user, "distributor_id", None) if current_user else None
+    user_dist_id = resolve_distributor_scope(current_user, None) if current_user else None
 
     cust_stmt = select(Customer).options(
         joinedload(Customer.store),
@@ -3663,9 +3677,11 @@ def list_vinamilk_staff_options(
     current_user: User = Depends(get_current_user),
 ):
     """Trả về danh sách NVBH từ bảng employees và từ các đơn DMS đã đồng bộ."""
+    from app.core.auth import resolve_distributor_scope
+
     term = search.strip()
     options_by_code: dict[str, dict[str, Any]] = {}
-    user_dist_id = getattr(current_user, "distributor_id", None) if current_user else None
+    user_dist_id = resolve_distributor_scope(current_user, None) if current_user else None
 
     emp_stmt = select(Employee)
     if user_dist_id is not None:
@@ -4229,11 +4245,14 @@ def list_reconcile_replaced_candidates(
     if not eligible_upper:
         return {"items": [], "new_order_employee": new_order_emp}
 
+    scope_dist_code = _resolve_user_distributor_code(db, current_user)
     stmt = (
         select(VinamilkOrderSnapshot)
         .where(func.upper(func.trim(VinamilkOrderSnapshot.order_number)).in_(eligible_upper))
         .order_by(VinamilkOrderSnapshot.order_created_date.desc(), VinamilkOrderSnapshot.id.desc())
     )
+    if scope_dist_code:
+        stmt = stmt.where(func.upper(func.trim(VinamilkOrderSnapshot.distributor_code)) == scope_dist_code)
     if search.strip():
         q = f"%{search.strip()}%"
         stmt = stmt.where(
@@ -5543,6 +5562,8 @@ def _full_order_variance(
                     status="Đơn Âm_Dương",
                     processing_status="Đơn Âm_Dương",
                     performed_by=actor,
+                    distributor_code=s_row.distributor_code,
+                    sync_source=s_row.sync_source,
                     is_synthetic=True,
                     warehouse_updated=s_row.warehouse_updated,
                     returned=s_row.returned,
@@ -5733,6 +5754,8 @@ def _full_order_variance(
                 status="Đã duyệt kho",
                 processing_status="Đã duyệt kho",
                 performed_by=actor,
+                distributor_code=s_row.distributor_code,
+                sync_source=s_row.sync_source,
                 is_synthetic=True,
                 warehouse_updated=False,
                 returned=False,
@@ -5793,6 +5816,8 @@ def _full_order_variance(
                 status="Đơn Âm_Dương",
                 processing_status="Đơn Âm_Dương",
                 performed_by=actor,
+                distributor_code=s_row.distributor_code,
+                sync_source=s_row.sync_source,
                 is_synthetic=True,
                 warehouse_updated=False,
                 returned=False,
@@ -5930,8 +5955,8 @@ def list_open_negative_variance_orders(
     for row in rows:
         raw = row.raw_payload if isinstance(row.raw_payload, dict) else {}
         if scope_dist_code:
-            row_dist = (_field(raw, ("Mã NPP", "distributorCode")) or "").strip().upper()
-            if row_dist and row_dist != scope_dist_code.upper():
+            row_dist = _snapshot_effective_distributor_code(row)
+            if row_dist != scope_dist_code:
                 continue
         ord_num = (row.order_number or "").strip()
         if not ord_num:
@@ -6117,6 +6142,7 @@ def get_vinamilk_order_variance_summary(
     current_user: User = Depends(get_current_user),
 ):
     """Tổng hợp tích lũy Đơn Âm_Dương theo Nhân viên bán hàng (người thực hiện tách đơn) & Sản phẩm."""
+    scope_dist_code = _resolve_user_distributor_code(db, current_user)
     stmt = (
         select(VinamilkOrderSnapshot)
         .where(VinamilkOrderSnapshot.status == "Đơn Âm_Dương")
@@ -6129,7 +6155,11 @@ def get_vinamilk_order_variance_summary(
     if isinstance(date_to, date):
         stmt = stmt.where(VinamilkOrderSnapshot.order_created_date <= date_to)
 
-    rows = db.scalars(stmt).all()
+    all_rows = db.scalars(stmt).all()
+    if scope_dist_code:
+        rows = [r for r in all_rows if _snapshot_effective_distributor_code(r) == scope_dist_code]
+    else:
+        rows = all_rows
     returned_negative_orders = set(
         db.scalars(
             select(VinamilkOrderReplacement.replaced_order_number).where(
@@ -6999,6 +7029,8 @@ def _build_manual_order_snapshots(
             status=MANUAL_ORDER_STATUS,
             processing_status=MANUAL_ORDER_STATUS,
             performed_by=actor,
+            distributor_code=(distributor_code or "").strip().upper() or None,
+            sync_source="TỰ TẠO",
             is_synthetic=True,
             order_created_date=order_date,
             delivery_date=delivery_date,
@@ -7145,6 +7177,8 @@ def _create_manual_order(
                     status="Đơn Âm_Dương",
                     processing_status="Đơn Âm_Dương",
                     performed_by=actor_ds,
+                    distributor_code=s.distributor_code,
+                    sync_source=s.sync_source,
                     is_synthetic=True,
                     order_created_date=order_date,
                     delivery_date=s.delivery_date,
@@ -7336,6 +7370,8 @@ def _update_manual_order(
                     status="Đơn Âm_Dương",
                     processing_status="Đơn Âm_Dương",
                     performed_by=actor_ds,
+                    distributor_code=s.distributor_code,
+                    sync_source=s.sync_source,
                     is_synthetic=True,
                     order_created_date=order_date,
                     delivery_date=s.delivery_date,

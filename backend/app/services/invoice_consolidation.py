@@ -290,7 +290,7 @@ def consolidate_dms_orders_for_invoicing(
     snapshots = list(db.scalars(stmt).all())
 
     # Lọc bỏ các dòng Đơn Âm_Dương (chỉ dùng theo dõi sổ NVBH, tuyệt đối không gom lên HĐĐT)
-    # và lọc bỏ đơn giao trả Âm kho ở chế độ DMS_ORDERS (vì đơn gốc đã được xuất HĐĐT)
+    # và lọc bỏ các đơn giao bù / đánh bù đã gắn cờ _exclude_from_einvoice (chống xuất trùng HĐĐT theo NĐ 123)
     if snapshots:
         snapshots = [
             s
@@ -298,6 +298,7 @@ def consolidate_dms_orders_for_invoicing(
             if not (
                 (s.customer_code or "").strip().upper().startswith("AMDUONG-")
                 or (isinstance(s.raw_payload, dict) and s.raw_payload.get("_is_variance_order"))
+                or (isinstance(s.raw_payload, dict) and s.raw_payload.get("_exclude_from_einvoice") is True)
                 or (
                     not apply_delivered_filter
                     and isinstance(s.raw_payload, dict)
@@ -306,7 +307,7 @@ def consolidate_dms_orders_for_invoicing(
             )
         ]
 
-    # Loại bỏ các đơn đã bị hủy, đơn gốc đã bị tách/gộp/thay thế (SPLIT, MERGE, PARTIAL_RETURN)
+    # Loại bỏ các đơn đã bị hủy, đơn gốc đã bị tách/gộp/thay thế/trả dương đánh bù (SPLIT, MERGE, PARTIAL_RETURN, RETURN_POSITIVE)
     # và đơn DMS đánh lại đã khớp bù với các đơn con đã giao (RECONCILE_REPLACED) để chống xuất trùng HĐĐT.
     partial_return_new_orders_upper: set[str] = set()
     if snapshots:
@@ -315,7 +316,7 @@ def consolidate_dms_orders_for_invoicing(
         excluded_by_replacement: set[str] = set()
         for rep in db.scalars(select(VinamilkOrderReplacement)).all():
             rtype = (getattr(rep, "replacement_type", None) or "MANUAL").strip().upper()
-            if rtype in ("SPLIT", "MERGE", "PARTIAL_RETURN"):
+            if rtype in ("SPLIT", "MERGE", "PARTIAL_RETURN", "RETURN_POSITIVE"):
                 for old_part in (rep.replaced_order_number or "").split(","):
                     if old_part.strip():
                         excluded_by_replacement.add(old_part.strip().upper())

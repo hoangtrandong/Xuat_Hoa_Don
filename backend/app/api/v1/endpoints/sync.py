@@ -5399,6 +5399,10 @@ class FullOrderVarianceRequest(BaseModel):
         default=True,
         description="True = đã thu tiền ở đơn gốc (DO giao bù COD = 0đ); False = thu hộ khi giao bù",
     )
+    exclude_from_einvoice: bool = Field(
+        default=True,
+        description="True = không xuất trùng HĐĐT (mặc định chuẩn NĐ 123 khi đơn gốc/002-Dương Số đã xuất HĐĐT); False = cho phép xuất HĐĐT",
+    )
     note: str | None = Field(default=None, max_length=500)
 
 
@@ -5580,7 +5584,7 @@ def _full_order_variance(
             VinamilkOrderReplacement(
                 new_order_number=ad_order_num,
                 replaced_order_number=source_order_number,
-                replacement_type="SPLIT",
+                replacement_type="RETURN_POSITIVE" if payload.exclude_from_einvoice else "RETURN_POSITIVE_KEEP_INVOICE",
                 performed_by=actor,
                 updated_at=now,
             )
@@ -5736,6 +5740,7 @@ def _full_order_variance(
         deliv_raw["status"] = "Đã duyệt kho"
         deliv_raw["_is_negative_return_delivery"] = True
         deliv_raw["_cod_collected_on_source"] = bool(payload.cod_collected_on_source)
+        deliv_raw["_exclude_from_einvoice"] = bool(payload.exclude_from_einvoice)
         deliv_raw["_variance_mode"] = "RETURN_NEGATIVE"
         deliv_raw["Người thực hiện"] = actor
         deliv_raw["performedBy"] = actor

@@ -83,6 +83,7 @@ export default function FullOrderVarianceModal({
   const [customerName, setCustomerName] = useState("");
   const [customerAddress, setCustomerAddress] = useState("");
   const [codCollectedOnSource, setCodCollectedOnSource] = useState(true);
+  const [excludeFromEinvoice, setExcludeFromEinvoice] = useState(true);
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -97,6 +98,7 @@ export default function FullOrderVarianceModal({
     setSelectedOrderNumber(initialOrderNumber || "");
     setOrderSearch("");
     setCodCollectedOnSource(true);
+    setExcludeFromEinvoice(true);
     setError("");
     setNote("");
     let active = true;
@@ -263,6 +265,7 @@ export default function FullOrderVarianceModal({
           customer_name: mode === "RETURN_NEGATIVE" ? customerName.trim() || undefined : undefined,
           customer_address: mode === "RETURN_NEGATIVE" ? customerAddress.trim() || undefined : undefined,
           cod_collected_on_source: mode === "RETURN_NEGATIVE" ? codCollectedOnSource : true,
+          exclude_from_einvoice: excludeFromEinvoice,
           note: note.trim() || undefined,
         }),
       });
@@ -540,18 +543,45 @@ export default function FullOrderVarianceModal({
             )}
 
             {mode === "RETURN_POSITIVE" && (
-              <div className="mt-2">
-                <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                  Ghi chú
+              <div className="mt-2 space-y-2">
+                <div>
+                  <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                    Ghi chú
+                  </label>
+                  <input
+                    type="text"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="VD: Đơn trả dương kho đã giao trước ngày..."
+                    className={inputCls}
+                  />
+                </div>
+                <label className="flex items-start gap-2 rounded border border-sky-200 bg-sky-50/60 px-2.5 py-1.5 text-[11px] text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={excludeFromEinvoice}
+                    onChange={(e) => setExcludeFromEinvoice(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-sky-600"
+                  />
+                  <span>
+                    <b>Không xuất HĐĐT cho đơn DMS đánh bù này</b> (Chuẩn NĐ 123: chống xuất trùng vì hàng đã xuất HĐĐT lúc giao trước bằng đơn 002-Dương Số hoặc đơn con sau tách. Bỏ tick nếu trước đó chưa xuất HĐĐT).
+                  </span>
                 </label>
-                <input
-                  type="text"
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="VD: Đơn trả dương kho đã giao trước ngày..."
-                  className={inputCls}
-                />
               </div>
+            )}
+
+            {mode === "RETURN_NEGATIVE" && (
+              <label className="mt-2 flex items-start gap-2 rounded border border-emerald-200 bg-emerald-50/60 px-2.5 py-1.5 text-[11px] text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={excludeFromEinvoice}
+                  onChange={(e) => setExcludeFromEinvoice(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-emerald-600"
+                />
+                <span>
+                  <b>Không xuất trùng HĐĐT cho đơn giao bù TRA-...</b> (mặc định khi đơn gốc đã xuất đủ HĐĐT. Bỏ tick nếu đơn gốc / đơn tách trước đó chưa xuất HĐĐT cho phần hàng giao bù này).
+                </span>
+              </label>
             )}
           </div>
 

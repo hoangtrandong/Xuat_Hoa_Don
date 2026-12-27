@@ -173,10 +173,14 @@ export default function MobileOrderWorkspace() {
         let me: MobileCurrentUser | null = cached?.me ?? null;
 
         if (!cached) {
-          // Stage 1: Core catalog (customers + distributor products scoped for order creation) with retry
+          // Stage 1: Core catalog (customers + DMS distributor products scoped by active NPP & staff) with retry
+          const distParam =
+            effectiveDistributorId != null ? `&distributor_id=${effectiveDistributorId}` : "";
           const [custSettled, prodSettled] = await Promise.allSettled([
-            fetchWithRetry(() => apiFetch(`${API_URL}/customers/?limit=2000`)),
-            fetchWithRetry(() => apiFetch(`${API_URL}/product-groups/distributor-products?for_order=true`)),
+            fetchWithRetry(() => apiFetch(`${API_URL}/customers/?limit=2000${distParam}`)),
+            fetchWithRetry(() =>
+              apiFetch(`${API_URL}/product-groups/distributor-products?for_order=true${distParam}`),
+            ),
           ]);
 
           if (custSettled.status === "rejected") {

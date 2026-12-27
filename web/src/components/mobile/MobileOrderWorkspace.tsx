@@ -135,6 +135,7 @@ export default function MobileOrderWorkspace() {
   const [productQuery, setProductQuery] = useState("");
   const [supplierFilter, setSupplierFilter] = useState("ALL");
   const [onlySelectedFilter, setOnlySelectedFilter] = useState(false);
+  const [onlyWithSpecFilter, setOnlyWithSpecFilter] = useState(true);
   const [productTab, setProductTab] = useState<"catalog" | "selected">("catalog");
   const [visibleProductCount, setVisibleProductCount] = useState(PAGE_STEP);
 
@@ -682,9 +683,25 @@ export default function MobileOrderWorkspace() {
     });
   }, [filteredCustomers]);
 
+  const productSuppliers = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of products) {
+      if (p.supplier && p.supplier.trim()) set.add(p.supplier.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "vi"));
+  }, [products]);
+
+  const hasAnyProductWithSpec = useMemo(
+    () => products.some((p) => p.boxesPerCarton > 1),
+    [products],
+  );
+
   const filteredProducts = useMemo(() => {
     const q = normalizeSearchText(productQuery.trim());
     let list = products;
+    if (onlyWithSpecFilter && hasAnyProductWithSpec) {
+      list = list.filter((p) => p.boxesPerCarton > 1);
+    }
     if (onlySelectedFilter) {
       list = list.filter((p) => lineBySku.has(p.sku));
     }
@@ -698,8 +715,14 @@ export default function MobileOrderWorkspace() {
         ),
       );
     }
-    return list;
-  }, [products, productQuery, supplierFilter, onlySelectedFilter, lineBySku]);
+    // Ưu tiên SP đã ĐK quy cách lên đầu
+    return [...list].sort((a, b) => {
+      const aSpec = a.boxesPerCarton > 1 ? 0 : 1;
+      const bSpec = b.boxesPerCarton > 1 ? 0 : 1;
+      if (aSpec !== bSpec) return aSpec - bSpec;
+      return a.name.localeCompare(b.name, "vi");
+    });
+  }, [products, productQuery, supplierFilter, onlySelectedFilter, onlyWithSpecFilter, hasAnyProductWithSpec, lineBySku]);
 
   const visibleProducts = useMemo(
     () => filteredProducts.slice(0, visibleProductCount),
@@ -1546,6 +1569,54 @@ export default function MobileOrderWorkspace() {
                 Đã chọn vào đơn ({lines.length})
               </button>
             </div>
+
+            {productTab === "catalog" && (
+              <div className="no-scrollbar mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {hasAnyProductWithSpec && (
+                  <button
+                    type="button"
+                    onClick={() => setOnlyWithSpecFilter((v) => !v)}
+                    className={cn(
+                      "shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition",
+                      onlyWithSpecFilter
+                        ? "bg-emerald-600 text-white"
+                        : "border border-slate-300 bg-white text-slate-700",
+                    )}
+                  >
+                    {onlyWithSpecFilter ? "✓ Đã ĐK quy cách" : "Tất cả SP"}
+                  </button>
+                )}
+                {productSuppliers.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSupplierFilter("ALL")}
+                    className={cn(
+                      "shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition",
+                      supplierFilter === "ALL"
+                        ? "bg-[#14263d] text-white"
+                        : "border border-slate-300 bg-white text-slate-700",
+                    )}
+                  >
+                    Tất cả NCC
+                  </button>
+                )}
+                {productSuppliers.map((sup) => (
+                  <button
+                    key={sup}
+                    type="button"
+                    onClick={() => setSupplierFilter(sup)}
+                    className={cn(
+                      "shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition",
+                      supplierFilter === sup
+                        ? "bg-sky-600 text-white"
+                        : "border border-slate-300 bg-white text-slate-700",
+                    )}
+                  >
+                    {sup}
+                  </button>
+                ))}
+              </div>
+            )}
           </section>
 
           {/* Danh sách sản phẩm quản lý (hiển thị toàn bộ SP NVBH quản lý) hoặc SP đã chọn */}

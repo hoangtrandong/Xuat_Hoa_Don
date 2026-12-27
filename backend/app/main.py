@@ -417,8 +417,16 @@ async def lifespan(_: FastAPI):
                     conn.execute(text("ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS sales_employee_id INTEGER"))
                     conn.execute(text("ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS sales_employee_code VARCHAR(30)"))
                     conn.execute(text("ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS sales_employee_name VARCHAR(120)"))
+                    # RBAC multi-tenant roles columns safety-net (tránh lỗi 500 nếu alembic chưa kịp chạy tới 20261227_role_rbac_dist)
+                    conn.execute(text("ALTER TABLE roles ADD COLUMN IF NOT EXISTS distributor_id INTEGER REFERENCES distributors(id) ON DELETE CASCADE"))
+                    conn.execute(text("ALTER TABLE roles ADD COLUMN IF NOT EXISTS is_system BOOLEAN DEFAULT FALSE NOT NULL"))
                     # Chuyển unique(code) toàn cục sang composite unique (distributor_id, code) trên PostgreSQL
                     if engine.dialect.name == "postgresql":
+                        conn.execute(text("ALTER TABLE roles ALTER COLUMN name TYPE VARCHAR(80)"))
+                        conn.execute(text("ALTER TABLE roles DROP CONSTRAINT IF EXISTS roles_name_key"))
+                        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_roles_distributor_id ON roles (distributor_id)"))
+                        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_roles_dist_name_lower ON roles (COALESCE(distributor_id, 0), LOWER(TRIM(name)))"))
+                        conn.execute(text("UPDATE roles SET is_system = TRUE WHERE LOWER(TRIM(name)) IN ('admin', 'accountant', 'sales', 'warehouse', 'delivery')"))
                         conn.execute(text("ALTER TABLE companies DROP CONSTRAINT IF EXISTS companies_code_key"))
                         conn.execute(text("DROP INDEX IF EXISTS ix_companies_code"))
                         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_companies_code ON companies (code)"))

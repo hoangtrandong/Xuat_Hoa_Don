@@ -48,10 +48,7 @@ def list_dms_non_invoice_products(
         DmsNonInvoiceProduct.product_code.asc(), DmsNonInvoiceProduct.id.desc()
     )
     if scoped_dist_id is not None:
-        stmt = stmt.where(
-            (DmsNonInvoiceProduct.distributor_id == scoped_dist_id)
-            | (DmsNonInvoiceProduct.distributor_id.is_(None))
-        )
+        stmt = stmt.where(DmsNonInvoiceProduct.distributor_id == scoped_dist_id)
     if supplier and supplier.strip() and supplier.strip().upper() != "ALL":
         stmt = stmt.where(func.upper(DmsNonInvoiceProduct.supplier) == supplier.strip().upper())
     if status and status.strip() and status.strip().upper() != "ALL":
@@ -81,8 +78,7 @@ def list_dms_order_product_candidates(
     excluded_stmt = select(DmsNonInvoiceProduct.product_code)
     if scoped_dist_id is not None:
         excluded_stmt = excluded_stmt.where(
-            (DmsNonInvoiceProduct.distributor_id == scoped_dist_id)
-            | (DmsNonInvoiceProduct.distributor_id.is_(None))
+            DmsNonInvoiceProduct.distributor_id == scoped_dist_id
         )
     excluded_codes = {
         _normalize_code(c) for c in db.scalars(excluded_stmt).all() if _normalize_code(c)

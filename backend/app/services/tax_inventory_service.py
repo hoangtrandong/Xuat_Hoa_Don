@@ -146,10 +146,7 @@ def _load_effective_opening_balances(
         TaxInventoryOpeningBalance.opening_amount,
     ).order_by(TaxInventoryOpeningBalance.as_of_date.desc(), TaxInventoryOpeningBalance.id.desc())
     if distributor_id is not None:
-        stmt = stmt.where(
-            (TaxInventoryOpeningBalance.distributor_id == distributor_id)
-            | (TaxInventoryOpeningBalance.distributor_id.is_(None))
-        )
+        stmt = stmt.where(TaxInventoryOpeningBalance.distributor_id == distributor_id)
     if to_date is not None:
         stmt = stmt.where(TaxInventoryOpeningBalance.as_of_date <= to_date)
 
@@ -246,10 +243,7 @@ def compute_tax_inventory_by_mst(
     # 1b. Nạp Danh mục SP xuất hóa đơn (Single Source of Truth) & bảng ánh xạ SKU CQT / Mã DMS -> SP xuất HĐ
     ip_stmt = select(InvoiceProduct)
     if distributor_id is not None:
-        ip_stmt = ip_stmt.where(
-            (InvoiceProduct.distributor_id == distributor_id)
-            | (InvoiceProduct.distributor_id.is_(None))
-        )
+        ip_stmt = ip_stmt.where(InvoiceProduct.distributor_id == distributor_id)
     ip_by_id: dict[int, InvoiceProduct] = {}
     ip_by_code: dict[str, InvoiceProduct] = {}
     for ip in db.scalars(ip_stmt).all():
@@ -366,10 +360,7 @@ def compute_tax_inventory_by_mst(
         DistributorProduct.invoice_product_id.is_not(None)
     )
     if distributor_id is not None:
-        dp_ip_stmt = dp_ip_stmt.where(
-            (DistributorProduct.distributor_id == distributor_id)
-            | (DistributorProduct.distributor_id.is_(None))
-        )
+        dp_ip_stmt = dp_ip_stmt.where(DistributorProduct.distributor_id == distributor_id)
     for d_sku, d_ip_id in db.execute(dp_ip_stmt).all():
         if d_sku and d_ip_id in ip_by_id:
             dms_sku_to_ip[d_sku.strip().upper()] = ip_by_id[d_ip_id]
@@ -766,10 +757,7 @@ def compute_tax_inventory_by_mst(
             DistributorProduct.distributor_id,
         ).outerjoin(Company, DistributorProduct.company_id == Company.id)
         if distributor_id is not None:
-            dp_stmt = dp_stmt.where(
-                (DistributorProduct.distributor_id == distributor_id)
-                | (DistributorProduct.distributor_id.is_(None))
-            )
+            dp_stmt = dp_stmt.where(DistributorProduct.distributor_id == distributor_id)
         dp_rows = list(db.execute(dp_stmt).all())
         dp_rows.sort(key=lambda r: 0 if r[6] is None else 1)
         for d_sku, d_name, d_inv_code, d_inv_name, d_unit, d_comp_mst, _d_dist_id in dp_rows:
@@ -1578,10 +1566,7 @@ def _resolve_target_invoice_product_codes(
 
     ip_stmt = select(InvoiceProduct).where(func.upper(InvoiceProduct.code) == clean)
     if distributor_id is not None:
-        ip_stmt = ip_stmt.where(
-            (InvoiceProduct.distributor_id == distributor_id)
-            | (InvoiceProduct.distributor_id.is_(None))
-        )
+        ip_stmt = ip_stmt.where(InvoiceProduct.distributor_id == distributor_id)
     ip = db.scalar(ip_stmt)
 
     if ip is None:
@@ -1618,10 +1603,7 @@ def _resolve_target_invoice_product_codes(
             DistributorProduct.invoice_product_id == ip.id
         )
         if distributor_id is not None:
-            dp_q = dp_q.where(
-                (DistributorProduct.distributor_id == distributor_id)
-                | (DistributorProduct.distributor_id.is_(None))
-            )
+            dp_q = dp_q.where(DistributorProduct.distributor_id == distributor_id)
         for d_sku in db.scalars(dp_q).all():
             if d_sku:
                 codes.add(d_sku.strip().upper())
@@ -2292,10 +2274,7 @@ def list_opening_balances(
         TaxInventoryOpeningBalance.sku.asc(),
     )
     if distributor_id is not None:
-        stmt = stmt.where(
-            (TaxInventoryOpeningBalance.distributor_id == distributor_id)
-            | (TaxInventoryOpeningBalance.distributor_id.is_(None))
-        )
+        stmt = stmt.where(TaxInventoryOpeningBalance.distributor_id == distributor_id)
     if tax_code and tax_code.strip():
         stmt = stmt.where(TaxInventoryOpeningBalance.tax_code == tax_code.strip())
     rows = db.scalars(stmt).all()
@@ -3309,10 +3288,7 @@ def list_cqt_unit_mismatches(
     hệ số quy đổi chuẩn SAP (1 [ĐVT CQT] = num/den [ĐVT XHĐ])."""
     ip_stmt = select(InvoiceProduct)
     if distributor_id is not None:
-        ip_stmt = ip_stmt.where(
-            (InvoiceProduct.distributor_id == distributor_id)
-            | (InvoiceProduct.distributor_id.is_(None))
-        )
+        ip_stmt = ip_stmt.where(InvoiceProduct.distributor_id == distributor_id)
     ip_by_id: dict[int, InvoiceProduct] = {}
     ip_by_code: dict[str, InvoiceProduct] = {}
     for ip in db.scalars(ip_stmt).all():
@@ -3340,10 +3316,7 @@ def list_cqt_unit_mismatches(
         DistributorProduct.boxes_per_carton > 1,
     )
     if distributor_id is not None:
-        dp_stmt = dp_stmt.where(
-            (DistributorProduct.distributor_id == distributor_id)
-            | (DistributorProduct.distributor_id.is_(None))
-        )
+        dp_stmt = dp_stmt.where(DistributorProduct.distributor_id == distributor_id)
     for ip_id, bpc in db.execute(dp_stmt).all():
         if ip_id and bpc and int(bpc) > 1:
             bpc_by_ip_id.setdefault(int(ip_id), int(bpc))

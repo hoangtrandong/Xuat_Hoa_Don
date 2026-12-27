@@ -2396,11 +2396,15 @@ async def trigger_sync(request: VinamilkSearchRequest, db: Session = Depends(get
 def _resolve_user_distributor_code(db: Session, current_user: User | None) -> str | None:
     if current_user is None:
         return None
+    from app.core.auth import get_request_distributor_id_header
+
     user_dist_id = getattr(current_user, "distributor_id", None)
+    if user_dist_id is None:
+        user_dist_id = get_request_distributor_id_header()
     if user_dist_id is None:
         return None
     dist = getattr(current_user, "distributor", None)
-    if dist is None:
+    if dist is None or dist.id != user_dist_id:
         dist = db.get(Distributor, user_dist_id)
     return (dist.code or "").strip().upper() if dist and dist.code else None
 
@@ -6225,16 +6229,15 @@ def get_vinamilk_order_variance_summary(
     settlements_out: list[dict[str, Any]] = []
     total_settled_amount = 0.0
     try:
-        user_dist_id = getattr(current_user, "distributor_id", None)
+        from app.core.auth import resolve_distributor_scope
+
+        user_dist_id = resolve_distributor_scope(current_user, None)
         settle_stmt = select(VarianceDebtSettlement).order_by(
             VarianceDebtSettlement.document_date.desc(),
             VarianceDebtSettlement.id.desc(),
         )
         if user_dist_id is not None:
-            settle_stmt = settle_stmt.where(
-                (VarianceDebtSettlement.distributor_id == user_dist_id)
-                | (VarianceDebtSettlement.distributor_id.is_(None))
-            )
+            settle_stmt = settle_stmt.where(VarianceDebtSettlement.distributor_id == user_dist_id)
         settle_rows = db.scalars(settle_stmt.limit(200)).all()
         for sr in settle_rows:
             signed_amt = float(sr.amount or 0) if sr.direction == "TO_EMPLOYEE_DEBT" else -float(sr.amount or 0)

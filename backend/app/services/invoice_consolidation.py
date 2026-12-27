@@ -492,9 +492,7 @@ def consolidate_dms_orders_for_invoicing(
         selectinload(Customer.store),
     )
     if distributor_id is not None:
-        cust_stmt = cust_stmt.where(
-            (Customer.distributor_id == distributor_id) | (Customer.distributor_id.is_(None))
-        )
+        cust_stmt = cust_stmt.where(Customer.distributor_id == distributor_id)
     customer_map: dict[str, Customer] = {}
     for c in db.scalars(cust_stmt).all():
         key = (c.code or "").strip().upper()
@@ -522,10 +520,7 @@ def consolidate_dms_orders_for_invoicing(
     # Nạp Danh mục Sản phẩm Xuất Hóa Đơn chuẩn (Single Source of Truth theo NPP, kèm Công ty QL mặc định)
     ip_stmt = select(InvoiceProduct).options(selectinload(InvoiceProduct.default_company))
     if distributor_id is not None:
-        ip_stmt = ip_stmt.where(
-            (InvoiceProduct.distributor_id == distributor_id)
-            | (InvoiceProduct.distributor_id.is_(None))
-        )
+        ip_stmt = ip_stmt.where(InvoiceProduct.distributor_id == distributor_id)
     invoice_product_by_code: dict[str, InvoiceProduct] = {}
     for ip in db.scalars(ip_stmt).all():
         code_u = (ip.code or "").strip().upper()
@@ -544,10 +539,7 @@ def consolidate_dms_orders_for_invoicing(
         selectinload(DistributorProduct.company),
     )
     if distributor_id is not None:
-        dp_stmt = dp_stmt.where(
-            (DistributorProduct.distributor_id == distributor_id)
-            | (DistributorProduct.distributor_id.is_(None))
-        )
+        dp_stmt = dp_stmt.where(DistributorProduct.distributor_id == distributor_id)
     distributor_products = list(db.scalars(dp_stmt).all())
     # Ưu tiên bản ghi khớp chính xác distributor_id hơn bản ghi legacy (distributor_id=None)
     distributor_products.sort(key=lambda dp: 0 if dp.distributor_id is None else 1)
@@ -588,7 +580,7 @@ def consolidate_dms_orders_for_invoicing(
         if not sku_u:
             continue
         if cm.company is not None and sku_u not in cqt_primary_company_by_sku:
-            if distributor_id is None or cm.company.distributor_id in (None, distributor_id):
+            if distributor_id is None or cm.company.distributor_id == distributor_id:
                 cqt_primary_company_by_sku[sku_u] = cm.company
         if cm.invoice_product is not None and sku_u not in cqt_ip_by_sku:
             cqt_ip_by_sku[sku_u] = cm.invoice_product
@@ -610,7 +602,7 @@ def consolidate_dms_orders_for_invoicing(
         if link.npp_code and link.product_id in prod_by_id:
             prod_map.setdefault(link.npp_code.strip().upper(), prod_by_id[link.product_id])
         if link.company is not None and link.product_id not in prod_primary_company:
-            if distributor_id is None or link.company.distributor_id in (None, distributor_id):
+            if distributor_id is None or link.company.distributor_id == distributor_id:
                 prod_primary_company[link.product_id] = link.company
 
     # Nạp danh sách Sản phẩm DMS không xuất hóa đơn (chỉ áp dụng bản ghi đang active)
@@ -618,10 +610,7 @@ def consolidate_dms_orders_for_invoicing(
         DmsNonInvoiceProduct.status == "active"
     )
     if distributor_id is not None:
-        non_inv_stmt = non_inv_stmt.where(
-            (DmsNonInvoiceProduct.distributor_id == distributor_id)
-            | (DmsNonInvoiceProduct.distributor_id.is_(None))
-        )
+        non_inv_stmt = non_inv_stmt.where(DmsNonInvoiceProduct.distributor_id == distributor_id)
     excluded_dms_codes: set[str] = {
         (code or "").strip().upper()
         for code in db.scalars(non_inv_stmt).all()

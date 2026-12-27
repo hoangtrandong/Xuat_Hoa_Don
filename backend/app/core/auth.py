@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import secrets
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, HTTPException, Request, status
@@ -276,6 +277,23 @@ def require_super_admin(
     return current_user
 
 
+_ACTIVE_DISTRIBUTOR_ID_HEADER: ContextVar[int | None] = ContextVar(
+    "active_distributor_id_header", default=None
+)
+
+
+def set_request_distributor_id_header(distributor_id: int | None):
+    return _ACTIVE_DISTRIBUTOR_ID_HEADER.set(distributor_id)
+
+
+def reset_request_distributor_id_header(token) -> None:
+    _ACTIVE_DISTRIBUTOR_ID_HEADER.reset(token)
+
+
+def get_request_distributor_id_header() -> int | None:
+    return _ACTIVE_DISTRIBUTOR_ID_HEADER.get()
+
+
 def resolve_distributor_scope(
     user: User,
     requested_distributor_id: int | None = None,
@@ -286,32 +304,36 @@ def resolve_distributor_scope(
 
     - Tài khoản gắn với 1 NPP (`user.distributor_id` != None): luôn ép cứng về `user.distributor_id`,
       từ chối 403 nếu cố truy cập NPP khác.
-    - Tài khoản Super Admin: cho phép lọc theo `requested_distributor_id` hoặc xem toàn hệ thống (None).
+    - Tài khoản Super Admin: ưu tiên `requested_distributor_id` trên query/body, nếu không truyền sẽ
+      tự động lấy từ header `X-Distributor-Id` (NPP đang chọn trên Switcher) hoặc None (Tất cả NPP).
       Khi `require_for_write=True`, Super Admin bắt buộc phải chỉ định `distributor_id`.
-    - Tài khoản nhân viên nội bộ cũ chưa gắn NPP (`user.distributor_id` is None):
-      vẫn cho phép xem/lọc bình thường để tương thích ngược, nhưng bắt buộc chọn NPP khi ghi nếu có yêu cầu.
     """
+    effective_requested = (
+        requested_distributor_id
+        if requested_distributor_id is not None
+        else get_request_distributor_id_header()
+    )
     user_dist_id = getattr(user, "distributor_id", None)
     if user_dist_id is not None:
-        if requested_distributor_id is not None and requested_distributor_id != user_dist_id:
+        if effective_requested is not None and effective_requested != user_dist_id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Bạn không có quyền truy cập dữ liệu của Nhà phân phối khác.",
             )
         return user_dist_id
     if is_super_admin_user(user):
-        if require_for_write and requested_distributor_id is None:
+        if require_for_write and effective_requested is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Vui lòng chọn Nhà phân phối cho thao tác này.",
             )
-        return requested_distributor_id
-    if require_for_write and requested_distributor_id is None:
+        return effective_requested
+    if require_for_write and effective_requested is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Vui lòng chọn Nhà phân phối cho thao tác này.",
         )
-    return requested_distributor_id
+    return effective_requested
 
 
 def ensure_entity_in_distributor_scope(

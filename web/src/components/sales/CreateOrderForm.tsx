@@ -206,10 +206,13 @@ let bootstrapInFlight: Promise<CreateOrderBootstrapData> | null = null;
 
 function currentAuthCacheKey(): string {
   if (typeof window === "undefined") return "";
-  return window.localStorage.getItem("dms_access_token")
-    || window.localStorage.getItem("access_token")
-    || window.localStorage.getItem("token")
-    || "session";
+  const token =
+    window.localStorage.getItem("dms_access_token") ||
+    window.localStorage.getItem("access_token") ||
+    window.localStorage.getItem("token") ||
+    "session";
+  const activeDist = window.sessionStorage.getItem("dms-active-distributor-filter") || "ALL";
+  return `${token}|dist:${activeDist}`;
 }
 
 function getValidBootstrapCache(): CreateOrderBootstrapData | null {

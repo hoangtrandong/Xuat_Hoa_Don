@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { CheckCircle2, Loader2, LockKeyhole, Moon, Smartphone, Sun } from "lucide-react";
 import Sidebar from "@/components/layout/Sidebar";
 import Header from "@/components/layout/Header";
-import { DistributorProvider } from "@/lib/distributor-context";
+import { DistributorProvider, useDistributorContext } from "@/lib/distributor-context";
 import { useTheme } from "@/lib/theme";
 import { API_URL, apiFetch, resolveApiRequestUrl } from "@/lib/api";
 import {
@@ -17,6 +17,18 @@ import {
 
 const inputCls =
   "w-full min-w-0 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:bg-slate-100";
+
+function ScopedMain({ children }: { children: React.ReactNode }) {
+  const { effectiveDistributorId } = useDistributorContext();
+  return (
+    <main
+      key={effectiveDistributorId ?? "ALL"}
+      className="flex-1 overflow-y-auto p-4 lg:p-6"
+    >
+      {children}
+    </main>
+  );
+}
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -414,7 +426,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             isSuperAdmin={session.isSuperAdmin}
             mustChangePassword={session.mustChangePassword}
           />
-          <main className="flex-1 overflow-y-auto p-4 lg:p-6">{children}</main>
+          <ScopedMain>{children}</ScopedMain>
         </div>
       </div>
     </DistributorProvider>

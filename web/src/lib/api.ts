@@ -74,6 +74,14 @@ export async function apiFetch(
   const token = getStoredAccessToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
+  // Tự động gắn phạm vi NPP đang chọn trên thanh Switcher (X-Distributor-Id) cho mọi API request
+  if (!headers.has("X-Distributor-Id")) {
+    const activeDist = window.sessionStorage.getItem("dms-active-distributor-filter");
+    if (activeDist && activeDist !== "ALL" && /^\d+$/.test(activeDist)) {
+      headers.set("X-Distributor-Id", activeDist);
+    }
+  }
+
   const effectiveUrl = resolveApiRequestUrl(requestUrl);
   const response = await fetch(effectiveUrl, { ...init, headers });
   if (response.status === 401 && token) {

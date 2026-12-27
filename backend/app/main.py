@@ -573,10 +573,26 @@ app.add_middleware(
 )
 
 
-# Ghi audit log cho các thao tác write dưới /api/v1 (trừ /auth, do login được ghi log riêng).
+# Ghi audit log & nạp phạm vi NPP từ header X-Distributor-Id cho suốt vòng đời request.
 @app.middleware("http")
 async def audit_log_middleware(request: Request, call_next):
-    response = await call_next(request)
+    from app.core.auth import (
+        reset_request_distributor_id_header,
+        set_request_distributor_id_header,
+    )
+
+    raw_dist_hdr = (request.headers.get("x-distributor-id") or "").strip()
+    parsed_dist_id: int | None = None
+    if raw_dist_hdr.isdigit():
+        val = int(raw_dist_hdr)
+        if val > 0:
+            parsed_dist_id = val
+
+    ctx_token = set_request_distributor_id_header(parsed_dist_id)
+    try:
+        response = await call_next(request)
+    finally:
+        reset_request_distributor_id_header(ctx_token)
     path = request.url.path
     api_prefix = f"{settings.API_V1_PREFIX}/"
     if path.startswith(api_prefix) and not path.startswith(f"{settings.API_V1_PREFIX}/auth"):

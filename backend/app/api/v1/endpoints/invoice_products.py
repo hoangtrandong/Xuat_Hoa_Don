@@ -118,10 +118,7 @@ def list_invoice_products(
         .order_by(InvoiceProduct.code.asc(), InvoiceProduct.id.desc())
     )
     if scoped_dist_id is not None:
-        stmt = stmt.where(
-            (InvoiceProduct.distributor_id == scoped_dist_id)
-            | (InvoiceProduct.distributor_id.is_(None))
-        )
+        stmt = stmt.where(InvoiceProduct.distributor_id == scoped_dist_id)
     if supplier and supplier.strip() and supplier.strip().upper() != "ALL":
         stmt = stmt.where(InvoiceProduct.supplier == supplier.strip())
     if search and search.strip():

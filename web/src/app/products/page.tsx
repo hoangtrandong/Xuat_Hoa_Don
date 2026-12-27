@@ -515,6 +515,9 @@ export default function ProductsPage() {
       } else if (specFilter === "MISSING") {
         params.set("has_spec", "false");
       }
+      if (effectiveDistributorId !== null) {
+        params.set("distributor_id", String(effectiveDistributorId));
+      }
       if (!isSuperAdmin && authSession.distributorCode) {
         params.set("distributor_code", authSession.distributorCode);
       } else if (distributorFilter !== "ALL") {
@@ -620,6 +623,7 @@ export default function ProductsPage() {
     companyFilter,
     internalCodeFilter,
     specFilter,
+    effectiveDistributorId,
     distributorFilter,
     isSuperAdmin,
     authSession.distributorCode,
@@ -1321,6 +1325,9 @@ export default function ProductsPage() {
         params.set("has_spec", "true");
       } else if (specFilter === "MISSING") {
         params.set("has_spec", "false");
+      }
+      if (effectiveDistributorId !== null) {
+        params.set("distributor_id", String(effectiveDistributorId));
       }
       if (!isSuperAdmin && authSession.distributorCode) {
         params.set("distributor_code", authSession.distributorCode);

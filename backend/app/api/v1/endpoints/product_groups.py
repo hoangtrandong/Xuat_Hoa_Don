@@ -541,10 +541,7 @@ def list_distributor_product_options(
         .order_by(DistributorProduct.id.desc())
     )
     if scoped_dist_id is not None:
-        stmt = stmt.where(
-            (DistributorProduct.distributor_id == scoped_dist_id)
-            | (DistributorProduct.distributor_id.is_(None))
-        )
+        stmt = stmt.where(DistributorProduct.distributor_id == scoped_dist_id)
     rows = db.execute(stmt).all()
     from app.core.auth import resolve_staff_order_scope_codes
 
@@ -587,10 +584,7 @@ def list_distributor_products(
         .order_by(DistributorProduct.id.desc())
     )
     if scoped_dist_id is not None:
-        stmt = stmt.where(
-            (DistributorProduct.distributor_id == scoped_dist_id)
-            | (DistributorProduct.distributor_id.is_(None))
-        )
+        stmt = stmt.where(DistributorProduct.distributor_id == scoped_dist_id)
     items = db.scalars(stmt).all()
     from app.core.auth import resolve_staff_order_scope_codes
 
@@ -654,10 +648,7 @@ def list_product_company_links(
         .order_by(DistributorProduct.id.desc())
     )
     if scoped_dist_id is not None:
-        stmt = stmt.where(
-            (DistributorProduct.distributor_id == scoped_dist_id)
-            | (DistributorProduct.distributor_id.is_(None))
-        )
+        stmt = stmt.where(DistributorProduct.distributor_id == scoped_dist_id)
     items = db.scalars(stmt).all()
     all_products = db.scalars(select(Product)).all()
     prod_by_npp = {p.npp_code.strip().upper(): p for p in all_products if p.npp_code}

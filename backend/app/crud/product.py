@@ -1212,11 +1212,10 @@ def list_paged_by_mst(
         )
         dist_filter_clauses = []
         if dist_obj is not None:
-            # Cô lập dòng theo đúng phạm vi NPP khi đã gắn công ty
+            # Cô lập dòng theo đúng phạm vi NPP khi đã gắn công ty (không cho lọt công ty của NPP khác hoặc distributor_id NULL)
             conditions.append(
                 or_(
                     CompanyModel.id.is_(None),
-                    CompanyModel.distributor_id.is_(None),
                     CompanyModel.distributor_id == dist_obj.id,
                 )
             )

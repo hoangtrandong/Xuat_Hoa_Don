@@ -705,6 +705,7 @@ def list_products_paged(
     supplier: str | None = None,
     unit: str | None = None,
     status: str | None = None,
+    distributor_id: int | None = None,
     distributor_code: str | None = None,
     company_id: int | None = None,
     company_tax_code: str | None = None,
@@ -714,7 +715,15 @@ def list_products_paged(
     sort_order: str = "asc",
     expand_by_mst: bool = True,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    scoped_dist_id = resolve_distributor_scope(current_user, distributor_id)
+    effective_dist_code = (distributor_code or "").strip() or None
+    if scoped_dist_id is not None:
+        dist_obj = db.get(Distributor, scoped_dist_id)
+        if dist_obj and dist_obj.code:
+            effective_dist_code = dist_obj.code.strip().upper()
+    distributor_code = effective_dist_code
     if not expand_by_mst:
         items, total, stats_dict = product_crud.list_paged(
             db,

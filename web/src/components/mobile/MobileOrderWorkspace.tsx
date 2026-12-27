@@ -2078,6 +2078,11 @@ export default function MobileOrderWorkspace() {
                       Mã: {selectedCustomer.code}
                       {salesRoute ? ` · Tuyến: ${salesRoute}` : ""}
                     </div>
+                    {selectedCustomer.address && (
+                      <div className="mt-0.5 line-clamp-1 text-[10px] text-slate-500">
+                        {selectedCustomer.address}
+                      </div>
+                    )}
                   </div>
                   {!isEditMode && (
                     <button
@@ -2251,6 +2256,46 @@ export default function MobileOrderWorkspace() {
                           </div>
                         </div>
                       )}
+
+                      {/* Nhập nhanh SL KM & Tiền CK ngay trong popup Xác nhận & Gửi đơn */}
+                      <div className="mt-2 grid grid-cols-2 gap-2">
+                        <label className="block">
+                          <span className="mb-0.5 block text-[10px] font-semibold text-emerald-700">
+                            SL KM ({line.unit || "đv"})
+                          </span>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={0}
+                            value={line.promoQuantity === 0 ? "" : line.promoQuantity}
+                            placeholder="0"
+                            onChange={(e) =>
+                              updateLineFields(line.productCode, {
+                                promoQuantity: Math.max(0, parseInt(e.target.value || "0", 10) || 0),
+                              })
+                            }
+                            className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1 text-center text-xs font-semibold tabular-nums text-emerald-700 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="mb-0.5 block text-[10px] font-semibold text-amber-700">
+                            Tiền CK (đ)
+                          </span>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={0}
+                            value={line.discountAmount === 0 ? "" : line.discountAmount}
+                            placeholder="0"
+                            onChange={(e) =>
+                              updateLineFields(line.productCode, {
+                                discountAmount: Math.max(0, parseFloat(e.target.value || "0") || 0),
+                              })
+                            }
+                            className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1 text-right text-xs font-semibold tabular-nums text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                          />
+                        </label>
+                      </div>
 
                       {/* Qualifying Promotions selector */}
                       {qualifying.length > 0 && (

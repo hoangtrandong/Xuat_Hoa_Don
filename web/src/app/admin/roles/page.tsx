@@ -36,12 +36,28 @@ interface ScreenDef {
 interface RoleItem {
   id: number;
   name: string;
+  display_name?: string | null;
   description: string | null;
   distributor_id: number | null;
   is_system: boolean;
   permissions: string[];
   member_count: number;
   member_ids: number[];
+}
+
+const ROLE_LABEL_FALLBACK: Record<string, string> = {
+  admin: "Quản trị viên",
+  accountant: "Kế toán",
+  sales: "Nhân viên bán hàng (NVBH)",
+  warehouse: "Thủ kho",
+  delivery: "Nhân viên giao nhận (NVGH)",
+  sales_admin: "Điều phối bán hàng (Sales Admin)",
+  staff: "Nhân viên chuẩn",
+};
+
+function getRoleLabel(role: { name: string; display_name?: string | null }): string {
+  if (role.display_name && role.display_name.trim()) return role.display_name.trim();
+  return ROLE_LABEL_FALLBACK[role.name.trim().toLowerCase()] || role.name;
 }
 
 interface UserAccount {
@@ -441,7 +457,7 @@ export default function RolesPermissionsPage() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-xs font-bold text-slate-800 truncate">{r.name}</span>
+                        <span className="text-xs font-bold text-slate-800 truncate">{getRoleLabel(r)}</span>
                         {r.is_system ? (
                           <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-slate-600">
                             Hệ thống
@@ -498,14 +514,14 @@ export default function RolesPermissionsPage() {
                 <div className="flex items-center gap-2">
                   <ShieldCheck size={17} className="text-red-500" />
                   <span className="text-xs font-bold uppercase tracking-wide">
-                    Cấu hình nhóm: {selectedRole.name}
+                    Cấu hình nhóm: {getRoleLabel(selectedRole)}
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => {
                     setCloneRoleId(String(selectedRole.id));
-                    setNewName(`${selectedRole.name} (Bản sao)`);
+                    setNewName(`${getRoleLabel(selectedRole)} (Bản sao)`);
                     setNewDesc(selectedRole.description || "");
                     setShowCreateModal(true);
                   }}
@@ -524,7 +540,7 @@ export default function RolesPermissionsPage() {
                   </label>
                   <input
                     type="text"
-                    value={draftName}
+                    value={selectedRole.is_system ? getRoleLabel(selectedRole) : draftName}
                     onChange={(e) => setDraftName(e.target.value)}
                     disabled={selectedRole.is_system}
                     className={inputCls}
@@ -752,7 +768,7 @@ export default function RolesPermissionsPage() {
                                         key={r.id}
                                         className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700"
                                       >
-                                        {r.name}
+                                        {getRoleLabel(r)}
                                       </span>
                                     ))}
                                   </div>
@@ -856,7 +872,7 @@ export default function RolesPermissionsPage() {
                   <option value="">-- Tạo nhóm trắng (chưa có quyền) --</option>
                   {roles.map((r) => (
                     <option key={r.id} value={r.id}>
-                      {r.name} {r.description ? `— ${r.description}` : ""}
+                      {getRoleLabel(r)} {r.description ? `— ${r.description}` : ""}
                     </option>
                   ))}
                 </select>

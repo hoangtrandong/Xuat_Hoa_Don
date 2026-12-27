@@ -61,6 +61,15 @@ type EmployeeRow = {
   account_username: string | null;
   account_user_id: number | null;
   account_is_active: boolean | null;
+  account_role_ids?: number[];
+  account_role_names?: string[];
+};
+
+type RoleOption = {
+  id: number;
+  name: string;
+  display_name?: string | null;
+  description?: string | null;
 };
 
 export default function EmployeesPage() {
@@ -97,13 +106,24 @@ export default function EmployeesPage() {
   const [formError, setFormError] = useState<string>("");
 
   // Modal Cấp tài khoản / Đặt lại mật khẩu nhanh
+  const [roleOptions, setRoleOptions] = useState<RoleOption[]>([]);
   const [accountRow, setAccountRow] = useState<EmployeeRow | null>(null);
   const [accountPassword, setAccountPassword] = useState<string>("");
   const [showAccountPassword, setShowAccountPassword] = useState<boolean>(false);
   const [accountIsActive, setAccountIsActive] = useState<boolean>(true);
+  const [accountRoleIds, setAccountRoleIds] = useState<number[]>([]);
   const [savingAccount, setSavingAccount] = useState<boolean>(false);
   const [revokingAccount, setRevokingAccount] = useState<boolean>(false);
   const [accountError, setAccountError] = useState<string>("");
+
+  useEffect(() => {
+    apiFetch(`${API_URL}/users/roles/`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((data) => {
+        if (Array.isArray(data)) setRoleOptions(data);
+      })
+      .catch(() => {});
+  }, []);
 
   // Thông tin tài khoản vừa khởi tạo (nếu chọn create_account)
   const [createdAccountInfo, setCreatedAccountInfo] = useState<{
@@ -238,6 +258,7 @@ export default function EmployeesPage() {
     setAccountPassword("");
     setShowAccountPassword(false);
     setAccountIsActive(row.account_is_active !== false);
+    setAccountRoleIds(Array.isArray(row.account_role_ids) ? [...row.account_role_ids] : []);
     setAccountError("");
   }
 
@@ -250,8 +271,11 @@ export default function EmployeesPage() {
       return;
     }
     const isExisting = Boolean(accountRow.account_username);
-    if (isExisting && !trimmedPw && accountIsActive === (accountRow.account_is_active !== false)) {
-      setAccountError("Vui lòng nhập mật khẩu mới hoặc thay đổi trạng thái tài khoản.");
+    const prevRoleKey = [...(accountRow.account_role_ids || [])].sort((a, b) => a - b).join(",");
+    const nextRoleKey = [...accountRoleIds].sort((a, b) => a - b).join(",");
+    const rolesChanged = prevRoleKey !== nextRoleKey;
+    if (isExisting && !trimmedPw && accountIsActive === (accountRow.account_is_active !== false) && !rolesChanged) {
+      setAccountError("Vui lòng nhập mật khẩu mới, thay đổi trạng thái hoặc chọn nhóm phân quyền.");
       return;
     }
 
@@ -264,6 +288,7 @@ export default function EmployeesPage() {
         body: JSON.stringify({
           password: trimmedPw || null,
           is_active: accountIsActive,
+          role_ids: accountRoleIds.length > 0 || isExisting ? accountRoleIds : null,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as EmployeeRow & {
@@ -866,22 +891,36 @@ export default function EmployeesPage() {
                         onClick={(e) => e.stopPropagation()}
                       >
                         {row.account_username ? (
-                          <button
-                            type="button"
-                            onClick={() => openAccountModal(row)}
-                            title="Bấm để đặt lại mật khẩu hoặc khóa/mở tài khoản"
-                            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-semibold transition-colors ${
-                              row.account_is_active === false
-                                ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
-                                : "border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
-                            }`}
-                          >
-                            {row.account_is_active === false ? <Lock size={10} /> : <KeyRound size={10} />}
-                            <span>{row.account_username}</span>
-                            {row.account_is_active === false && (
-                              <span className="font-sans text-[9px] uppercase">(Khóa)</span>
+                          <div className="flex flex-col items-start gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => openAccountModal(row)}
+                              title="Bấm để quản lý mật khẩu, nhóm quyền hoặc khóa/mở tài khoản"
+                              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-semibold transition-colors ${
+                                row.account_is_active === false
+                                  ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+                                  : "border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
+                              }`}
+                            >
+                              {row.account_is_active === false ? <Lock size={10} /> : <KeyRound size={10} />}
+                              <span>{row.account_username}</span>
+                              {row.account_is_active === false && (
+                                <span className="font-sans text-[9px] uppercase">(Khóa)</span>
+                              )}
+                            </button>
+                            {row.account_role_names && row.account_role_names.length > 0 && (
+                              <div className="flex flex-wrap gap-0.5 font-sans">
+                                {row.account_role_names.map((rn) => (
+                                  <span
+                                    key={rn}
+                                    className="rounded bg-sky-50 border border-sky-200 px-1 py-0 text-[9px] font-medium text-sky-700"
+                                  >
+                                    {rn}
+                                  </span>
+                                ))}
+                              </div>
                             )}
-                          </button>
+                          </div>
                         ) : (
                           <button
                             type="button"
@@ -1364,6 +1403,41 @@ export default function EmployeesPage() {
                     </button>
                   </div>
                 </div>
+
+                {roleOptions.length > 0 && (
+                  <div>
+                    <label className="text-[10px] font-semibold text-slate-600 block mb-1">
+                      Nhóm phân quyền (có thể chọn nhiều nhóm; để trống khi cấp mới sẽ tự gán theo chức vụ)
+                    </label>
+                    <div className="max-h-36 overflow-y-auto rounded border border-slate-200 bg-slate-50/70 p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {roleOptions.map((r) => {
+                        const checked = accountRoleIds.includes(r.id);
+                        return (
+                          <label
+                            key={r.id}
+                            className={`flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] cursor-pointer transition-colors ${
+                              checked
+                                ? "border-sky-400 bg-sky-50 text-sky-900 font-semibold"
+                                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setAccountRoleIds((prev) =>
+                                  prev.includes(r.id) ? prev.filter((id) => id !== r.id) : [...prev, r.id],
+                                )
+                              }
+                              className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600"
+                            />
+                            <span className="truncate">{r.display_name || r.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {accountRow.account_username && (
                   <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-2 flex items-center justify-between gap-2">

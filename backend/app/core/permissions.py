@@ -62,6 +62,23 @@ ALL_PERMISSION_CODES: list[str] = [
 
 ALL_PERMISSION_CODE_SET: set[str] = set(ALL_PERMISSION_CODES)
 
+ROLE_DISPLAY_NAMES: dict[str, str] = {
+    "admin": "Quản trị viên",
+    "accountant": "Kế toán",
+    "sales": "Nhân viên bán hàng (NVBH)",
+    "warehouse": "Thủ kho",
+    "delivery": "Nhân viên giao nhận (NVGH)",
+    "sales_admin": "Điều phối bán hàng (Sales Admin)",
+    "staff": "Nhân viên chuẩn",
+}
+
+
+def get_role_display_name(role_name: str | None) -> str:
+    raw = (role_name or "").strip()
+    if not raw:
+        return ""
+    return ROLE_DISPLAY_NAMES.get(raw.lower(), raw)
+
 
 def _expand_screens(screen_keys: list[str], actions: tuple[str, ...] = ("view", "create", "update", "delete")) -> list[str]:
     return [f"{sk}.{act}" for sk in screen_keys for act in actions]

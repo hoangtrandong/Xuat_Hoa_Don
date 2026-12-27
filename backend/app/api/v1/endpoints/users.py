@@ -15,6 +15,7 @@ from app.core.permissions import (
     ALL_PERMISSION_CODE_SET,
     ensure_default_roles_seeded,
     ensure_permissions_seeded,
+    get_role_display_name,
     get_screen_registry_payload,
 )
 from app.crud import user as crud
@@ -114,6 +115,7 @@ def _serialize_role_detail(role: Role, effective_dist_id: Optional[int]) -> Role
     return RoleDetailResponse(
         id=role.id,
         name=role.name,
+        display_name=get_role_display_name(role.name),
         description=role.description,
         distributor_id=role.distributor_id,
         is_system=bool(getattr(role, "is_system", False)),

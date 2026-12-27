@@ -80,6 +80,9 @@ STATUS_ALIASES = {
 
 
 def _to_response(obj) -> Employee:
+    from app.core.permissions import get_role_display_name
+
+    user_roles = list(obj.user.roles or []) if obj.user else []
     return Employee(
         id=obj.id,
         code=obj.code,
@@ -97,6 +100,8 @@ def _to_response(obj) -> Employee:
         account_username=obj.user.username if obj.user else None,
         account_user_id=obj.user.id if obj.user else None,
         account_is_active=bool(obj.user.is_active) if obj.user else None,
+        account_role_ids=[r.id for r in user_roles if r],
+        account_role_names=[get_role_display_name(r.name) for r in user_roles if r and r.name],
     )
 
 
@@ -451,10 +456,17 @@ def list_employees(
 
 POSITION_ROLE_MAP = {
     "Admin": "admin",
+    "Quản trị viên": "admin",
     "Sales Admin": "sales_admin",
+    "Điều phối bán hàng": "sales_admin",
     "Kế toán": "accountant",
     "Thủ kho": "warehouse",
-    "Nhân viên kinh doanh": "staff",
+    "Nhân viên bán hàng": "sales",
+    "NVBH": "sales",
+    "Nhân viên kinh doanh": "sales",
+    "Nhân viên giao hàng": "delivery",
+    "Nhân viên giao nhận": "delivery",
+    "NVGH": "delivery",
 }
 
 
@@ -600,10 +612,15 @@ def setup_or_update_employee_account(
             payload.password,
             getattr(current_user, "distributor_id", None),
         )
-        if payload.is_active is False:
-            employee = crud.get(db, employee_id)
-            if employee and employee.user:
-                update_user(db, employee.user.id, UserUpdate(is_active=False))
+        employee = crud.get(db, employee_id)
+        if employee and employee.user:
+            upd_kwargs: dict = {}
+            if payload.is_active is False:
+                upd_kwargs["is_active"] = False
+            if payload.role_ids is not None and len(payload.role_ids) > 0:
+                upd_kwargs["role_ids"] = payload.role_ids
+            if upd_kwargs:
+                update_user(db, employee.user.id, UserUpdate(**upd_kwargs))
         employee = crud.get(db, employee_id)
         return EmployeeCreated(
             **_to_response(employee).model_dump(),
@@ -611,7 +628,7 @@ def setup_or_update_employee_account(
             initial_password=password,
         )
 
-    # Đã có tài khoản -> cập nhật mật khẩu / trạng thái kích hoạt
+    # Đã có tài khoản -> cập nhật mật khẩu / trạng thái kích hoạt / nhóm phân quyền
     new_password: str | None = None
     if payload.password is not None and payload.password.strip() != "":
         pw = payload.password.strip()
@@ -619,10 +636,10 @@ def setup_or_update_employee_account(
             raise HTTPException(status_code=400, detail="Mật khẩu phải có tối thiểu 6 ký tự.")
         new_password = pw
 
-    if new_password is None and payload.is_active is None:
+    if new_password is None and payload.is_active is None and payload.role_ids is None:
         raise HTTPException(
             status_code=400,
-            detail="Vui lòng nhập mật khẩu mới hoặc chọn thay đổi trạng thái tài khoản.",
+            detail="Vui lòng nhập mật khẩu mới, thay đổi trạng thái hoặc chọn nhóm phân quyền.",
         )
 
     update_user(
@@ -631,6 +648,7 @@ def setup_or_update_employee_account(
         UserUpdate(
             password=new_password,
             is_active=payload.is_active,
+            role_ids=payload.role_ids,
         ),
     )
     employee = crud.get(db, employee_id)

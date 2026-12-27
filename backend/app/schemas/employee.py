@@ -1,6 +1,6 @@
 from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Optional
+from typing import List, Optional
 
 
 class EmployeeBase(BaseModel):
@@ -29,6 +29,7 @@ class EmployeeCreateRequest(EmployeeCreate):
 class EmployeeAccountSetupRequest(BaseModel):
     password: Optional[str] = None
     is_active: Optional[bool] = None
+    role_ids: Optional[List[int]] = None
 
 
 class EmployeeUpdate(BaseModel):
@@ -53,6 +54,8 @@ class Employee(EmployeeBase):
     account_username: Optional[str] = None
     account_user_id: Optional[int] = None
     account_is_active: Optional[bool] = None
+    account_role_ids: List[int] = Field(default_factory=list)
+    account_role_names: List[str] = Field(default_factory=list)
 
 class EmployeeCreated(Employee):
     initial_username: Optional[str] = None

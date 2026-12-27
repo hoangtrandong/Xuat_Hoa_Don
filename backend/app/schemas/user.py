@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 class RoleResponse(BaseModel):
     id: int
     name: str
+    display_name: Optional[str] = None
     description: Optional[str] = None
     distributor_id: Optional[int] = None
     is_system: bool = False

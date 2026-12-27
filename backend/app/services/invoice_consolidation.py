@@ -514,7 +514,20 @@ def consolidate_dms_orders_for_invoicing(
         selectinload(Product.invoice_product),
     )
     if distributor_id is not None:
-        prod_stmt = prod_stmt.where(Product.distributor_id == distributor_id)
+        scoped_prod_ids_subq = (
+            select(ProductCompany.product_id)
+            .join(Company, ProductCompany.company_id == Company.id)
+            .where(Company.distributor_id == distributor_id)
+        )
+        scoped_ip_ids_subq = select(InvoiceProduct.id).where(
+            InvoiceProduct.distributor_id == distributor_id
+        )
+        prod_stmt = prod_stmt.where(
+            or_(
+                Product.id.in_(scoped_prod_ids_subq),
+                Product.invoice_product_id.in_(scoped_ip_ids_subq),
+            )
+        )
     all_products = db.scalars(prod_stmt).all()
     for p in all_products:
         if p.sku:
@@ -579,9 +592,7 @@ def consolidate_dms_orders_for_invoicing(
         .order_by(CqtProductMapping.is_primary.desc(), CqtProductMapping.last_purchased_at.desc().nullslast())
     )
     if distributor_id is not None:
-        cqt_map_stmt = cqt_map_stmt.join(Company, CqtProductMapping.company_id == Company.id).where(
-            Company.distributor_id == distributor_id
-        )
+        cqt_map_stmt = cqt_map_stmt.where(CqtProductMapping.distributor_id == distributor_id)
     cqt_map_rows = db.scalars(cqt_map_stmt).all()
     cqt_primary_company_by_sku: dict[str, Company] = {}
     cqt_ip_by_sku: dict[str, InvoiceProduct] = {}

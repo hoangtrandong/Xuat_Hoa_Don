@@ -462,6 +462,131 @@ def _parse_invoice_datetime(value: Any) -> datetime | None:
         return None
 
 
+def _format_gdt_json_vat_rate(raw_ltsuat: Any, raw_tsuat: Any) -> str:
+    """Chuẩn hóa thuế suất từ JSON /detail của Cổng Tổng cục Thuế."""
+    if raw_ltsuat is not None and str(raw_ltsuat).strip():
+        return str(raw_ltsuat).strip()
+    if raw_tsuat is None or str(raw_tsuat).strip() == "":
+        return ""
+    text = str(raw_tsuat).strip()
+    try:
+        num = float(text)
+        if num == -1:
+            return "KCT"
+        if num == -2:
+            return "KKKNT"
+        if num >= 0:
+            return f"{int(num) if num.is_integer() else num}%"
+    except ValueError:
+        pass
+    return text
+
+
+def _parse_gdt_invoice_detail_json(data: dict[str, Any]) -> dict[str, Any]:
+    """Bóc tách chi tiết Hóa đơn điện tử từ JSON API /detail của Cổng Tổng cục Thuế."""
+    raw_items = data.get("hdhhdvu")
+    if not isinstance(raw_items, list):
+        raw_items = []
+    items: list[dict[str, Any]] = []
+    for idx, it in enumerate(raw_items, start=1):
+        if not isinstance(it, dict):
+            continue
+        stt_raw = it.get("stt")
+        try:
+            line_no = int(stt_raw) if stt_raw is not None and str(stt_raw).strip() != "" else idx
+        except (ValueError, TypeError):
+            line_no = idx
+        tchat_raw = it.get("tchat")
+        try:
+            item_nature = int(tchat_raw) if tchat_raw is not None and str(tchat_raw).strip() != "" else 1
+        except (ValueError, TypeError):
+            item_nature = 1
+        ma = str(it.get("mhhdvu") or it.get("mhdon") or it.get("ma") or "").strip()
+        ten = str(it.get("ten") or it.get("thhdvu") or "").strip()
+        dvt = str(it.get("dvtinh") or "").strip()
+        sl = _safe_float(it.get("sluong"))
+        dg = _safe_float(it.get("dgia"))
+        ck = _safe_float(it.get("stckhau"))
+        tt = _safe_float(it.get("thtien"))
+        tsuat = _format_gdt_json_vat_rate(it.get("ltsuat"), it.get("tsuat"))
+        items.append(
+            {
+                "line_number": line_no,
+                "item_nature": item_nature,
+                "product_code": ma,
+                "product_name": ten,
+                "unit_name": dvt,
+                "quantity": sl,
+                "unit_price": dg,
+                "discount_amount": ck,
+                "amount_before_tax": tt,
+                "vat_rate": tsuat,
+            }
+        )
+
+    return {
+        "invoice_number": str(data.get("shdon") or "").strip(),
+        "invoice_symbol": str(data.get("khhdon") or "").strip(),
+        "invoice_date_str": str(data.get("tdlap") or "").strip(),
+        "invoice_template": str(data.get("khmshdon") or "").strip(),
+        "currency": str(data.get("dvtte") or "VND").strip(),
+        "seller_tax_code": str(data.get("nbmst") or "").strip(),
+        "seller_name": str(data.get("nbten") or "").strip(),
+        "seller_address": str(data.get("nbdchi") or "").strip(),
+        "buyer_tax_code": str(data.get("nmmst") or "").strip(),
+        "buyer_name": str(data.get("nmten") or "").strip(),
+        "replaced_invoice_number": str(data.get("shdclquan") or "").strip(),
+        "replaced_invoice_date": str(data.get("nlhdclquan") or "").strip(),
+        "amount_before_tax": _safe_float(data.get("tgtcthue")),
+        "tax_amount": _safe_float(data.get("tgtthue")),
+        "total_amount": _safe_float(data.get("tgtttbso")),
+        "items": items,
+    }
+
+
+def _fetch_gdt_invoice_detail_json(
+    client: httpx.Client,
+    bearer_token: str,
+    nbmst: str,
+    khhdon: str,
+    shdon: str,
+    khmshdon: str,
+    is_mtt: bool,
+) -> dict[str, Any] | None:
+    """Fallback gọi API /detail (JSON) của Cổng Thuế khi /export-xml không trả về gói ZIP/XML."""
+    if not (nbmst and khhdon and shdon and khmshdon):
+        return None
+
+    prefixes = ("sco-query", "query") if is_mtt else ("query", "sco-query")
+    detail_action = "Xem%20chi%20ti%E1%BA%BFt%20(h%C3%B3a%20%C4%91%C6%A1n%20mua%20v%C3%A0o)"
+    for prefix in prefixes:
+        detail_url = (
+            f"{GDT_BASE_URL}/api/{prefix}/invoices/detail"
+            f"?nbmst={nbmst}&khhdon={khhdon}&shdon={shdon}&khmshdon={khmshdon}"
+        )
+        headers = {
+            **DEFAULT_HEADERS,
+            "Authorization": bearer_token,
+            "request-id": str(uuid.uuid4()),
+            "Action": detail_action,
+            "End-Point": "/tra-cuu/tra-cuu-hoa-don",
+            "Referer": f"{GDT_BASE_URL}/tra-cuu/tra-cuu-hoa-don",
+        }
+        try:
+            resp = _gdt_get(client, detail_url, headers=headers)
+        except Exception:
+            continue
+        if resp.status_code != 200 or not resp.content:
+            continue
+        try:
+            data = resp.json()
+        except Exception:
+            continue
+        if isinstance(data, dict) and (data.get("hdhhdvu") or data.get("shdon")):
+            return _parse_gdt_invoice_detail_json(data)
+    return None
+
+
 def _download_and_extract_invoice_zip(
     client: httpx.Client,
     bearer_token: str,
@@ -471,45 +596,53 @@ def _download_and_extract_invoice_zip(
     khmshdon: str,
     is_mtt: bool,
 ) -> tuple[str | None, str | None]:
-    """Tải file ZIP từ endpoint /export-xml của CQT và giải nén file .xml và .html trong bộ nhớ."""
+    """Tải file ZIP từ endpoint /export-xml của CQT (hỗ trợ cả query & sco-query MTT) và giải nén .xml/.html."""
     if not (nbmst and khhdon and shdon and khmshdon):
         return None, None
 
-    base_url = f"{GDT_BASE_URL}/api/query/invoices"
     export_action = "Xu%E1%BA%A5t%20xml%20(h%C3%B3a%20%C4%91%C6%A1n%20mua%20v%C3%A0o)"
-    xml_url = f"{base_url}/export-xml?nbmst={nbmst}&khhdon={khhdon}&shdon={shdon}&khmshdon={khmshdon}"
-    headers = {
-        **DEFAULT_HEADERS,
-        "Authorization": bearer_token,
-        "request-id": str(uuid.uuid4()),
-        "Action": export_action,
-        "End-Point": "/tra-cuu/tra-cuu-hoa-don",
-        "Referer": f"{GDT_BASE_URL}/tra-cuu/tra-cuu-hoa-don",
-    }
+    prefixes = ("sco-query", "query") if is_mtt else ("query", "sco-query")
 
-    resp = _gdt_get(client, xml_url, headers=headers)
-    if resp.status_code != 200 or not resp.content:
-        return None, None
+    for prefix in prefixes:
+        xml_url = (
+            f"{GDT_BASE_URL}/api/{prefix}/invoices/export-xml"
+            f"?nbmst={nbmst}&khhdon={khhdon}&shdon={shdon}&khmshdon={khmshdon}"
+        )
+        headers = {
+            **DEFAULT_HEADERS,
+            "Authorization": bearer_token,
+            "request-id": str(uuid.uuid4()),
+            "Action": export_action,
+            "End-Point": "/tra-cuu/tra-cuu-hoa-don",
+            "Referer": f"{GDT_BASE_URL}/tra-cuu/tra-cuu-hoa-don",
+        }
+        try:
+            resp = _gdt_get(client, xml_url, headers=headers)
+        except Exception:
+            continue
+        if resp.status_code != 200 or not resp.content:
+            continue
 
-    buf = resp.content
-    # Kiểm tra magic number PK\x03\x04 của file ZIP
-    is_zip = len(buf) >= 4 and buf[0] == 0x50 and buf[1] == 0x4B and buf[2] == 0x03 and buf[3] == 0x04
-    if is_zip:
-        xml_text: str | None = None
-        html_text: str | None = None
-        with zipfile.ZipFile(BytesIO(buf)) as zf:
-            for name in zf.namelist():
-                lower = name.lower()
-                if lower.endswith(".xml") and xml_text is None:
-                    xml_text = zf.read(name).decode("utf-8-sig", errors="replace")
-                elif lower.endswith(".html") and html_text is None:
-                    html_text = zf.read(name).decode("utf-8-sig", errors="replace")
-        return xml_text, html_text
+        buf = resp.content
+        # Kiểm tra magic number PK\x03\x04 của file ZIP
+        is_zip = len(buf) >= 4 and buf[0] == 0x50 and buf[1] == 0x4B and buf[2] == 0x03 and buf[3] == 0x04
+        if is_zip:
+            xml_text: str | None = None
+            html_text: str | None = None
+            with zipfile.ZipFile(BytesIO(buf)) as zf:
+                for name in zf.namelist():
+                    lower = name.lower()
+                    if lower.endswith(".xml") and xml_text is None:
+                        xml_text = zf.read(name).decode("utf-8-sig", errors="replace")
+                    elif lower.endswith(".html") and html_text is None:
+                        html_text = zf.read(name).decode("utf-8-sig", errors="replace")
+            if xml_text or html_text:
+                return xml_text, html_text
 
-    # Trường hợp trả về XML trực tiếp
-    text = buf.decode("utf-8-sig", errors="replace")
-    if text.lstrip().startswith("<"):
-        return text, None
+        # Trường hợp trả về XML trực tiếp
+        text = buf.decode("utf-8-sig", errors="replace")
+        if text.lstrip().startswith("<"):
+            return text, None
     return None, None
 
 
@@ -814,13 +947,22 @@ def sync_gdt_purchase_invoices(
             if existing.id and existing.id not in saved_invoice_ids:
                 saved_invoice_ids.append(existing.id)
 
-        def download_job(params: dict[str, Any]) -> tuple[str | None, str | None]:
+        def download_job(params: dict[str, Any]) -> tuple[str | None, str | None, dict[str, Any] | None]:
             with httpx.Client(timeout=30.0, follow_redirects=True) as download_client:
-                return _download_and_extract_invoice_zip(
+                xml_t, html_t = _download_and_extract_invoice_zip(
                     client=download_client,
                     bearer_token=norm_token,
                     **params,
                 )
+                if xml_t:
+                    return xml_t, html_t, None
+                # Fallback tự động sang API /detail (JSON) khi CQT không trả về gói ZIP/XML
+                detail_parsed = _fetch_gdt_invoice_detail_json(
+                    client=download_client,
+                    bearer_token=norm_token,
+                    **params,
+                )
+                return None, html_t, detail_parsed
 
         if xml_download_jobs:
             if progress_callback:
@@ -847,56 +989,69 @@ def sync_gdt_purchase_invoices(
                         })
                     existing = futures[future]
                     try:
-                        xml_text, html_text = future.result()
+                        xml_text, html_text, detail_parsed = future.result()
                     except Exception as exc:
                         warnings.append(
-                            f"HĐ {existing.invoice_number}: không tải được XML ({exc})"
+                            f"HĐ {existing.invoice_number}: không tải được chi tiết từ CQT ({exc})"
                         )
                         continue
-                    if not xml_text:
-                        continue
-                    existing.xml_content = xml_text
-                    existing.html_content = html_text
-                    existing.xml_downloaded = True
-                    parsed_xml = parse_gdt_invoice_xml(xml_text)
-                    if parsed_xml.get("seller_name"):
-                        existing.seller_name = parsed_xml["seller_name"]
-                    if parsed_xml.get("seller_address"):
-                        existing.seller_address = parsed_xml["seller_address"]
-                    if parsed_xml.get("buyer_tax_code"):
-                        existing.buyer_tax_code = parsed_xml["buyer_tax_code"]
-                    if parsed_xml.get("buyer_name"):
-                        existing.buyer_name = parsed_xml["buyer_name"]
-                    if parsed_xml.get("replaced_invoice_number"):
-                        existing.replaced_invoice_number = parsed_xml["replaced_invoice_number"]
-                    if parsed_xml.get("replaced_invoice_date"):
-                        existing.replaced_invoice_date = parsed_xml["replaced_invoice_date"]
-                    if parsed_xml.get("amount_before_tax", 0) > 0:
-                        existing.amount_before_tax = parsed_xml["amount_before_tax"]
-                    if parsed_xml.get("tax_amount", 0) > 0:
-                        existing.tax_amount = parsed_xml["tax_amount"]
-                    if parsed_xml.get("total_amount", 0) > 0:
-                        existing.total_amount = parsed_xml["total_amount"]
 
-                    existing.items.clear()
-                    db.flush()
-                    for item_dict in parsed_xml.get("items", []):
-                        db.add(
-                            PurchaseInvoiceItem(
-                                purchase_invoice_id=existing.id,
-                                line_number=item_dict["line_number"],
-                                item_nature=item_dict.get("item_nature", 1),
-                                product_code=item_dict["product_code"] or None,
-                                product_name=item_dict["product_name"] or "(Không tên)",
-                                unit_name=item_dict["unit_name"] or None,
-                                quantity=item_dict["quantity"],
-                                unit_price=item_dict["unit_price"],
-                                discount_amount=item_dict["discount_amount"],
-                                amount_before_tax=item_dict["amount_before_tax"],
-                                vat_rate=item_dict["vat_rate"] or None,
-                            )
+                    parsed_data: dict[str, Any] | None = None
+                    if xml_text:
+                        existing.xml_content = xml_text
+                        existing.html_content = html_text
+                        existing.xml_downloaded = True
+                        parsed_data = parse_gdt_invoice_xml(xml_text)
+                    elif detail_parsed is not None:
+                        if html_text and not existing.html_content:
+                            existing.html_content = html_text
+                        parsed_data = detail_parsed
+                    else:
+                        warnings.append(
+                            f"HĐ {existing.invoice_symbol}-{existing.invoice_number}: Cổng Thuế không trả về gói XML lẫn chi tiết JSON."
                         )
-                    xml_extracted_count += 1
+                        continue
+
+                    if parsed_data.get("seller_name"):
+                        existing.seller_name = parsed_data["seller_name"]
+                    if parsed_data.get("seller_address"):
+                        existing.seller_address = parsed_data["seller_address"]
+                    if parsed_data.get("buyer_tax_code"):
+                        existing.buyer_tax_code = parsed_data["buyer_tax_code"]
+                    if parsed_data.get("buyer_name"):
+                        existing.buyer_name = parsed_data["buyer_name"]
+                    if parsed_data.get("replaced_invoice_number"):
+                        existing.replaced_invoice_number = parsed_data["replaced_invoice_number"]
+                    if parsed_data.get("replaced_invoice_date"):
+                        existing.replaced_invoice_date = parsed_data["replaced_invoice_date"]
+                    if parsed_data.get("amount_before_tax", 0) > 0:
+                        existing.amount_before_tax = parsed_data["amount_before_tax"]
+                    if parsed_data.get("tax_amount", 0) > 0:
+                        existing.tax_amount = parsed_data["tax_amount"]
+                    if parsed_data.get("total_amount", 0) > 0:
+                        existing.total_amount = parsed_data["total_amount"]
+
+                    parsed_items = parsed_data.get("items", [])
+                    if parsed_items or xml_text:
+                        existing.items.clear()
+                        db.flush()
+                        for item_dict in parsed_items:
+                            db.add(
+                                PurchaseInvoiceItem(
+                                    purchase_invoice_id=existing.id,
+                                    line_number=item_dict["line_number"],
+                                    item_nature=item_dict.get("item_nature", 1),
+                                    product_code=item_dict["product_code"] or None,
+                                    product_name=item_dict["product_name"] or "(Không tên)",
+                                    unit_name=item_dict["unit_name"] or None,
+                                    quantity=item_dict["quantity"],
+                                    unit_price=item_dict["unit_price"],
+                                    discount_amount=item_dict["discount_amount"],
+                                    amount_before_tax=item_dict["amount_before_tax"],
+                                    vat_rate=item_dict["vat_rate"] or None,
+                                )
+                            )
+                        xml_extracted_count += 1
 
     cred = db.scalar(
         select(TaxAuthorityCredential).where(

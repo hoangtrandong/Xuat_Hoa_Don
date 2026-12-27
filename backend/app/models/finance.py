@@ -300,3 +300,39 @@ class PaymentAllocation(Base):
     @property
     def employee_name(self) -> str | None:
         return self.employee.name if self.employee else (self.order.employee_name if self.order else None)
+
+
+class VarianceDebtSettlement(Base):
+    """Chứng từ Kết chuyển giá trị Âm–Dương sang Công nợ tiền Nhân viên (chuẩn ERP On-Account Settlement)."""
+
+    __tablename__ = "variance_debt_settlements"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("distributors.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    settlement_code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    document_date: Mapped[date] = mapped_column(Date, index=True)
+    source_staff_label: Mapped[str] = mapped_column(String(200), index=True)
+    target_employee_id: Mapped[int] = mapped_column(
+        ForeignKey("employees.id", ondelete="RESTRICT"), index=True
+    )
+    target_employee_code: Mapped[str] = mapped_column(String(40))
+    target_employee_name: Mapped[str] = mapped_column(String(160))
+    # TO_EMPLOYEE_DEBT: tăng công nợ tiền NV (+amount trên DebtLedger, giảm số dư Dương trên Sổ Âm–Dương)
+    # FROM_EMPLOYEE_DEBT: giảm công nợ tiền NV (-amount trên DebtLedger, bù số dư Âm trên Sổ Âm–Dương)
+    direction: Mapped[str] = mapped_column(String(30), default="TO_EMPLOYEE_DEBT")
+    amount: Mapped[float] = mapped_column(Numeric(14, 2))
+    reason: Mapped[str] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(String(20), default="POSTED", index=True)  # POSTED | REVERSED
+    debt_ledger_entry_id: Mapped[int | None] = mapped_column(
+        ForeignKey("debt_ledger_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    reversal_ledger_entry_id: Mapped[int | None] = mapped_column(
+        ForeignKey("debt_ledger_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    created_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    reversed_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    reversal_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)

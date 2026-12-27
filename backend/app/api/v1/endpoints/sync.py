@@ -6218,6 +6218,54 @@ def get_vinamilk_order_variance_summary(
         sb["net_variance_qty"] = round(sb["net_variance_qty"] + qty, 4)
         sb["net_variance_amount"] = round(sb["net_variance_amount"] + amt, 2)
 
+    # Nạp các chứng từ kết chuyển On-Account (variance_debt_settlements) để đối chiếu tài chính
+    from app.models.finance import VarianceDebtSettlement
+
+    settled_by_staff: dict[str, float] = {}
+    settlements_out: list[dict[str, Any]] = []
+    total_settled_amount = 0.0
+    try:
+        user_dist_id = getattr(current_user, "distributor_id", None)
+        settle_stmt = select(VarianceDebtSettlement).order_by(
+            VarianceDebtSettlement.document_date.desc(),
+            VarianceDebtSettlement.id.desc(),
+        )
+        if user_dist_id is not None:
+            settle_stmt = settle_stmt.where(
+                (VarianceDebtSettlement.distributor_id == user_dist_id)
+                | (VarianceDebtSettlement.distributor_id.is_(None))
+            )
+        settle_rows = db.scalars(settle_stmt.limit(200)).all()
+        for sr in settle_rows:
+            signed_amt = float(sr.amount or 0) if sr.direction == "TO_EMPLOYEE_DEBT" else -float(sr.amount or 0)
+            if sr.status == "POSTED":
+                key_staff = (sr.source_staff_label or "").strip().lower()
+                settled_by_staff[key_staff] = round(settled_by_staff.get(key_staff, 0.0) + signed_amt, 2)
+                total_settled_amount = round(total_settled_amount + signed_amt, 2)
+            settlements_out.append(
+                {
+                    "id": sr.id,
+                    "settlement_code": sr.settlement_code,
+                    "document_date": sr.document_date.isoformat() if sr.document_date else "",
+                    "source_staff_label": sr.source_staff_label,
+                    "target_employee_id": sr.target_employee_id,
+                    "target_employee_code": sr.target_employee_code,
+                    "target_employee_name": sr.target_employee_name,
+                    "direction": sr.direction,
+                    "amount": float(sr.amount or 0),
+                    "signed_amount": round(signed_amt, 2),
+                    "reason": sr.reason,
+                    "status": sr.status,
+                    "created_by": sr.created_by or "",
+                    "created_at": sr.created_at.isoformat() if sr.created_at else None,
+                    "reversed_by": sr.reversed_by or "",
+                    "reversed_at": sr.reversed_at.isoformat() if sr.reversed_at else None,
+                    "reversal_reason": sr.reversal_reason or "",
+                }
+            )
+    except Exception:
+        settlements_out = []
+
     employees_out: list[dict[str, Any]] = []
     for eb in emp_map.values():
         skus_list = sorted(eb.pop("_skus").values(), key=lambda x: abs(x["net_variance_qty"]), reverse=True)
@@ -6225,6 +6273,9 @@ def get_vinamilk_order_variance_summary(
         eb["order_count"] = len(order_nums)
         eb["order_numbers"] = order_nums
         eb["skus"] = skus_list
+        emp_settled = settled_by_staff.get(eb["employee_username"].strip().lower(), 0.0)
+        eb["settled_to_debt_amount"] = emp_settled
+        eb["remaining_variance_amount"] = round(eb["net_variance_amount"] - emp_settled, 2)
         employees_out.append(eb)
 
     employees_out.sort(key=lambda x: abs(x["net_variance_qty"]), reverse=True)
@@ -6232,7 +6283,218 @@ def get_vinamilk_order_variance_summary(
         "total_variance_orders": len(order_set),
         "total_net_variance_qty": total_qty,
         "total_net_variance_amount": total_amount,
+        "total_settled_amount": round(total_settled_amount, 2),
+        "total_remaining_variance_amount": round(total_amount - total_settled_amount, 2),
         "employees": employees_out,
+        "settlements": settlements_out,
+    }
+
+
+class VarianceDebtSettlementCreateIn(BaseModel):
+    source_staff_label: str = Field(..., min_length=1, max_length=200)
+    target_employee_id: int | None = None
+    target_employee_code: str | None = Field(default=None, max_length=40)
+    direction: str = Field(default="TO_EMPLOYEE_DEBT", description="TO_EMPLOYEE_DEBT | FROM_EMPLOYEE_DEBT")
+    amount: float = Field(..., gt=0)
+    document_date: date | None = None
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
+class VarianceDebtSettlementReverseIn(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=300)
+
+
+@router.post("/vinamilk-orders/variance-settlements", status_code=201)
+def create_variance_debt_settlement(
+    payload: VarianceDebtSettlementCreateIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Lập chứng từ Kết chuyển tiền từ Sổ Âm–Dương sang Công nợ Nhân viên (chuẩn ERP Immutable Double-Entry)."""
+    from app.core.auth import is_admin_or_accountant_user
+    from app.models.finance import DebtLedgerEntry, VarianceDebtSettlement
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    if not is_admin_or_accountant_user(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Quản trị viên hoặc Kế toán mới được lập chứng từ kết chuyển công nợ Âm–Dương.",
+        )
+
+    direction = (payload.direction or "TO_EMPLOYEE_DEBT").strip().upper()
+    if direction not in ("TO_EMPLOYEE_DEBT", "FROM_EMPLOYEE_DEBT"):
+        raise HTTPException(
+            status_code=400,
+            detail="Chiều kết chuyển không hợp lệ (TO_EMPLOYEE_DEBT hoặc FROM_EMPLOYEE_DEBT).",
+        )
+
+    emp: Employee | None = None
+    if payload.target_employee_id:
+        emp = db.get(Employee, payload.target_employee_id)
+    elif payload.target_employee_code:
+        emp = db.scalar(
+            select(Employee).where(
+                func.upper(func.trim(Employee.code)) == payload.target_employee_code.strip().upper()
+            )
+        )
+    if emp is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy nhân viên nhận công nợ.")
+
+    doc_date = payload.document_date or date.today()
+    doc_dt = datetime.combine(doc_date, datetime.min.time())
+    dist_id = emp.distributor_id if emp.distributor_id is not None else getattr(current_user, "distributor_id", None)
+    ensure_period_not_locked(
+        db,
+        doc_dt,
+        distributor_id=dist_id,
+        action_label="kết chuyển công nợ Âm–Dương sang nhân viên",
+    )
+
+    # Sinh mã chứng từ duy nhất CNAD-YYMMDD-###
+    prefix = f"CNAD-{doc_date.strftime('%y%m%d')}-"
+    existing_codes = db.scalars(
+        select(VarianceDebtSettlement.settlement_code).where(
+            VarianceDebtSettlement.settlement_code.like(f"{prefix}%")
+        )
+    ).all()
+    max_seq = 0
+    for c in existing_codes:
+        tail = (c or "")[len(prefix):]
+        if tail.isdigit():
+            max_seq = max(max_seq, int(tail))
+    settlement_code = f"{prefix}{max_seq + 1:03d}"
+
+    amt = round(float(payload.amount), 2)
+    ledger_amount = amt if direction == "TO_EMPLOYEE_DEBT" else -amt
+    now = datetime.utcnow()
+
+    settlement = VarianceDebtSettlement(
+        distributor_id=dist_id,
+        settlement_code=settlement_code,
+        document_date=doc_date,
+        source_staff_label=payload.source_staff_label.strip(),
+        target_employee_id=emp.id,
+        target_employee_code=emp.code,
+        target_employee_name=emp.name,
+        direction=direction,
+        amount=amt,
+        reason=payload.reason.strip(),
+        status="POSTED",
+        created_by=current_user.username,
+        created_at=now,
+    )
+    db.add(settlement)
+    db.flush()
+
+    dir_note = "Tăng nợ NV từ Sổ Âm–Dương" if direction == "TO_EMPLOYEE_DEBT" else "Giảm nợ NV từ Sổ Âm–Dương"
+    ledger_entry = DebtLedgerEntry(
+        distributor_id=dist_id,
+        party_type="EMPLOYEE",
+        party_id=emp.id,
+        entry_type="ADJUSTMENT",
+        amount=ledger_amount,
+        source_type="VARIANCE_SETTLEMENT",
+        source_id=settlement.id,
+        source_code=settlement_code,
+        document_date=doc_dt,
+        note=f"[{settlement_code}] {dir_note} ({payload.source_staff_label.strip()}): {payload.reason.strip()}"[:255],
+        created_by=current_user.username,
+        created_at=now,
+    )
+    db.add(ledger_entry)
+    db.flush()
+    settlement.debt_ledger_entry_id = ledger_entry.id
+    db.commit()
+    db.refresh(settlement)
+
+    # Tính công nợ hiện tại của NV sau khi ghi sổ để báo cảnh báo hạn mức nếu vượt
+    current_debt = float(
+        db.scalar(
+            select(func.coalesce(func.sum(DebtLedgerEntry.amount), 0)).where(
+                DebtLedgerEntry.party_type == "EMPLOYEE",
+                DebtLedgerEntry.party_id == emp.id,
+            )
+        )
+        or 0.0
+    )
+    debt_limit = float(emp.debt_limit if emp.debt_limit is not None else 500_000_000.0)
+    return {
+        "id": settlement.id,
+        "settlement_code": settlement.settlement_code,
+        "target_employee_code": emp.code,
+        "target_employee_name": emp.name,
+        "direction": direction,
+        "amount": amt,
+        "current_employee_debt": round(current_debt, 2),
+        "debt_limit": round(debt_limit, 2),
+        "over_debt_limit": current_debt > debt_limit,
+        "message": f"Đã lập chứng từ {settlement_code}: chuyển {amt:,.0f} đ ({dir_note}) cho {emp.code} - {emp.name}.",
+    }
+
+
+@router.post("/vinamilk-orders/variance-settlements/{settlement_id}/reverse")
+def reverse_variance_debt_settlement(
+    settlement_id: int,
+    payload: VarianceDebtSettlementReverseIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Đảo bút toán (Reversal) chứng từ kết chuyển công nợ Âm–Dương — bất biến, không xóa cứng."""
+    from app.core.auth import is_admin_or_accountant_user
+    from app.models.finance import DebtLedgerEntry, VarianceDebtSettlement
+    from app.services.accounting_period_service import ensure_period_not_locked
+
+    if not is_admin_or_accountant_user(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Quản trị viên hoặc Kế toán mới được đảo bút toán kết chuyển công nợ.",
+        )
+
+    settlement = db.get(VarianceDebtSettlement, settlement_id)
+    if settlement is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy chứng từ kết chuyển công nợ.")
+    if settlement.status == "REVERSED":
+        raise HTTPException(status_code=400, detail=f"Chứng từ {settlement.settlement_code} đã được đảo trước đó.")
+
+    ensure_period_not_locked(
+        db,
+        datetime.combine(settlement.document_date, datetime.min.time()),
+        distributor_id=settlement.distributor_id,
+        action_label="đảo bút toán kết chuyển công nợ Âm–Dương",
+    )
+
+    amt = round(float(settlement.amount), 2)
+    reversal_amount = -amt if settlement.direction == "TO_EMPLOYEE_DEBT" else amt
+    now = datetime.utcnow()
+
+    rev_entry = DebtLedgerEntry(
+        distributor_id=settlement.distributor_id,
+        party_type="EMPLOYEE",
+        party_id=settlement.target_employee_id,
+        entry_type="REVERSAL",
+        amount=reversal_amount,
+        source_type="VARIANCE_SETTLEMENT",
+        source_id=settlement.id,
+        source_code=f"REV-{settlement.settlement_code}",
+        document_date=now,
+        note=f"[ĐẢO {settlement.settlement_code}] {payload.reason.strip()}"[:255],
+        created_by=current_user.username,
+        created_at=now,
+    )
+    db.add(rev_entry)
+    db.flush()
+
+    settlement.status = "REVERSED"
+    settlement.reversal_ledger_entry_id = rev_entry.id
+    settlement.reversed_by = current_user.username
+    settlement.reversed_at = now
+    settlement.reversal_reason = payload.reason.strip()
+    db.commit()
+
+    return {
+        "reversed": True,
+        "settlement_code": settlement.settlement_code,
+        "message": f"Đã đảo bút toán chứng từ {settlement.settlement_code} và khôi phục số dư trên Sổ Âm–Dương.",
     }
 
 

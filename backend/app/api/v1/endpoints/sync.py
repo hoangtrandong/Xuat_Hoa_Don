@@ -6723,22 +6723,69 @@ def _build_manual_order_snapshots(
     distributor_code: str | None = None,
 ) -> tuple[list[VinamilkOrderSnapshot], dict[str, Any]]:
     actor = (performed_by or "").strip() or "Hệ thống"
+    effective_dist_id: int | None = None
+    norm_dist_code = (distributor_code or "").strip().upper()
+    if norm_dist_code:
+        effective_dist_id = db.scalar(
+            select(Distributor.id).where(func.upper(func.trim(Distributor.code)) == norm_dist_code)
+        )
+    if effective_dist_id is None:
+        from app.core.auth import get_request_distributor_id_header
+        effective_dist_id = get_request_distributor_id_header()
+        if effective_dist_id is not None and not norm_dist_code:
+            resolved_code = db.scalar(select(Distributor.code).where(Distributor.id == effective_dist_id))
+            if resolved_code:
+                distributor_code = str(resolved_code).strip().upper()
+                norm_dist_code = distributor_code
+
     cust_code = (payload.customer_code or "").strip()
-    customer = db.scalar(select(Customer).where(Customer.code == cust_code)) if cust_code else None
+    customer = None
+    if cust_code:
+        cust_stmt = select(Customer).where(Customer.code == cust_code)
+        if effective_dist_id is not None:
+            customer = db.scalar(cust_stmt.where(Customer.distributor_id == effective_dist_id))
+        if customer is None:
+            customer = db.scalar(cust_stmt)
     if customer is None:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy khách hàng {cust_code}.")
 
     codes = [line.product_code.strip().upper() for line in payload.lines]
     if len(set(codes)) != len(codes):
         raise HTTPException(status_code=400, detail="Mỗi sản phẩm chỉ được xuất hiện một lần trong đơn.")
-    products = {
-        p.sku.strip().upper(): p
-        for p in db.scalars(
+    dp_stmt = select(DistributorProduct).where(
+        func.upper(func.trim(DistributorProduct.distributor_sku)).in_(codes)
+    )
+    if effective_dist_id is not None:
+        dp_stmt = dp_stmt.where(DistributorProduct.distributor_id == effective_dist_id)
+    dp_rows = db.scalars(dp_stmt.order_by(DistributorProduct.id.asc())).all()
+    if not dp_rows and effective_dist_id is not None:
+        dp_rows = db.scalars(
             select(DistributorProduct)
-            .where(func.upper(DistributorProduct.distributor_sku).in_(codes))
+            .where(func.upper(func.trim(DistributorProduct.distributor_sku)).in_(codes))
             .order_by(DistributorProduct.id.asc())
         ).all()
-    }
+    products: dict[str, DistributorProduct] = {}
+    for p in dp_rows:
+        k = (p.sku or "").strip().upper()
+        if not k:
+            continue
+        existing_p = products.get(k)
+        if existing_p is None:
+            products[k] = p
+        else:
+            # Ưu tiên bản ghi đã đăng ký quy cách (boxes_per_carton > 1), đang active, có giá bán
+            p_score = (
+                1 if int(p.boxes_per_carton or 0) > 1 else 0,
+                1 if (p.status or "").strip().lower() == "active" else 0,
+                1 if float(p.unit_price or 0) > 0 else 0,
+            )
+            e_score = (
+                1 if int(existing_p.boxes_per_carton or 0) > 1 else 0,
+                1 if (existing_p.status or "").strip().lower() == "active" else 0,
+                1 if float(existing_p.unit_price or 0) > 0 else 0,
+            )
+            if p_score > e_score:
+                products[k] = p
     missing = [code for code in codes if code not in products]
     if missing:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy sản phẩm trong Danh sách SKU: {', '.join(missing)}.")
@@ -6777,18 +6824,8 @@ def _build_manual_order_snapshots(
     total_value = 0.0
     snapshots: list[VinamilkOrderSnapshot] = []
 
-    # Nguồn quy cách & ĐVT chuẩn từ bảng distributor_products (Single Source of Truth theo GEMINI.md)
-    line_sku_keys = {line.product_code.strip().upper() for line in payload.lines if line.product_code.strip()}
-    dp_by_sku: dict[str, DistributorProduct] = {}
-    if line_sku_keys:
-        for dp in db.scalars(
-            select(DistributorProduct).where(
-                func.upper(func.trim(DistributorProduct.distributor_sku)).in_(line_sku_keys)
-            )
-        ).all():
-            k = (dp.distributor_sku or "").strip().upper()
-            if k and k not in dp_by_sku:
-                dp_by_sku[k] = dp
+    # Nguồn quy cách & ĐVT chuẩn từ bảng distributor_products đã lọc theo đúng NPP
+    dp_by_sku = products
 
     for line_idx, line in enumerate(payload.lines, start=1):
         sku_upper = line.product_code.strip().upper()

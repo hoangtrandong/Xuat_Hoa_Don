@@ -570,6 +570,23 @@ def _format_qty_value(value: float) -> int | float:
     return round(value, 2)
 
 
+def _split_request_kind(req: VinamilkOrderSplitRequest) -> str:
+    payload = req.request_payload if isinstance(req.request_payload, dict) else {}
+    return "MERGE" if payload.get("request_kind") == "MERGE" else "SPLIT"
+
+
+def _split_request_order_numbers(req: VinamilkOrderSplitRequest) -> list[str]:
+    """Các số đơn bị khóa bởi yêu cầu chờ duyệt (đơn tách: 1 đơn nguồn; đơn gộp: toàn bộ đơn nguồn)."""
+    if _split_request_kind(req) == "MERGE":
+        payload = req.request_payload or {}
+        nums = payload.get("source_order_numbers") or payload.get("order_numbers") or []
+        cleaned = [str(n).strip() for n in nums if str(n).strip()]
+        if cleaned:
+            return cleaned
+    src = (req.source_order_number or "").strip()
+    return [src] if src else []
+
+
 def _check_orders_available_for_split_merge(
     db: Session,
     order_numbers: list[str],
@@ -598,6 +615,14 @@ def _check_orders_available_for_split_merge(
     if ignore_split_request_id is not None:
         pending_stmt = pending_stmt.where(VinamilkOrderSplitRequest.id != ignore_split_request_id)
     pending_orders = list(dict.fromkeys(db.scalars(pending_stmt).all()))
+    wanted = set(order_numbers)
+    merge_stmt = select(VinamilkOrderSplitRequest).where(VinamilkOrderSplitRequest.status == "PENDING")
+    if ignore_split_request_id is not None:
+        merge_stmt = merge_stmt.where(VinamilkOrderSplitRequest.id != ignore_split_request_id)
+    for pending_req in db.scalars(merge_stmt).all():
+        if _split_request_kind(pending_req) == "MERGE":
+            pending_orders.extend(n for n in _split_request_order_numbers(pending_req) if n in wanted)
+    pending_orders = list(dict.fromkeys(pending_orders))
     if pending_orders:
         raise HTTPException(
             status_code=400,
@@ -1364,6 +1389,7 @@ def _serialize_split_order_request(req: VinamilkOrderSplitRequest) -> dict[str, 
         "rejection_reason": req.rejection_reason,
         "result_order_numbers": req.result_order_numbers or [],
         "preview": preview,
+        "kind": _split_request_kind(req),
     }
 
 
@@ -1382,6 +1408,72 @@ def _create_split_order_request(
         requested_at=datetime.utcnow(),
         request_payload=payload.model_dump(mode="json"),
         preview_data=prepared["preview_data"],
+    )
+    db.add(req_row)
+    db.commit()
+    db.refresh(req_row)
+    return _serialize_split_order_request(req_row)
+
+
+def _create_merge_order_request(
+    db: Session,
+    payload: MergeOrdersRequest,
+    requested_by: str | None = None,
+    is_admin: bool = True,
+) -> dict[str, Any]:
+    actor = (requested_by or "").strip() or "Hệ thống"
+    order_nums = list(dict.fromkeys(
+        n.strip() for n in (payload.source_order_numbers or payload.order_numbers or []) if n and n.strip()
+    ))
+    if len(order_nums) < 2:
+        raise HTTPException(status_code=400, detail="Cần chọn ít nhất 2 đơn hàng để gộp.")
+    rows = db.scalars(
+        select(VinamilkOrderSnapshot).where(
+            VinamilkOrderSnapshot.order_number.in_(order_nums),
+            VinamilkOrderSnapshot.product_code.is_not(None),
+        )
+    ).all()
+    found = {r.order_number for r in rows}
+    missing = [n for n in order_nums if n not in found]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy đơn hàng: {', '.join(missing)}.")
+    _enforce_today_only_for_non_admin(rows, is_admin=is_admin, action_label="gộp đơn")
+    _check_orders_available_for_split_merge(db, order_nums)
+
+    rep_num = (payload.representative_order_number or "").strip()
+    if rep_num not in order_nums:
+        rep_num = order_nums[0]
+    rep_row = next(r for r in rows if r.order_number == rep_num)
+    lines_by_order: dict[str, int] = defaultdict(int)
+    for r in rows:
+        lines_by_order[r.order_number] += 1
+    request_payload = payload.model_dump(mode="json")
+    request_payload.update({"request_kind": "MERGE", "source_order_numbers": order_nums})
+    preview = {
+        "kind": "MERGE",
+        "source_order_number": rep_num,
+        "order_numbers": order_nums,
+        "orders": [
+            {
+                "order_number": n,
+                "customer_code": next((r.customer_code for r in rows if r.order_number == n), None),
+                "customer_name": next((r.customer_name for r in rows if r.order_number == n), None),
+                "line_count": lines_by_order[n],
+            }
+            for n in order_nums
+        ],
+        "customer_code": (payload.customer_code or rep_row.customer_code or "").strip() or None,
+        "customer_name": (payload.customer_name or rep_row.customer_name or "").strip() or None,
+        "staff_code": payload.staff_code,
+        "staff_name": payload.staff_name,
+    }
+    req_row = VinamilkOrderSplitRequest(
+        source_order_number=rep_num,
+        status="PENDING",
+        requested_by=actor,
+        requested_at=datetime.utcnow(),
+        request_payload=request_payload,
+        preview_data=preview,
     )
     db.add(req_row)
     db.commit()
@@ -1409,6 +1501,30 @@ def _approve_split_order_request(
         actor_label = f"{requester} (KT duyệt: {reviewer})"
     else:
         actor_label = reviewer or requester or "Hệ thống"
+
+    if _split_request_kind(req_row) == "MERGE":
+        merge_payload = MergeOrdersRequest.model_validate(
+            {k: v for k, v in (req_row.request_payload or {}).items() if k != "request_kind"}
+        )
+        merge_res = _merge_vinamilk_orders(
+            db,
+            merge_payload,
+            performed_by=actor_label,
+            is_admin=is_admin,
+            ignore_split_request_id=req_row.id,
+        )
+        req_row.status = "APPROVED"
+        req_row.reviewed_by = reviewer
+        req_row.reviewed_at = datetime.utcnow()
+        req_row.result_order_numbers = [merge_res["new_order_number"]]
+        db.commit()
+        db.refresh(req_row)
+        return {
+            **_serialize_split_order_request(req_row),
+            "new_order_numbers": [merge_res["new_order_number"]],
+            "replaced_order_number": ", ".join(merge_res["merged_order_numbers"]),
+            "performed_by": actor_label,
+        }
 
     payload_obj = SplitOrderRequest.model_validate(req_row.request_payload)
     split_res = _split_vinamilk_order(
@@ -1460,6 +1576,7 @@ def _merge_vinamilk_orders(
     payload: MergeOrdersRequest,
     performed_by: str | None = None,
     is_admin: bool = True,
+    ignore_split_request_id: int | None = None,
 ) -> dict[str, Any]:
     actor = (performed_by or "").strip() or "Hệ thống"
     raw_nums = payload.source_order_numbers or payload.order_numbers or []
@@ -1522,7 +1639,7 @@ def _merge_vinamilk_orders(
 
     _enforce_today_only_for_non_admin(source_rows, is_admin=is_admin, action_label="gộp đơn")
 
-    _check_orders_available_for_split_merge(db, order_nums)
+    _check_orders_available_for_split_merge(db, order_nums, ignore_split_request_id=ignore_split_request_id)
 
     rep_order_num = (payload.representative_order_number or "").strip()
     if rep_order_num not in order_nums:
@@ -2746,9 +2863,9 @@ def list_local_vinamilk_orders(
             .order_by(VinamilkOrderSplitRequest.id.desc())
         ).all()
         for req_item in pending_reqs:
-            src_num = (req_item.source_order_number or "").strip()
-            if src_num and src_num not in pending_split_for:
-                pending_split_for[src_num] = req_item
+            for src_num in _split_request_order_numbers(req_item):
+                if src_num not in pending_split_for:
+                    pending_split_for[src_num] = req_item
 
     order_numbers = {
         (row.order_number or "").strip().upper()
@@ -6803,12 +6920,33 @@ def merge_vinamilk_orders(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    for src_num in payload.source_order_numbers:
+    if not _is_approver_user(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Admin hoặc Kế toán được gộp đơn trực tiếp. Vui lòng gửi yêu cầu gộp đơn chờ duyệt.",
+        )
+    for src_num in payload.source_order_numbers or payload.order_numbers:
         _ensure_snapshot_order_in_scope(db, src_num, current_user)
     return _merge_vinamilk_orders(
         db,
         payload,
         performed_by=getattr(current_user, "username", None),
+        is_admin=_is_admin_user(current_user),
+    )
+
+
+@router.post("/vinamilk-orders/merge-requests")
+def create_vinamilk_merge_order_request(
+    payload: MergeOrdersRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    for src_num in payload.source_order_numbers or payload.order_numbers:
+        _ensure_snapshot_order_in_scope(db, src_num, current_user)
+    return _create_merge_order_request(
+        db,
+        payload,
+        requested_by=getattr(current_user, "username", None),
         is_admin=_is_admin_user(current_user),
     )
 

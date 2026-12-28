@@ -275,7 +275,9 @@ type SplitOrderApprovalRequest = {
   reviewed_at: string | null;
   rejection_reason: string | null;
   result_order_numbers: string[];
+  kind?: "SPLIT" | "MERGE";
   preview: {
+    orders?: { order_number: string; customer_code?: string | null; customer_name?: string | null; line_count: number }[];
     source_order_number?: string;
     customer_code?: string;
     customer_name?: string;
@@ -2081,7 +2083,9 @@ return Array.from(map.values());
   async function handleApproveSplitRequest(reqItem: SplitOrderApprovalRequest) {
     if (
       !window.confirm(
-        `Xác nhận DUYỆT tách đơn ${reqItem.source_order_number} (Yêu cầu #${reqItem.id} do ${reqItem.requested_by} tạo)?\nHệ thống sẽ chính thức tạo các đơn tách trên DMS nội bộ.`
+        reqItem.kind === "MERGE"
+          ? `Xác nhận DUYỆT gộp đơn (Yêu cầu #${reqItem.id} do ${reqItem.requested_by} tạo)?\nHệ thống sẽ chính thức gộp các đơn trên DMS nội bộ.`
+          : `Xác nhận DUYỆT tách đơn ${reqItem.source_order_number} (Yêu cầu #${reqItem.id} do ${reqItem.requested_by} tạo)?\nHệ thống sẽ chính thức tạo các đơn tách trên DMS nội bộ.`
       )
     ) {
       return;
@@ -2262,7 +2266,7 @@ return Array.from(map.values());
     setMergeError("");
     setIsSubmittingMerge(true);
     try {
-      const response = await apiFetch(`${API_URL}/sync/vinamilk-orders/merge`, {
+      const response = await apiFetch(`${API_URL}/sync/vinamilk-orders/${effectiveIsAdmin ? "merge" : "merge-requests"}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2277,11 +2281,13 @@ return Array.from(map.values());
         }),
       });
       const result = await response.json() as {
+        id?: number;
         new_order_number?: string;
         merged_order_numbers?: string[];
         detail?: string;
       };
       if (!response.ok) throw new Error(result.detail ?? "Không thể gộp các đơn hàng.");
+      const mergeRequestSent = !effectiveIsAdmin;
       setIsMergeDrawerOpen(false);
       setSelectedMergeOrderNumbers([]);
       setRepresentativeOrderNumber("");
@@ -2289,8 +2295,11 @@ return Array.from(map.values());
       setMergeOverrideStaff(false);
       setMergeDeliveryEmployee("");
       setToast(
-        `Đã gộp ${(result.merged_order_numbers ?? []).join(", ")} thành đơn mới ${result.new_order_number}.`
+        mergeRequestSent
+          ? `Đã gửi yêu cầu gộp đơn (Mã YC #${result.id}) chờ Kế toán xác nhận.`
+          : `Đã gộp ${(result.merged_order_numbers ?? []).join(", ")} thành đơn mới ${result.new_order_number}.`
       );
+      if (mergeRequestSent) void loadSplitApprovalRequests();
       await loadLocalOrders();
     } catch (error) {
       setMergeError(error instanceof Error ? error.message : "Không thể gộp các đơn hàng.");
@@ -5967,6 +5976,8 @@ return Array.from(map.values());
                 const isPending = reqItem.status === "PENDING";
                 const isApproved = reqItem.status === "APPROVED";
                 const isProcessing = processingSplitRequestId === reqItem.id;
+                const isMerge = reqItem.kind === "MERGE";
+                const mergeOrders = Array.isArray(p.orders) ? p.orders : [];
                 return (
                   <div
                     key={reqItem.id}
@@ -5982,7 +5993,7 @@ return Array.from(map.values());
                       <div className="space-y-0.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-sm font-bold text-gray-900">
-                            YC #{reqItem.id} — Đơn gốc: {reqItem.source_order_number}
+                            YC #{reqItem.id} — {isMerge ? `Gộp ${mergeOrders.length} đơn (đại diện: ${reqItem.source_order_number})` : `Đơn gốc: ${reqItem.source_order_number}`}
                           </span>
                           <span
                             className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
@@ -5996,7 +6007,7 @@ return Array.from(map.values());
                             {isPending
                               ? "Chờ Kế toán xác nhận"
                               : isApproved
-                                ? "Đã duyệt & Tách đơn"
+                                ? isMerge ? "Đã duyệt & Gộp đơn" : "Đã duyệt & Tách đơn"
                                 : "Đã từ chối"}
                           </span>
                         </div>
@@ -6041,13 +6052,22 @@ return Array.from(map.values());
                             className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                           >
                             <CheckCircle2 size={14} />
-                            {isProcessing ? "Đang xử lý..." : "Kế toán Xác nhận & Tách đơn"}
+                            {isProcessing ? "Đang xử lý..." : isMerge ? "Kế toán Xác nhận & Gộp đơn" : "Kế toán Xác nhận & Tách đơn"}
                           </button>
                         </div>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-4 rounded-lg bg-gray-100/80 px-3 py-1.5 text-[11px] text-gray-700">
+                    {isMerge && (
+                      <div className="flex flex-wrap gap-2 rounded-lg bg-gray-100/80 px-3 py-1.5 text-[11px] text-gray-700">
+                        {mergeOrders.map((o) => (
+                          <span key={o.order_number} className="rounded border border-gray-300 bg-white px-2 py-0.5">
+                            <strong className="font-mono">{o.order_number}</strong> · {o.customer_name || o.customer_code || "—"} · {o.line_count} dòng
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className={`${isMerge ? "hidden" : "flex"} flex-wrap items-center gap-4 rounded-lg bg-gray-100/80 px-3 py-1.5 text-[11px] text-gray-700`}>
                       <span>
                         <strong>Tổng đơn gốc:</strong> SL: <strong>{p.total_qty ?? 0}</strong>
                       </span>

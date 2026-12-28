@@ -12,6 +12,7 @@ import {
   Merge,
   Plus,
   RefreshCw,
+  Scale,
   Scissors,
   Search,
   Trash2,
@@ -29,6 +30,9 @@ import {
   todayInputDate,
 } from "@/lib/mobile-sales";
 import { cn } from "@/lib/utils";
+import FullOrderVarianceModal, {
+  type VarianceOrderOption,
+} from "@/components/sales/FullOrderVarianceModal";
 
 type RemoteRow = Record<string, unknown>;
 
@@ -39,6 +43,7 @@ type MobileSplitSourceLine = {
   quantity: number;
   promoQuantity: number;
   discountAmount: number;
+  valueAmount: number;
 };
 
 type MobileSplitTarget = {
@@ -132,6 +137,10 @@ export default function MobileOrdersPage() {
   const [splitError, setSplitError] = useState("");
   const [deletingOrderNo, setDeletingOrderNo] = useState<string | null>(null);
   const [orderNotice, setOrderNotice] = useState("");
+  const [varianceOpen, setVarianceOpen] = useState(false);
+  const [varianceOrders, setVarianceOrders] = useState<VarianceOrderOption[]>([]);
+  const [varianceInitialOrder, setVarianceInitialOrder] = useState("");
+  const [varianceLoadingOrder, setVarianceLoadingOrder] = useState<string | null>(null);
 
   // Customer picker (dùng chung cho chọn KH mới khi Chia đơn & chọn KH đích khi Ghép đơn)
   const [customerOptions, setCustomerOptions] = useState<MobileCustomer[]>([]);
@@ -398,6 +407,52 @@ export default function MobileOrdersPage() {
     }
   }
 
+  async function openVariance(row?: RemoteRow) {
+    if (!row) {
+      setVarianceOrders([]);
+      setVarianceInitialOrder("");
+      setVarianceOpen(true);
+      return;
+    }
+    const orderNo = strVal(row, "Số đơn hàng", "orderNumber", "order_number");
+    setVarianceLoadingOrder(orderNo);
+    try {
+      const lines = await fetchOrderLines(orderNo);
+      const statusText = strVal(row, "Trạng thái", "_processing_status", "Tình trạng xử lý đơn hàng");
+      const replacedBy = row["_replaced_by_order_numbers"];
+      setVarianceOrders([
+        {
+          orderNumber: orderNo,
+          orderDate: strVal(row, "Ngày đơn hàng", "Ngày tạo", "orderDate") || fromDate,
+          customerCode: strVal(row, "Mã KH", "Mã khách hàng", "customerCode"),
+          customerName: strVal(row, "Tên KH", "Tên khách hàng", "customerName"),
+          customerAddress: strVal(row, "Địa chỉ"),
+          status: statusText,
+          isVarianceOrder: statusText === "Đơn Âm_Dương" || row["_is_variance_order"] === true,
+          isAlreadySplit: Array.isArray(replacedBy) && replacedBy.length > 0,
+          performedBy: strVal(row, "Người thực hiện"),
+          items: lines.map((line) => {
+            const val = numVal(line, "Giá trị");
+            const disc = numVal(line, "Số tiền CK");
+            return {
+              productCode: strVal(line, "Mã sản phẩm", "productCode", "product_code"),
+              productName: strVal(line, "Tên sản phẩm", "Sản phẩm", "productName"),
+              quantity: numVal(line, "_variance_qty", "Số lượng"),
+              promoQuantity: numVal(line, "_variance_promo_qty", "Số lượng KM"),
+              netAmount: line["_variance_amount"] != null ? numVal(line, "_variance_amount") : val - disc,
+            };
+          }),
+        },
+      ]);
+      setVarianceInitialOrder(orderNo);
+      setVarianceOpen(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không thể tải chi tiết đơn hàng.");
+    } finally {
+      setVarianceLoadingOrder(null);
+    }
+  }
+
   async function openSplitOrder(row: RemoteRow) {
     const orderNo = strVal(row, "Số đơn hàng", "orderNumber", "order_number");
     const origCustCode = strVal(row, "Mã KH", "Mã khách hàng", "customerCode", "customer_code");
@@ -425,6 +480,7 @@ export default function MobileOrdersPage() {
           quantity,
           promoQuantity,
           discountAmount,
+          valueAmount: numVal(line, "Giá trị", "Thành tiền", "valueAmount", "value_amount"),
         };
       });
       if (!parsed.length) throw new Error("Đơn không có dòng sản phẩm để chia.");
@@ -579,7 +635,7 @@ export default function MobileOrdersPage() {
     setMergeSubmitting(true);
     setMergeError("");
     try {
-      const response = await apiFetch(`${API_URL}/sync/vinamilk-orders/merge`, {
+      const response = await apiFetch(`${API_URL}/sync/vinamilk-orders/${isAdmin ? "merge" : "merge-requests"}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -590,6 +646,7 @@ export default function MobileOrdersPage() {
         }),
       });
       const result = (await response.json().catch(() => ({}))) as {
+        id?: number;
         new_order_number?: string;
         detail?: unknown;
       };
@@ -598,7 +655,11 @@ export default function MobileOrdersPage() {
       setMergeConfirmOpen(false);
       setSelectedMergeOrderNumbers([]);
       setRefreshTick((tick) => tick + 1);
-      setOrderNotice(`Đã ghép thành đơn ${result.new_order_number || "mới"}.`);
+      setOrderNotice(
+        isAdmin
+          ? `Đã ghép thành đơn ${result.new_order_number || "mới"}.`
+          : `Đã gửi yêu cầu ghép đơn (YC #${result.id}) chờ Kế toán duyệt.`,
+      );
     } catch (err) {
       setMergeError(err instanceof Error ? err.message : "Không thể ghép đơn.");
     } finally {
@@ -652,6 +713,14 @@ export default function MobileOrdersPage() {
             >
               <Merge size={13} />
               {mergeSelectionMode ? "Hủy ghép" : "Ghép đơn"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void openVariance()}
+              className="inline-flex h-8 items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2 text-[11px] font-semibold text-rose-700"
+            >
+              <Scale size={13} />
+              Âm/Dương
             </button>
             <button
               type="button"
@@ -849,6 +918,17 @@ export default function MobileOrdersPage() {
                     >
                       {detailLoading ? <Loader2 size={14} className="animate-spin" /> : <Scissors size={14} />}
                       Chia đơn
+                    </button>
+                  )}
+                  {!isMergeSelected && (
+                    <button
+                      type="button"
+                      disabled={varianceLoadingOrder === orderNo}
+                      onClick={() => void openVariance(row)}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 py-2 text-xs font-bold text-rose-700 active:scale-95 disabled:opacity-50"
+                    >
+                      {varianceLoadingOrder === orderNo ? <Loader2 size={14} className="animate-spin" /> : <Scale size={14} />}
+                      Âm/Dương
                     </button>
                   )}
                 </div>
@@ -1172,6 +1252,22 @@ export default function MobileOrdersPage() {
                               />
                             </label>
                           </div>
+                          {(() => {
+                            const unitPrice = line.quantity > 0 ? line.valueAmount / line.quantity : 0;
+                            return (
+                              <div className="mt-1 flex items-center justify-between text-[10px] text-slate-600">
+                                <span>
+                                  Giá bán: <b className="tabular-nums">{formatNumber(Math.round(unitPrice))}</b>
+                                </span>
+                                <span>
+                                  Thành tiền:{" "}
+                                  <b className="tabular-nums text-sky-700">
+                                    {formatNumber(Math.round(unitPrice * alloc.quantity))}
+                                  </b>
+                                </span>
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     })}
@@ -1649,6 +1745,17 @@ export default function MobileOrdersPage() {
           </div>
         );
       })()}
+
+      <FullOrderVarianceModal
+        open={varianceOpen}
+        orders={varianceOrders}
+        initialOrderNumber={varianceInitialOrder}
+        onClose={() => setVarianceOpen(false)}
+        onSuccess={(msg) => {
+          setOrderNotice(msg);
+          setRefreshTick((t) => t + 1);
+        }}
+      />
     </div>
   );
 }

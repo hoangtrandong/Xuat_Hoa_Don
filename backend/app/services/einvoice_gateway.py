@@ -728,9 +728,12 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
                     "item_nature": 3,
                 }
             else:
+                prod_name = (item.product_name or "Hàng hóa").strip()
+                if nature == 2 and "khuyến mại" not in prod_name.lower() and "khuyến mãi" not in prod_name.lower():
+                    prod_name = f"{prod_name} (Hàng khuyến mại không thu tiền)"
                 line_dict = {
                     "product_code": (item.product_code or "")[:100],
-                    "product_name": (item.product_name or "Hàng hóa")[:1000],
+                    "product_name": prod_name[:1000],
                     "unit_code": (item.unit_name or "")[:50],
                     "unit_name": (item.unit_name or "")[:300],
                     "quantity": float(item.quantity or 0.0),

@@ -6590,6 +6590,8 @@ def _build_intrust_preview_lines_from_group_items(
     preview_lines: list[PreviewInvoiceLine] = []
     discount_by_vat: dict[float, float] = {}
     discount_promo_names: dict[float, list[str]] = {}
+    gross_vat_by_vat: dict[float, float] = {}
+    net_before_by_vat: dict[float, float] = {}
 
     for it in grp_items:
         raw_type = str(it.get("item_type") or it.get("item_nature") or "").strip().upper()
@@ -6628,6 +6630,10 @@ def _build_intrust_preview_lines_from_group_items(
             line_vat_amt = round(float(it.get("vat_amount") or 0.0), 2)
             line_total_amt = round(float(it.get("total_amount") or (line_amt_before + line_vat_amt)), 2)
 
+        if item_type not in {"DISCOUNT", "NOTE"}:
+            gross_vat_by_vat[vat_rate] = round(gross_vat_by_vat.get(vat_rate, 0.0) + line_vat_amt, 2)
+            net_before_by_vat[vat_rate] = round(net_before_by_vat.get(vat_rate, 0.0) + net_amt, 2)
+
         preview_lines.append(
             PreviewInvoiceLine(
                 line_number=len(preview_lines) + 1,
@@ -6650,7 +6656,14 @@ def _build_intrust_preview_lines_from_group_items(
         if round(disc_before, 2) <= 0:
             continue
         disc_before_r = round(disc_before, 2)
-        disc_vat = round(disc_before_r * vat_rate / 100.0, 2) if vat_rate > 0 else 0.0
+        naive_disc_vat = round(disc_before_r * vat_rate / 100.0, 2) if vat_rate > 0 else 0.0
+        # Cân chỉnh sai số làm tròn VAT nhỏ (±0.01..0.10đ) giữa tổng các dòng và tổng thuế thuần theo mức VAT
+        target_net_vat = round(net_before_by_vat.get(vat_rate, 0.0) * vat_rate / 100.0, 2) if vat_rate > 0 else 0.0
+        adjusted_disc_vat = round(gross_vat_by_vat.get(vat_rate, 0.0) - target_net_vat, 2)
+        if vat_rate > 0 and adjusted_disc_vat >= 0 and abs(adjusted_disc_vat - naive_disc_vat) <= 0.10:
+            disc_vat = adjusted_disc_vat
+        else:
+            disc_vat = naive_disc_vat
         disc_total = round(disc_before_r + disc_vat, 2)
         promo_hint = "; ".join(discount_promo_names.get(vat_rate, []))
         disc_name = f"Chiết khấu thương mại ({promo_hint})"[:1000] if promo_hint else "Chiết khấu thương mại"

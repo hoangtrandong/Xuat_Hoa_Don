@@ -6574,6 +6574,107 @@ class DmsConsolidationIntrustIssueRequest(BaseModel):
     custom_note: str = ""
 
 
+def _build_intrust_preview_lines_from_group_items(
+    grp_items: list[dict[str, Any]],
+    default_vat_rate: float = 8.0,
+) -> list[Any]:
+    """Chuyển danh sách item của nhóm gom DMS thành PreviewInvoiceLine chuẩn IntrustDSS.
+
+    - Nhận diện đúng hàng khuyến mại qua `is_promo` / `is_promotion` / `item_type` (`item_nature=2`).
+    - Giữ nguyên các dòng `DISCOUNT` (`item_nature=3`) và `NOTE` (`item_nature=4`).
+    - Nếu các dòng hàng hóa thường có `discount_amount > 0` (chiết khấu thương mại), tách phần chiết khấu
+      thành dòng `DISCOUNT` (`item_nature=3`) theo từng mức thuế suất VAT (khớp bảng hiển thị UI & mẫu IntrustDSS).
+    """
+    from app.services.einvoice_gateway import PreviewInvoiceLine
+
+    preview_lines: list[PreviewInvoiceLine] = []
+    discount_by_vat: dict[float, float] = {}
+    discount_promo_names: dict[float, list[str]] = {}
+
+    for it in grp_items:
+        raw_type = str(it.get("item_type") or it.get("item_nature") or "").strip().upper()
+        if raw_type in {"DISCOUNT", "NOTE", "PROMOTION"}:
+            item_type = raw_type
+        elif bool(it.get("is_promo") or it.get("is_promotion")):
+            item_type = "PROMOTION"
+        else:
+            item_type = "NORMAL"
+
+        qty = float(it.get("quantity") or 0.0)
+        vat_rate = float(it.get("vat_rate") if it.get("vat_rate") is not None else default_vat_rate)
+        disc_amt = round(float(it.get("discount_amount") or 0.0), 2)
+        net_amt = round(float(it.get("amount_before_tax") or 0.0), 2)
+
+        if item_type == "NORMAL" and disc_amt > 0:
+            gross_amt = round(net_amt + disc_amt, 2)
+            gross_unit_price = round(gross_amt / qty, 4) if qty > 0 else float(it.get("unit_price") or 0.0)
+            gross_vat = round(gross_amt * vat_rate / 100.0, 2) if vat_rate > 0 else 0.0
+            gross_total = round(gross_amt + gross_vat, 2)
+
+            discount_by_vat[vat_rate] = round(discount_by_vat.get(vat_rate, 0.0) + disc_amt, 2)
+            p_name = str(it.get("promotion_name") or "").strip()
+            if p_name:
+                names = discount_promo_names.setdefault(vat_rate, [])
+                if p_name not in names:
+                    names.append(p_name)
+
+            line_unit_price = gross_unit_price
+            line_amt_before = gross_amt
+            line_vat_amt = gross_vat
+            line_total_amt = gross_total
+        else:
+            line_unit_price = float(it.get("unit_price") or 0.0)
+            line_amt_before = net_amt
+            line_vat_amt = round(float(it.get("vat_amount") or 0.0), 2)
+            line_total_amt = round(float(it.get("total_amount") or (line_amt_before + line_vat_amt)), 2)
+
+        preview_lines.append(
+            PreviewInvoiceLine(
+                line_number=len(preview_lines) + 1,
+                item_type=item_type,
+                product_code=str(it.get("product_code") or it.get("invoice_product_code") or ""),
+                product_name=str(it.get("product_name") or it.get("invoice_product_name") or "Hàng hóa"),
+                unit_name=str(it.get("unit_name") or "Đơn vị"),
+                quantity=qty,
+                unit_price=line_unit_price,
+                discount_rate=0.0,
+                discount_amount=0.0,
+                amount_before_tax=line_amt_before,
+                vat_rate=vat_rate,
+                vat_amount=line_vat_amt,
+                total_amount=line_total_amt,
+            )
+        )
+
+    for vat_rate, disc_before in sorted(discount_by_vat.items()):
+        if round(disc_before, 2) <= 0:
+            continue
+        disc_before_r = round(disc_before, 2)
+        disc_vat = round(disc_before_r * vat_rate / 100.0, 2) if vat_rate > 0 else 0.0
+        disc_total = round(disc_before_r + disc_vat, 2)
+        promo_hint = "; ".join(discount_promo_names.get(vat_rate, []))
+        disc_name = f"Chiết khấu thương mại ({promo_hint})"[:1000] if promo_hint else "Chiết khấu thương mại"
+        preview_lines.append(
+            PreviewInvoiceLine(
+                line_number=len(preview_lines) + 1,
+                item_type="DISCOUNT",
+                product_code="CK",
+                product_name=disc_name,
+                unit_name="",
+                quantity=0.0,
+                unit_price=0.0,
+                discount_rate=0.0,
+                discount_amount=0.0,
+                amount_before_tax=disc_before_r,
+                vat_rate=vat_rate,
+                vat_amount=disc_vat,
+                total_amount=disc_total,
+            )
+        )
+
+    return preview_lines
+
+
 @router.post("/dms-consolidation/intrust-issue")
 def issue_consolidated_groups_via_intrust(
     payload: DmsConsolidationIntrustIssueRequest,
@@ -6702,26 +6803,10 @@ def issue_consolidated_groups_via_intrust(
             if (grp.get("use_retail_m_template") and retail_m_intrust_cfg is not None)
             else cfg
         )
-        preview_lines: list[PreviewInvoiceLine] = []
-        for idx, it in enumerate(grp_items, start=1):
-            is_promo = bool(it.get("is_promotion") or str(it.get("item_nature") or "").upper() == "PROMOTION")
-            preview_lines.append(
-                PreviewInvoiceLine(
-                    line_number=idx,
-                    item_type="PROMOTION" if is_promo else "NORMAL",
-                    product_code=str(it.get("product_code") or it.get("invoice_product_code") or ""),
-                    product_name=str(it.get("product_name") or it.get("invoice_product_name") or "Hàng hóa"),
-                    unit_name=str(it.get("unit_name") or "Đơn vị"),
-                    quantity=float(it.get("quantity") or 0.0),
-                    unit_price=float(it.get("unit_price") or 0.0),
-                    discount_rate=0.0,
-                    discount_amount=0.0,
-                    amount_before_tax=float(it.get("amount_before_tax") or 0.0),
-                    vat_rate=float(it.get("vat_rate") if it.get("vat_rate") is not None else payload.default_vat_rate),
-                    vat_amount=float(it.get("vat_amount") or 0.0),
-                    total_amount=float(it.get("total_amount") or 0.0),
-                )
-            )
+        preview_lines = _build_intrust_preview_lines_from_group_items(
+            grp_items,
+            default_vat_rate=payload.default_vat_rate,
+        )
 
         seller_tax = str(grp.get("company_tax_code") or dist.tax_code or "").strip()
         payment_method = "CK" if grp.get("require_bank_transfer") else (effective_cfg.default_payment_method or "TM/CK")
@@ -7068,26 +7153,10 @@ def preview_consolidated_group_via_intrust(
     )
 
     grp_items = grp.get("items") or []
-    preview_lines: list[PreviewInvoiceLine] = []
-    for idx, it in enumerate(grp_items, start=1):
-        is_promo = bool(it.get("is_promotion") or str(it.get("item_nature") or "").upper() == "PROMOTION")
-        preview_lines.append(
-            PreviewInvoiceLine(
-                line_number=idx,
-                item_type="PROMOTION" if is_promo else "NORMAL",
-                product_code=str(it.get("product_code") or it.get("invoice_product_code") or ""),
-                product_name=str(it.get("product_name") or it.get("invoice_product_name") or "Hàng hóa"),
-                unit_name=str(it.get("unit_name") or "Đơn vị"),
-                quantity=float(it.get("quantity") or 0.0),
-                unit_price=float(it.get("unit_price") or 0.0),
-                discount_rate=0.0,
-                discount_amount=0.0,
-                amount_before_tax=float(it.get("amount_before_tax") or 0.0),
-                vat_rate=float(it.get("vat_rate") if it.get("vat_rate") is not None else payload.default_vat_rate),
-                vat_amount=float(it.get("vat_amount") or 0.0),
-                total_amount=float(it.get("total_amount") or 0.0),
-            )
-        )
+    preview_lines = _build_intrust_preview_lines_from_group_items(
+        grp_items,
+        default_vat_rate=payload.default_vat_rate,
+    )
 
     seller_tax = str(grp.get("company_tax_code") or dist.tax_code or "").strip()
     payment_method = "CK" if grp.get("require_bank_transfer") else (effective_cfg.default_payment_method or "TM/CK")
@@ -7117,8 +7186,11 @@ def preview_consolidated_group_via_intrust(
         buyer_name=str(grp.get("buyer_name") or "Khách lẻ"),
         buyer_legal_name=str(grp.get("buyer_name") or ""),
         buyer_tax_code=str(grp.get("buyer_tax_code") or ""),
+        buyer_cccd=str(grp.get("buyer_citizen_id") or ""),
+        buyer_phone=str(grp.get("buyer_phone") or ""),
         buyer_address=str(grp.get("buyer_address") or "Việt Nam"),
         buyer_email=str(grp.get("buyer_email") or ""),
+        use_retail_m_template=bool(grp.get("use_retail_m_template")),
         payment_method=payment_method,
         subtotal_before_tax=float(grp.get("subtotal_before_tax") or 0.0),
         discount_amount=0.0,

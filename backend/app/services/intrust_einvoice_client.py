@@ -5,11 +5,15 @@ Tài liệu tham khảo: docs/intrust_einvoice_api.md
 
 from __future__ import annotations
 
+import json
+import logging
 import threading
 import time
 from typing import Any
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_INTRUST_API_URL = "https://api-deveinvoice.intrustdss.xyz/integrate/partner"
 LEGACY_INTRUST_API_PATH = "/public"
@@ -203,7 +207,26 @@ class IntrustEInvoiceClient:
 
             if resp.status_code >= 400 or status_str != "success":
                 msg = str(payload.get("message") or f"Lỗi gọi API IntrustDSS {path} (HTTP {resp.status_code}).")
-                raise IntrustEInvoiceError(f"[{code}] {msg}" if code else msg, code=code, raw_response=payload)
+                extra_detail = payload.get("data") or payload.get("errors") or payload.get("error")
+                logger.warning(
+                    "IntrustDSS API error path=%s http=%s taxcode=%s code=%s message=%s raw_response=%s",
+                    path,
+                    resp.status_code,
+                    self.taxcode,
+                    code,
+                    msg,
+                    json.dumps(payload, ensure_ascii=False)[:1500],
+                )
+                full_msg = f"[{code}] {msg}" if code else msg
+                if extra_detail:
+                    detail_str = (
+                        json.dumps(extra_detail, ensure_ascii=False)
+                        if not isinstance(extra_detail, str)
+                        else extra_detail
+                    )
+                    if detail_str and detail_str not in ("{}", "[]", "null"):
+                        full_msg = f"{full_msg} — Chi tiết: {detail_str[:400]}"
+                raise IntrustEInvoiceError(full_msg, code=code, raw_response=payload)
 
             return payload
 

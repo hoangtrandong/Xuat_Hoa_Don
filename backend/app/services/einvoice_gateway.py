@@ -598,6 +598,11 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
             prefix_digit, short_series = m.group(1), m.group(2).upper()
             if not tpl or tpl == prefix_digit or tpl.startswith(f"{prefix_digit}/"):
                 return prefix_digit, short_series
+        # Trường hợp invoice_series đã là 'C26TMG' nhưng template_code vẫn là dạng cũ '1/001'
+        if re.match(r"^[CK]\d{2}[A-Z]{2,3}$", ser, re.IGNORECASE):
+            m_tpl = re.match(r"^([1-6])/.+$", tpl)
+            if m_tpl:
+                return m_tpl.group(1), ser.upper()
         return tpl, ser
 
     def build_provider_payload(
@@ -729,7 +734,7 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
                     "unit_code": (item.unit_name or "")[:50],
                     "unit_name": (item.unit_name or "")[:300],
                     "quantity": float(item.quantity or 0.0),
-                    "price": round(float(item.unit_price or 0.0), 2),
+                    "price": round(float(item.unit_price or 0.0), 4),
                     "vat": str(vat_int),
                     "discount": disc_rate if disc_rate else None,
                     "amount_discount": disc_amt if disc_amt else None,

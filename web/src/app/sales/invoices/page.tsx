@@ -205,6 +205,7 @@ export default function EInvoiceGatewayPage() {
   });
   const [lookingUpMst, setLookingUpMst] = useState(false);
   const [previewingIntrustPdf, setPreviewingIntrustPdf] = useState(false);
+  const [cancellingDraftId, setCancellingDraftId] = useState<number | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [issuing, setIssuing] = useState(false);
@@ -484,6 +485,40 @@ export default function EInvoiceGatewayPage() {
       setError(e instanceof Error ? e.message : "Lỗi xem trước PDF IntrustDSS.");
     } finally {
       setPreviewingIntrustPdf(false);
+    }
+  }
+
+  async function handleCancelDraftInvoice(inv: IssuedInvoiceRecord) {
+    const intrustHint =
+      inv.provider === "INTRUST"
+        ? "\n\nLưu ý: Nếu bản nháp này đã gửi lên cổng IntrustDSS (GHI_TAM), vui lòng xóa thêm bản ghi tạm trên web portal IntrustDSS nếu cần."
+        : "";
+    if (
+      !window.confirm(
+        `Bạn có chắc muốn HỦY NHÁP hóa đơn #${inv.id} (${inv.invoice_series} - ${inv.buyer_name})?\n\nHệ thống sẽ chuyển trạng thái sang Đã hủy và nhả khóa các đơn hàng liên kết về trạng thái Chờ xuất.${intrustHint}`,
+      )
+    ) {
+      return;
+    }
+    setCancellingDraftId(inv.id);
+    setError("");
+    setMessage("");
+    try {
+      const res = await apiFetch(`${API_URL}/einvoice/issued/${inv.id}/cancel-draft`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "Không thể hủy hóa đơn nháp.");
+      }
+      setIssuedList((prev) =>
+        prev.map((item) => (item.id === inv.id ? { ...item, status: "CANCELLED" } : item)),
+      );
+      setMessage(data.message || `Đã hủy hóa đơn nháp #${inv.id} và nhả khóa đơn hàng.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Lỗi khi hủy hóa đơn nháp.");
+    } finally {
+      setCancellingDraftId(null);
     }
   }
 
@@ -1185,6 +1220,8 @@ export default function EInvoiceGatewayPage() {
                           ? "Đã điều chỉnh"
                           : inv.status === "REPLACED"
                           ? "Đã thay thế"
+                          : inv.status === "CANCELLED"
+                          ? "Đã hủy"
                           : inv.status === "ERROR"
                           ? "Lỗi CQT"
                           : "Nháp"}
@@ -1211,7 +1248,18 @@ export default function EInvoiceGatewayPage() {
                             PDF
                           </a>
                         )}
-                        {inv.status !== "CANCELLED" && inv.status !== "REPLACED" && (
+                        {(inv.status === "DRAFT" || inv.status === "ERROR") && (
+                          <button
+                            type="button"
+                            disabled={cancellingDraftId === inv.id}
+                            onClick={() => void handleCancelDraftInvoice(inv)}
+                            className="text-red-700 hover:underline text-xs font-semibold disabled:opacity-50"
+                            title="Hủy bản hóa đơn nháp trên DMS và nhả khóa đơn hàng để xuất lại"
+                          >
+                            {cancellingDraftId === inv.id ? "Đang hủy..." : "Hủy nháp"}
+                          </button>
+                        )}
+                        {inv.status !== "CANCELLED" && inv.status !== "REPLACED" && inv.status !== "DRAFT" && (
                           <button
                             type="button"
                             onClick={() => setAdjustingInvoice(inv)}

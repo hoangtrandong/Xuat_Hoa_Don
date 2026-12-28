@@ -3329,6 +3329,60 @@ def save_cqt_unit_conversion(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.post("/issued/{invoice_id}/cancel-draft")
+def cancel_draft_issued_invoice(
+    invoice_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Hủy bản hóa đơn NHÁP (DRAFT) hoặc lỗi chưa cấp mã (ERROR) trên DMS và nhả khóa đơn hàng để cho phép xuất lại."""
+    from app.services.einvoice_gateway import release_invoice_order_links
+
+    inv = db.get(IssuedInvoice, invoice_id)
+    if inv is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hóa đơn cần hủy nháp.")
+    ensure_entity_in_distributor_scope(current_user, inv.distributor_id)
+
+    current_status = (inv.status or "").upper()
+    if current_status == "CANCELLED":
+        release_invoice_order_links(db, inv.id)
+        db.commit()
+        return {
+            "status": "success",
+            "invoice_id": inv.id,
+            "new_status": inv.status,
+            "released_orders": list(inv.source_order_numbers or []),
+            "message": "Hóa đơn nháp này đã được hủy trước đó.",
+        }
+
+    if current_status not in {"DRAFT", "ERROR"} or (inv.tax_authority_code or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Chỉ được phép hủy nháp các hóa đơn ở trạng thái NHÁP (DRAFT) hoặc Lỗi (ERROR) chưa có mã CQT. "
+                "Với hóa đơn đã phát hành, vui lòng dùng chức năng Điều chỉnh / Thay thế theo NĐ 123."
+            ),
+        )
+
+    inv.status = "CANCELLED"
+    actor = getattr(current_user, "username", None) or "admin"
+    cancel_tag = f"[Hủy nháp bởi {actor} lúc {datetime.utcnow().strftime('%Y-%m-%d %H:%M')}]"
+    inv.note = f"{inv.note} | {cancel_tag}".strip(" |") if inv.note else cancel_tag
+    release_invoice_order_links(db, inv.id)
+    db.add(inv)
+    db.commit()
+
+    return {
+        "status": "success",
+        "invoice_id": inv.id,
+        "new_status": inv.status,
+        "released_orders": list(inv.source_order_numbers or []),
+        "message": (
+            f"Đã hủy hóa đơn nháp #{inv.id} và nhả khóa {len(inv.source_order_numbers or [])} đơn hàng về trạng thái Chờ xuất."
+        ),
+    }
+
+
 @router.post("/issued/{invoice_id}/adjust-or-replace")
 def adjust_or_replace_issued_invoice(
     invoice_id: int,

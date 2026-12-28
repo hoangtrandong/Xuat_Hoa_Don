@@ -309,21 +309,36 @@ class IntrustEInvoiceClient:
         raw_data = payload.get("data")
 
         pdf_obj: dict[str, Any] = {}
+        file_content = ""
+        file_name = "invoice_preview.pdf"
         if isinstance(raw_data, list) and raw_data:
             first = raw_data[0] if isinstance(raw_data[0], dict) else {}
             inv = first.get("invoice") if isinstance(first.get("invoice"), dict) else first
-            if isinstance(inv, dict) and isinstance(inv.get("pdf_file"), dict):
-                pdf_obj = inv["pdf_file"]
+            if isinstance(inv, dict):
+                if isinstance(inv.get("pdf_file"), dict):
+                    pdf_obj = inv["pdf_file"]
+                elif isinstance(inv.get("pdf_file"), str):
+                    file_content = inv["pdf_file"].strip()
+                elif inv.get("file_content"):
+                    file_content = str(inv.get("file_content") or "").strip()
         elif isinstance(raw_data, dict):
             inv = raw_data.get("invoice") if isinstance(raw_data.get("invoice"), dict) else raw_data
-            if isinstance(inv, dict) and isinstance(inv.get("pdf_file"), dict):
-                pdf_obj = inv["pdf_file"]
+            if isinstance(inv, dict):
+                if isinstance(inv.get("pdf_file"), dict):
+                    pdf_obj = inv["pdf_file"]
+                elif isinstance(inv.get("pdf_file"), str):
+                    file_content = inv["pdf_file"].strip()
+                elif inv.get("file_content"):
+                    file_content = str(inv.get("file_content") or "").strip()
 
-        file_content = str(pdf_obj.get("file_content") or "").strip()
-        file_name = str(pdf_obj.get("file_name") or "invoice_preview.pdf").strip()
+        if pdf_obj:
+            file_content = str(pdf_obj.get("file_content") or "").strip() or file_content
+            file_name = str(pdf_obj.get("file_name") or file_name).strip()
         if not file_content:
+            raw_snippet = json.dumps(payload, ensure_ascii=False)[:400]
+            logger.warning("IntrustDSS preview returned empty file_content: %s", raw_snippet)
             raise IntrustEInvoiceError(
-                "IntrustDSS không trả về nội dung file PDF xem trước (file_content rỗng).",
+                f"IntrustDSS không trả về nội dung file PDF xem trước (file_content rỗng). Phản hồi: {raw_snippet}",
                 raw_response=payload,
             )
 

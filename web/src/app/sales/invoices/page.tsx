@@ -677,6 +677,7 @@ export default function EInvoiceGatewayPage() {
       {activeTab === "consolidate" && (
         <DmsInvoiceConsolidationPanel
           distributorId={selectedDistId}
+          invoiceConfigId={selectedConfigId}
           distributorLabel={
             distributors.find((d) => d.id === selectedDistId)
               ? `[${distributors.find((d) => d.id === selectedDistId)!.code}] ${distributors.find((d) => d.id === selectedDistId)!.name}`

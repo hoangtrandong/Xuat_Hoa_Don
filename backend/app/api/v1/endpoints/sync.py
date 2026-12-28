@@ -34,7 +34,7 @@ from app.models.inventory import DeliveryOrder, DeliveryOrderSource, DeliveryReq
 from app.models.multi_tenant_invoice import Distributor, DistributorSupplierConfig
 from app.models.product import DistributorProduct
 from app.models.promotion import Promotion, PromotionRule
-from app.models.user import User
+from app.models.user import AuditLog, User
 from app.models.vinamilk import (
     VinamilkOrderReplacement,
     VinamilkOrderSnapshot,
@@ -6210,6 +6210,7 @@ def full_order_variance_endpoint(
 
 @router.get("/vinamilk-orders/open-negative-variance")
 def list_open_negative_variance_orders(
+    limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -6303,10 +6304,13 @@ def list_open_negative_variance_orders(
     ]
     open_negative.sort(key=lambda x: (-x["daysOpen"], x["orderNumber"]))
 
-    recent_variances = list(grouped.values())[:50]
+    from app.core.auth import is_admin_or_accountant_user
+
+    recent_variances = list(grouped.values())[:limit]
     return {
         "open_negative_orders": open_negative,
         "recent_variances": recent_variances,
+        "can_reverse": bool(is_admin_or_accountant_user(current_user)),
     }
 
 
@@ -6397,8 +6401,24 @@ def reverse_variance_order_endpoint(
     ).all():
         db.delete(rep)
 
+    audit_path = f"/sync/vinamilk-orders/reverse-variance?order={var_num}&deleted={','.join(nums_to_delete)}"
+    if (payload.reason or "").strip():
+        audit_path += f"&reason={(payload.reason or '').strip()}"
+    db.add(
+        AuditLog(
+            distributor_id=getattr(current_user, "distributor_id", None),
+            actor_user_id=getattr(current_user, "id", None),
+            actor_username=(getattr(current_user, "username", None) or "")[:50] or None,
+            action="delete",
+            resource="variance_order",
+            resource_id=var_num[:40],
+            path=audit_path[:255],
+            status_code=200,
+        )
+    )
     db.commit()
 
+    do_sync_warning = ""
     if linked_delivery_nums:
         try:
             sync_dos_after_split_or_merge(
@@ -6409,14 +6429,19 @@ def reverse_variance_order_endpoint(
                 performed_by=getattr(current_user, "username", "ADMIN"),
                 commit=True,
             )
-        except Exception:
+        except Exception as exc:
             db.rollback()
+            do_sync_warning = f"Phiếu đã hủy nhưng đồng bộ lại DO thất bại, cần kiểm tra thủ công: {exc}"
 
+    message = f"Đã hủy/đảo thành công phiếu Âm–Dương {var_num}."
+    if do_sync_warning:
+        message = f"{message} ⚠ {do_sync_warning}"
     return {
         "reversed": True,
         "variance_order_number": var_num,
         "deleted_orders": nums_to_delete,
-        "message": f"Đã hủy/đảo thành công phiếu Âm–Dương {var_num}.",
+        "warning": do_sync_warning or None,
+        "message": message,
     }
 
 

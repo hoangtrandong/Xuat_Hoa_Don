@@ -90,6 +90,7 @@ export default function FullOrderVarianceModal({
   const [openNegativeOrders, setOpenNegativeOrders] = useState<VarianceOrderOption[]>([]);
   const [recentVariances, setRecentVariances] = useState<VarianceOrderOption[]>([]);
   const [showReversalList, setShowReversalList] = useState(false);
+  const [canReverse, setCanReverse] = useState(false);
   const [reversingOrderNum, setReversingOrderNum] = useState<string | null>(null);
 
   useEffect(() => {
@@ -117,7 +118,9 @@ export default function FullOrderVarianceModal({
           const vData = (await openVarRes.json()) as {
             open_negative_orders?: VarianceOrderOption[];
             recent_variances?: VarianceOrderOption[];
+            can_reverse?: boolean;
           };
+          setCanReverse(Boolean(vData.can_reverse));
           setOpenNegativeOrders(Array.isArray(vData.open_negative_orders) ? vData.open_negative_orders : []);
           setRecentVariances(Array.isArray(vData.recent_variances) ? vData.recent_variances : []);
         }
@@ -710,6 +713,7 @@ export default function FullOrderVarianceModal({
                             {(rv.totalQty || 0) > 0 ? `+${formatNumber(rv.totalQty || 0)}` : formatNumber(rv.totalQty || 0)}
                           </td>
                           <td className="px-2 py-1 text-right">
+                            {canReverse && (
                             <button
                               type="button"
                               disabled={reversingOrderNum === rv.orderNumber}
@@ -723,6 +727,7 @@ export default function FullOrderVarianceModal({
                               )}
                               Hủy phiếu
                             </button>
+                            )}
                           </td>
                         </tr>
                       ))}

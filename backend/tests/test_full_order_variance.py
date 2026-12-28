@@ -7,14 +7,17 @@ from sqlalchemy.orm import sessionmaker
 from app.api.v1.endpoints.sync import (
     FullOrderVarianceRequest,
     _full_order_variance,
+    ReverseVarianceRequest,
     _revert_split_or_merge_order,
+    list_open_negative_variance_orders,
+    reverse_variance_order_endpoint,
     get_vinamilk_order_variance_summary,
 )
 from app.core.database import Base
 from app.models.customer import Store
 from app.models.inventory import DeliveryOrder
 from app.models.product import DistributorProduct, Product, ProductCategory, ProductUnit
-from app.models.user import User
+from app.models.user import AuditLog, User
 from app.models.vinamilk import VinamilkOrderSnapshot
 from app.services.delivery_order_service import create_dos_from_orders
 
@@ -157,3 +160,31 @@ def test_full_order_return_positive_then_return_negative_nets_to_zero(db):
     assert summary3["total_net_variance_qty"] == -12.0
     active_dos_after_undo = db.scalars(select(DeliveryOrder).where(DeliveryOrder.status == "DRAFT")).all()
     assert len(active_dos_after_undo) == 0
+
+
+def test_reverse_variance_requires_admin_and_writes_audit(db):
+    _full_order_variance(
+        db,
+        FullOrderVarianceRequest(source_order_number="SO-100", mode="RETURN_POSITIVE", staff_code="NV01", staff_name="A"),
+        performed_by="admin",
+        is_admin=True,
+    )
+    staff = User(username="nvbh")
+    admin = User(username="admin")
+
+    assert list_open_negative_variance_orders(limit=50, db=db, current_user=staff)["can_reverse"] is False
+    assert list_open_negative_variance_orders(limit=50, db=db, current_user=admin)["can_reverse"] is True
+
+    with pytest.raises(HTTPException) as exc:
+        reverse_variance_order_endpoint(
+            ReverseVarianceRequest(variance_order_number="AD-SO-100"), db=db, current_user=staff
+        )
+    assert exc.value.status_code == 403
+
+    res = reverse_variance_order_endpoint(
+        ReverseVarianceRequest(variance_order_number="AD-SO-100", reason="nhap nham"), db=db, current_user=admin
+    )
+    assert res["reversed"] is True
+    assert db.scalars(select(VinamilkOrderSnapshot).where(VinamilkOrderSnapshot.order_number == "AD-SO-100")).all() == []
+    log = db.scalars(select(AuditLog).where(AuditLog.resource == "variance_order")).one()
+    assert log.resource_id == "AD-SO-100" and "nhap nham" in log.path

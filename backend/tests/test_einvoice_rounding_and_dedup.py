@@ -1,6 +1,8 @@
 """Tests for Vietnamese ROUND_HALF_UP VAT math, multi-VAT breakdown, and duplicate-invoice DB guard."""
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
@@ -116,7 +118,8 @@ def test_intrust_vnd_payload_uses_integer_money_fields():
         ],
     )
 
-    payload = IntrustEInvoiceProvider().build_provider_payload(doc, config)
+    provider = IntrustEInvoiceProvider()
+    payload = provider.build_provider_payload(doc, config)
     invoice = payload["invoice"]
     money_fields = (
         "amount",
@@ -135,6 +138,35 @@ def test_intrust_vnd_payload_uses_integer_money_fields():
     for field in ("amount", "amount_vat", "amount_after_vat", "price", "amount_discount"):
         if line.get(field) is not None:
             assert isinstance(line[field], int), f"line.{field} must be integer VND"
+
+    with patch("app.services.einvoice_gateway.IntrustEInvoiceClient") as client_class:
+        review_draft = provider.create_internal_review_draft(doc, config)
+        client_class.assert_not_called()
+
+    assert review_draft["status"] == "DRAFT"
+    assert review_draft["provider_status"] == "DMS_REVIEW_PENDING"
+    assert review_draft["external_invoice_id"] is None
+    assert review_draft["provider_payload"]["invoice"]["other_id"] == review_draft["other_id"]
+
+    with patch("app.services.einvoice_gateway.IntrustEInvoiceClient") as client_class:
+        client = client_class.return_value
+        client.export_invoice.return_value = {
+            "data": {
+                "status": "DA_GUI_CQT",
+                "id": "INTRUST-123",
+                "invoice_number": "0000123",
+            }
+        }
+        issued = provider.publish_saved_payload(
+            review_draft["provider_payload"],
+            config,
+            "0101111111",
+        )
+
+    client.export_invoice.assert_called_once_with(review_draft["provider_payload"])
+    assert issued["status"] == "ISSUED"
+    assert issued["other_id"] == review_draft["other_id"]
+    assert issued["external_invoice_id"] == "INTRUST-123"
 
 
 def test_build_vat_breakdown_aggregates_multi_rate_lines():
@@ -198,6 +230,14 @@ def test_duplicate_invoice_order_guard_and_cancel_release(einvoice_db):
         ensure_orders_not_already_invoiced(db, dist_a.id, ["ord-002", "ORD-003"])
     assert "ORD-002" in str(exc.value)
     assert "0000001" in str(exc.value)
+
+    # Publishing the same local draft must ignore its own active order links.
+    ensure_orders_not_already_invoiced(
+        db,
+        dist_a.id,
+        ["ORD-001"],
+        exclude_invoice_id=inv_a1.id,
+    )
 
     # Same order number in another distributor MUST be allowed
     ensure_orders_not_already_invoiced(db, dist_b.id, ["ORD-002"])

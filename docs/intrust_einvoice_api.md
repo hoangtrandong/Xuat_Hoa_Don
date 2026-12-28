@@ -4,6 +4,15 @@
 
 ---
 
+## Luồng duyệt hóa đơn trong DMS
+
+- **Tạo nháp duyệt DMS** chỉ lưu bản nháp và payload tại DMS; thao tác này chưa gọi Intrust và chưa tạo hóa đơn trên cổng.
+- Sau khi kiểm tra thông tin và PDF xem trước trong Lịch sử hóa đơn, người có quyền phát hành có thể gửi đúng payload đã lưu tới `POST /v1/exportInvoice`. DMS giữ nguyên `other_id` để đối soát và không dựng lại nội dung hóa đơn.
+- Nếu kết quả gửi không rõ ràng, DMS chuyển hóa đơn sang trạng thái cần đối soát theo `other_id`. Không gửi lại trước khi kiểm tra Intrust; DMS sẽ không tự động phát hành lại hóa đơn chưa xác định kết quả.
+- `POST /v1/exportInvoiceDraft` tạo hóa đơn ghi tạm trên Intrust. Tài liệu API này không mô tả thao tác nâng cấp hóa đơn ghi tạm thành hóa đơn phát hành, vì vậy không dùng ghi tạm Intrust như bước duyệt nội bộ.
+
+---
+
 ## I. Thông điệp HTTP Request
 
 Các phương thức HTTP được sử dụng: `POST`, `GET`…

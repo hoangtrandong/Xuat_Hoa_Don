@@ -171,12 +171,13 @@ def ensure_orders_not_already_invoiced(
     db: Session,
     distributor_id: int,
     order_numbers: list[str] | None,
+    exclude_invoice_id: int | None = None,
 ) -> None:
     """Kiểm tra trước khi gọi cổng HĐĐT: từ chối nếu bất kỳ số đơn nào đã có hóa đơn hiệu lực."""
     clean_orders = sorted({str(n).strip().upper() for n in (order_numbers or []) if str(n).strip()})
     if not clean_orders:
         return
-    conflicts = db.execute(
+    stmt = (
         select(
             IssuedInvoiceOrderLink.order_number,
             IssuedInvoice.id,
@@ -190,7 +191,10 @@ def ensure_orders_not_already_invoiced(
             IssuedInvoiceOrderLink.order_number.in_(clean_orders),
             IssuedInvoice.status.notin_(("CANCELLED", "REPLACED")),
         )
-    ).all()
+    )
+    if exclude_invoice_id is not None:
+        stmt = stmt.where(IssuedInvoice.id != exclude_invoice_id)
+    conflicts = db.execute(stmt).all()
     if conflicts:
         details = ", ".join(
             f"{ord_num} (HĐ #{inv_num or inv_id} - {st})"
@@ -831,7 +835,6 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
         publish_immediately: bool = True,
     ) -> dict[str, Any]:
         payload = self.build_provider_payload(doc, config)
-        other_id = payload["invoice"]["other_id"]
 
         password = decrypt_supplier_secret(config.encrypted_secret) or ""
         taxcode = (doc.seller_tax_code or "").strip()
@@ -847,6 +850,76 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
             if publish_immediately
             else client.export_invoice_draft(payload)
         )
+        return self._map_issue_response(
+            raw_res,
+            payload=payload,
+            config=config,
+            publish_immediately=publish_immediately,
+        )
+
+    def create_internal_review_draft(
+        self,
+        doc: PreviewInvoiceDocument,
+        config: DistributorInvoiceConfig,
+    ) -> dict[str, Any]:
+        """Build and persist a DMS-only review draft without creating it at Intrust."""
+        payload = self.build_provider_payload(doc, config)
+        return {
+            "success": True,
+            "is_simulated": False,
+            "provider": self.provider_code,
+            "status": "DRAFT",
+            "provider_status": "DMS_REVIEW_PENDING",
+            "other_id": payload["invoice"]["other_id"],
+            "external_invoice_id": None,
+            "invoice_number": None,
+            "invoice_series": str(payload["invoice"]["invoice_series"] or config.invoice_series),
+            "invoice_template_code": str(
+                payload["invoice"]["template_code"] or config.invoice_template_code
+            ),
+            "tax_authority_code": None,
+            "verify_code": None,
+            "link_pdf_file": None,
+            "transaction_id": None,
+            "issued_at": None,
+            "provider_payload": payload,
+            "raw_response": {"workflow_state": "DMS_REVIEW_PENDING"},
+        }
+
+    def publish_saved_payload(
+        self,
+        payload: dict[str, Any],
+        config: DistributorInvoiceConfig,
+        seller_tax_code: str,
+    ) -> dict[str, Any]:
+        """Publish a previously reviewed local draft using its original provider payload."""
+        invoice_data = payload.get("invoice")
+        if not isinstance(invoice_data, dict) or not str(invoice_data.get("other_id") or "").strip():
+            raise IntrustEInvoiceError("Bản nháp nội bộ thiếu mã other_id hoặc dữ liệu hóa đơn.")
+        password = decrypt_supplier_secret(config.encrypted_secret) or ""
+        client = IntrustEInvoiceClient(
+            taxcode=(seller_tax_code or "").strip(),
+            username=(config.username or "").strip(),
+            password=password,
+            base_url=config.api_url,
+        )
+        raw_res = client.export_invoice(payload)
+        return self._map_issue_response(
+            raw_res,
+            payload=payload,
+            config=config,
+            publish_immediately=True,
+        )
+
+    def _map_issue_response(
+        self,
+        raw_res: dict[str, Any],
+        *,
+        payload: dict[str, Any],
+        config: DistributorInvoiceConfig,
+        publish_immediately: bool,
+    ) -> dict[str, Any]:
+        other_id = str((payload.get("invoice") or {}).get("other_id") or "")
         data = raw_res.get("data") or {}
         provider_status = str(data.get("status") or ("DA_GUI_CQT" if publish_immediately else "GHI_TAM"))
         internal_status = map_intrust_status_to_internal(

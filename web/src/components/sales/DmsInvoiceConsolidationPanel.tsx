@@ -219,6 +219,7 @@ interface DmsInvoiceConsolidationPanelProps {
   distributorId: number | null;
   invoiceConfigId?: number | null;
   distributorLabel?: string;
+  onReviewDraftCreated?: (message: string) => void;
 }
 
 function formatDateInput(d: Date): string {
@@ -238,6 +239,7 @@ export default function DmsInvoiceConsolidationPanel({
   distributorId,
   invoiceConfigId,
   distributorLabel,
+  onReviewDraftCreated,
 }: DmsInvoiceConsolidationPanelProps) {
   const dMinus2Str = useMemo(() => {
     const d = new Date();
@@ -690,17 +692,9 @@ export default function DmsInvoiceConsolidationPanel({
     }
   }
 
-  async function handleIntrustIssue(publishImmediately: boolean) {
+  async function handleCreateIntrustReviewDraft() {
     if (selectedGroups.length === 0) {
       setError("Chưa có nhóm hóa đơn hợp lệ nào được chọn.");
-      return;
-    }
-    if (
-      publishImmediately &&
-      !window.confirm(
-        `Xác nhận PHÁT HÀNH TRỰC TIẾP ${selectedGroups.length} hóa đơn sang cổng IntrustDSS (sẽ cấp số hóa đơn và gửi CQT)?`,
-      )
-    ) {
       return;
     }
     setExporting(true);
@@ -726,10 +720,11 @@ export default function DmsInvoiceConsolidationPanel({
             : null,
         group_keys: selectedGroups.map((g) => g.group_key),
         invoice_config_id: invoiceConfigId ?? null,
-        publish_immediately: publishImmediately,
+        publish_immediately: false,
+        internal_review_only: true,
         custom_note: customNote.trim(),
       };
-      const idempotencyKey = getOrCreatePayloadIdempotencyKey("intrust-issue", intrustPayload);
+      const idempotencyKey = getOrCreatePayloadIdempotencyKey("intrust-review-draft", intrustPayload);
       const res = await apiFetch(`${API_URL}/einvoice/dms-consolidation/intrust-issue`, {
         method: "POST",
         headers: {
@@ -740,10 +735,9 @@ export default function DmsInvoiceConsolidationPanel({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.detail || "Không thể gửi hóa đơn sang IntrustDSS.");
+        throw new Error(data.detail || "Không thể tạo nháp duyệt hóa đơn.");
       }
-      clearPayloadIdempotencyKey("intrust-issue");
-      const actionLabel = publishImmediately ? "phát hành trực tiếp" : "gửi nháp";
+      clearPayloadIdempotencyKey("intrust-review-draft");
       const failNote =
         data.failed_count > 0
           ? ` (${data.failed_count} nhóm lỗi: ${(data.results || [])
@@ -751,11 +745,12 @@ export default function DmsInvoiceConsolidationPanel({
               .map((r: { buyer_name?: string; error?: string }) => `${r.buyer_name}: ${r.error}`)
               .join(" | ")})`
           : "";
-      setMessage(
-        `Đã ${actionLabel} thành công ${data.issued_count ?? 0}/${selectedGroups.length} hóa đơn sang IntrustDSS${failNote}. Xem chi tiết ở tab Lịch Sử Hóa Đơn Đã Phát Hành.`,
-      );
+      const successMessage = `Đã tạo ${data.issued_count ?? 0}/${selectedGroups.length} nháp duyệt nội bộ DMS; chưa gửi Intrust${failNote}.`;
+      onReviewDraftCreated?.(successMessage);
+      setMessage(successMessage);
+      await fetchConsolidation();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Lỗi khi gửi hóa đơn sang IntrustDSS.");
+      setError(err instanceof Error ? err.message : "Lỗi khi tạo nháp duyệt hóa đơn.");
     } finally {
       setExporting(false);
     }
@@ -1381,20 +1376,11 @@ export default function DmsInvoiceConsolidationPanel({
             <button
               type="button"
               disabled={selectedGroups.length === 0 || exporting}
-              onClick={() => void handleIntrustIssue(false)}
-              className="inline-flex items-center gap-1.5 rounded bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
-              title="Tạo hóa đơn ghi tạm (nháp) trực tiếp trên cổng IntrustDSS để kiểm tra trước khi ký phát hành"
+              onClick={() => void handleCreateIntrustReviewDraft()}
+              className="inline-flex items-center gap-1.5 rounded bg-violet-600 hover:bg-violet-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
+              title="Lưu nháp nội bộ DMS để xem lại và duyệt; chưa gửi sang Intrust"
             >
-              Gửi nháp Intrust ({selectedGroups.length})
-            </button>
-            <button
-              type="button"
-              disabled={selectedGroups.length === 0 || exporting}
-              onClick={() => void handleIntrustIssue(true)}
-              className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
-              title="Phát hành hóa đơn trực tiếp qua API IntrustDSS (không cần xuất Excel)"
-            >
-              Phát hành Intrust ({selectedGroups.length})
+              <CheckCircle2 size={13} /> Tạo nháp duyệt DMS ({selectedGroups.length})
             </button>
             <button
               type="button"

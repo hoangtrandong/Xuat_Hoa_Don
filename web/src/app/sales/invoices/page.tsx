@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Receipt,
   CheckCircle2,
@@ -15,6 +15,7 @@ import {
   Layers,
   ShieldCheck,
   FileSpreadsheet,
+  X,
 } from "lucide-react";
 import PageHeader from "@/components/ui/PageHeader";
 import Badge from "@/components/ui/Badge";
@@ -166,8 +167,17 @@ interface IssuedInvoiceRecord {
   amount_in_words: string;
   note: string;
   issued_at: string | null;
+  created_at?: string | null;
   items: PreviewLine[];
   provider_payload: Record<string, unknown>;
+}
+
+function normalizeInvoiceSearch(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("vi")
+    .trim();
 }
 
 export default function EInvoiceGatewayPage() {
@@ -192,6 +202,11 @@ export default function EInvoiceGatewayPage() {
   const [selectedOrders, setSelectedOrders] = useState<string[]>([]);
   const [previewDocs, setPreviewDocs] = useState<PreviewDocument[]>([]);
   const [issuedList, setIssuedList] = useState<IssuedInvoiceRecord[]>([]);
+  const [historySearch, setHistorySearch] = useState("");
+  const [historyStatusFilter, setHistoryStatusFilter] = useState("ALL");
+  const [historyProviderFilter, setHistoryProviderFilter] = useState("ALL");
+  const [historyFromDate, setHistoryFromDate] = useState("");
+  const [historyToDate, setHistoryToDate] = useState("");
   const [showPayloadJson, setShowPayloadJson] = useState(false);
   const [selectedHistoryInvoice, setSelectedHistoryInvoice] = useState<IssuedInvoiceRecord | null>(null);
   const [isExportViettelModalOpen, setIsExportViettelModalOpen] = useState(false);
@@ -206,6 +221,7 @@ export default function EInvoiceGatewayPage() {
   const [lookingUpMst, setLookingUpMst] = useState(false);
   const [previewingIntrustPdf, setPreviewingIntrustPdf] = useState(false);
   const [cancellingDraftId, setCancellingDraftId] = useState<number | null>(null);
+  const [publishingReviewDraftId, setPublishingReviewDraftId] = useState<number | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [issuing, setIssuing] = useState(false);
@@ -232,11 +248,13 @@ export default function EInvoiceGatewayPage() {
         candParams.set("supplier_code", supCode ?? supplierFilter);
       }
       const candQs = candParams.toString();
+      const issuedParams = new URLSearchParams({ limit: "500" });
+      if (effDistId) issuedParams.set("distributor_id", String(effDistId));
 
       const [cfgRes, ordRes, issRes] = await Promise.all([
         apiFetch(`${API_URL}/einvoice/invoice-configs${effDistId ? `?distributor_id=${effDistId}` : ""}`),
         apiFetch(`${API_URL}/einvoice/candidate-orders${candQs ? `?${candQs}` : ""}`),
-        apiFetch(`${API_URL}/einvoice/issued${effDistId ? `?distributor_id=${effDistId}` : ""}`),
+        apiFetch(`${API_URL}/einvoice/issued?${issuedParams.toString()}`),
       ]);
 
       const cfgList: InvoiceConfigOption[] = cfgRes.ok ? await cfgRes.json() : [];
@@ -488,9 +506,73 @@ export default function EInvoiceGatewayPage() {
     }
   }
 
+  async function handlePreviewHistoryInvoice(inv: IssuedInvoiceRecord) {
+    setError("");
+    setMessage("");
+    const previewWindow = window.open("", "_blank");
+    if (!previewWindow) {
+      setError("Trình duyệt đã chặn cửa sổ xem PDF. Hãy cho phép popup rồi thử lại.");
+      return;
+    }
+    try {
+      const res = await apiFetch(`${API_URL}/einvoice/issued/${inv.id}/intrust-preview`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Không thể xem trước PDF hóa đơn.");
+      const b64 = String(data.file_content || "").replace(/^data:application\/pdf;base64,/, "");
+      const binary = window.atob(b64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const blobUrl = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+      previewWindow.location.href = blobUrl;
+      setMessage(`Đã mở PDF xem trước của ${inv.buyer_name}.`);
+    } catch (err) {
+      previewWindow.close();
+      setError(err instanceof Error ? err.message : "Lỗi xem trước PDF hóa đơn.");
+    }
+  }
+
+  async function handlePublishReviewDraft(inv: IssuedInvoiceRecord) {
+    const uncertain = inv.provider_status === "DMS_ISSUE_UNCERTAIN";
+    const confirmText = uncertain
+      ? `Chưa xác định được Intrust đã nhận hóa đơn của ${inv.buyer_name} hay chưa.\n\nHãy kiểm tra cổng Intrust trước. Chỉ xác nhận tiếp tục nếu chắc chắn hóa đơn chưa được tạo/phát hành.`
+      : `Xác nhận phát hành hóa đơn cho ${inv.buyer_name}?\n\nTổng thanh toán: ${formatVND(inv.total_payment)}\nKý hiệu: ${inv.invoice_series}\n\nHành động này sẽ gửi chính payload đã duyệt sang Intrust.`;
+    if (!window.confirm(confirmText)) return;
+
+    setPublishingReviewDraftId(inv.id);
+    setError("");
+    setMessage("");
+    try {
+      const res = await apiFetch(
+        `${API_URL}/einvoice/issued/${inv.id}/publish-intrust-review-draft`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirm_not_issued: uncertain }),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Không thể phát hành nháp Intrust.");
+      if (data.status === "reconciled") {
+        setMessage(data.message || "Đã đối soát hóa đơn đã tồn tại trên Intrust; không gửi lại.");
+      } else {
+        setMessage(data.message || "Đã gửi phát hành bản nháp đã duyệt sang Intrust.");
+      }
+      await loadData(selectedDistId);
+    } catch (err) {
+      const errorMessage =
+        err instanceof Error ? err.message : "Lỗi phát hành nháp Intrust.";
+      await loadData(selectedDistId);
+      setError(errorMessage);
+    } finally {
+      setPublishingReviewDraftId(null);
+    }
+  }
+
   async function handleCancelDraftInvoice(inv: IssuedInvoiceRecord) {
     const intrustHint =
-      inv.provider === "INTRUST"
+      inv.provider === "INTRUST" && inv.provider_status !== "DMS_REVIEW_PENDING"
         ? "\n\nLưu ý: Nếu bản nháp này đã gửi lên cổng IntrustDSS (GHI_TAM), vui lòng xóa thêm bản ghi tạm trên web portal IntrustDSS nếu cần."
         : "";
     if (
@@ -500,6 +582,7 @@ export default function EInvoiceGatewayPage() {
     ) {
       return;
     }
+
     setCancellingDraftId(inv.id);
     setError("");
     setMessage("");
@@ -520,6 +603,73 @@ export default function EInvoiceGatewayPage() {
     } finally {
       setCancellingDraftId(null);
     }
+  }
+
+  const historyProviders = useMemo(
+    () =>
+      Array.from(
+        new Set(issuedList.map((invoice) => invoice.provider.trim()).filter(Boolean)),
+      ).sort((a, b) => a.localeCompare(b)),
+    [issuedList],
+  );
+
+  const filteredIssuedList = useMemo(() => {
+    const query = normalizeInvoiceSearch(historySearch);
+    return issuedList.filter((invoice) => {
+      if (historyStatusFilter !== "ALL" && invoice.status !== historyStatusFilter) {
+        return false;
+      }
+      if (
+        historyProviderFilter !== "ALL" &&
+        invoice.provider.toUpperCase() !== historyProviderFilter
+      ) {
+        return false;
+      }
+      const invoiceDate = (invoice.issued_at || invoice.created_at || "").slice(0, 10);
+      if (historyFromDate && (!invoiceDate || invoiceDate < historyFromDate)) return false;
+      if (historyToDate && (!invoiceDate || invoiceDate > historyToDate)) return false;
+      if (!query) return true;
+
+      const searchText = normalizeInvoiceSearch(
+        [
+          invoice.provider,
+          invoice.invoice_series,
+          invoice.invoice_number,
+          invoice.tax_authority_code,
+          invoice.source_order_numbers.join(" "),
+          invoice.buyer_code,
+          invoice.buyer_name,
+          invoice.buyer_legal_name,
+          invoice.buyer_tax_code,
+          invoice.transaction_id,
+          invoice.other_id,
+        ].join(" "),
+      );
+      return searchText.includes(query);
+    });
+  }, [
+    issuedList,
+    historySearch,
+    historyStatusFilter,
+    historyProviderFilter,
+    historyFromDate,
+    historyToDate,
+  ]);
+
+  const hasHistoryFilters = Boolean(
+    historySearch ||
+      historyStatusFilter !== "ALL" ||
+      historyProviderFilter !== "ALL" ||
+      historyFromDate ||
+      historyToDate,
+  );
+
+  function clearHistoryFilters() {
+    setHistorySearch("");
+    setHistoryStatusFilter("ALL");
+    setHistoryProviderFilter("ALL");
+    setHistoryFromDate("");
+    setHistoryToDate("");
   }
 
   return (
@@ -656,7 +806,7 @@ export default function EInvoiceGatewayPage() {
               : "border-transparent text-slate-500 hover:bg-slate-50 hover:text-slate-800"
           }`}
         >
-          <FileCheck2 size={16} /> Lịch Sử Hóa Đơn Đã Phát Hành ({issuedList.length})
+          <FileCheck2 size={16} /> Lịch sử hóa đơn ({issuedList.length})
         </button>
         <button
           onClick={() => setActiveTab("tax_inventory")}
@@ -678,6 +828,11 @@ export default function EInvoiceGatewayPage() {
         <DmsInvoiceConsolidationPanel
           distributorId={selectedDistId}
           invoiceConfigId={selectedConfigId}
+          onReviewDraftCreated={(createdMessage) => {
+            setMessage(createdMessage);
+            setActiveTab("history");
+            void loadData(selectedDistId);
+          }}
           distributorLabel={
             distributors.find((d) => d.id === selectedDistId)
               ? `[${distributors.find((d) => d.id === selectedDistId)!.code}] ${distributors.find((d) => d.id === selectedDistId)!.name}`
@@ -1158,6 +1313,86 @@ export default function EInvoiceGatewayPage() {
               </button>
             </div>
           )}
+          <div className="border-b border-slate-200 bg-slate-50 px-3 py-2.5 space-y-2">
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
+              <label className="relative sm:col-span-2 xl:col-span-2">
+                <Search
+                  size={14}
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+                <input
+                  type="search"
+                  value={historySearch}
+                  onChange={(event) => setHistorySearch(event.target.value)}
+                  placeholder="Tìm khách hàng, MST, mã đơn, số HĐ, mã CQT..."
+                  aria-label="Tìm hóa đơn trong lịch sử"
+                  className="w-full rounded border border-slate-300 bg-white py-1.5 pl-8 pr-2 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                />
+              </label>
+              <select
+                value={historyProviderFilter}
+                onChange={(event) => setHistoryProviderFilter(event.target.value)}
+                aria-label="Lọc theo nhà mạng"
+                className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              >
+                <option value="ALL">Tất cả nhà mạng</option>
+                {historyProviders.map((providerName) => (
+                  <option key={providerName} value={providerName.toUpperCase()}>
+                    {providerName}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={historyStatusFilter}
+                onChange={(event) => setHistoryStatusFilter(event.target.value)}
+                aria-label="Lọc theo trạng thái hóa đơn"
+                className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              >
+                <option value="ALL">Tất cả trạng thái</option>
+                <option value="DRAFT">Nháp</option>
+                <option value="ISSUED">Đã phát hành</option>
+                <option value="SIGNED">Đã cấp mã CQT</option>
+                <option value="ERROR">Lỗi</option>
+                <option value="CANCELLED">Đã hủy</option>
+                <option value="ADJUSTED">Đã điều chỉnh</option>
+                <option value="REPLACED">Đã thay thế</option>
+              </select>
+              <div className="flex items-center gap-2">
+                <input
+                  type="date"
+                  value={historyFromDate}
+                  onChange={(event) => setHistoryFromDate(event.target.value)}
+                  aria-label="Từ ngày tạo hóa đơn"
+                  title="Từ ngày tạo hóa đơn"
+                  className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                />
+                <span className="text-[10px] text-slate-400">đến</span>
+                <input
+                  type="date"
+                  value={historyToDate}
+                  onChange={(event) => setHistoryToDate(event.target.value)}
+                  aria-label="Đến ngày tạo hóa đơn"
+                  title="Đến ngày tạo hóa đơn"
+                  className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>
+                Hiển thị <strong className="text-slate-700">{filteredIssuedList.length}</strong> /{" "}
+                {issuedList.length} hóa đơn
+              </span>
+              {hasHistoryFilters && (
+                <button
+                  type="button"
+                  onClick={clearHistoryFilters}
+                  className="inline-flex items-center gap-1 rounded px-2 py-1 font-semibold text-sky-700 hover:bg-sky-50"
+                >
+                  <X size={12} /> Xóa bộ lọc
+                </button>
+              )}
+            </div>
+          </div>
           <table className="w-full text-sm text-left">
             <thead className="bg-gray-50 text-gray-600 text-xs uppercase border-b border-gray-200">
               <tr>
@@ -1172,14 +1407,16 @@ export default function EInvoiceGatewayPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {issuedList.length === 0 ? (
+              {filteredIssuedList.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="px-4 py-8 text-center text-gray-400">
-                    Chưa có hóa đơn điện tử nào được phát hành.
+                    {issuedList.length === 0
+                      ? "Chưa có hóa đơn điện tử nào."
+                      : "Không tìm thấy hóa đơn phù hợp với bộ lọc."}
                   </td>
                 </tr>
               ) : (
-                issuedList.map((inv) => (
+                filteredIssuedList.map((inv) => (
                   <tr key={inv.id} className="hover:bg-gray-50">
                     <td className="px-4 py-3">
                       <span className="px-2.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-xs">
@@ -1228,7 +1465,17 @@ export default function EInvoiceGatewayPage() {
                           : "Nháp"}
                       </Badge>
                       {inv.provider_status && (
-                        <div className="text-[10px] font-mono text-gray-400 mt-0.5">{inv.provider_status}</div>
+                        <div className="text-[10px] text-gray-500 mt-0.5">
+                          {inv.provider_status === "DMS_REVIEW_PENDING"
+                            ? "Nháp nội bộ · Chờ duyệt"
+                            : inv.provider_status === "DMS_ISSUING"
+                              ? "Đang gửi Intrust"
+                              : inv.provider_status === "DMS_ISSUE_UNCERTAIN"
+                                ? "Cần đối soát Intrust"
+                                : inv.provider_status === "DMS_PUBLISH_REJECTED"
+                                  ? "Intrust từ chối"
+                                  : inv.provider_status}
+                        </div>
                       )}
                       {inv.provider_error && (
                         <div className="text-[10px] text-red-600 mt-0.5 max-w-[160px] truncate" title={inv.provider_error}>
@@ -1237,7 +1484,29 @@ export default function EInvoiceGatewayPage() {
                       )}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <div className="inline-flex items-center gap-2.5">
+                      <div className="inline-flex flex-wrap items-center justify-end gap-2.5">
+                        {inv.provider === "INTRUST" &&
+                          inv.status === "DRAFT" &&
+                          (inv.provider_status === "DMS_REVIEW_PENDING" ||
+                            inv.provider_status === "DMS_ISSUE_UNCERTAIN") && (
+                            <button
+                              type="button"
+                              disabled={publishingReviewDraftId === inv.id}
+                              onClick={() => void handlePublishReviewDraft(inv)}
+                              className="text-sky-700 hover:underline text-xs font-bold disabled:opacity-50"
+                              title={
+                                inv.provider_status === "DMS_ISSUE_UNCERTAIN"
+                                  ? "Đối soát theo mã hóa đơn; chỉ gửi lại sau khi xác nhận chưa tạo trên Intrust"
+                                  : "Phát hành chính payload nháp đã duyệt"
+                              }
+                            >
+                              {publishingReviewDraftId === inv.id
+                                ? "Đang xử lý..."
+                                : inv.provider_status === "DMS_ISSUE_UNCERTAIN"
+                                  ? "Đối soát / gửi lại"
+                                  : "Phát hành"}
+                            </button>
+                          )}
                         {inv.link_pdf_file && (
                           <a
                             href={inv.link_pdf_file}
@@ -1249,7 +1518,21 @@ export default function EInvoiceGatewayPage() {
                             PDF
                           </a>
                         )}
-                        {(inv.status === "DRAFT" || inv.status === "ERROR") && (
+                        {inv.provider === "INTRUST" &&
+                          inv.status === "DRAFT" &&
+                          !inv.link_pdf_file && (
+                            <button
+                              type="button"
+                              onClick={() => void handlePreviewHistoryInvoice(inv)}
+                              className="text-emerald-700 hover:underline text-xs font-semibold"
+                              title="Xem PDF từ đúng payload nháp đã lưu"
+                            >
+                              PDF xem trước
+                            </button>
+                          )}
+                        {(inv.status === "DRAFT" || inv.status === "ERROR") &&
+                          inv.provider_status !== "DMS_ISSUING" &&
+                          inv.provider_status !== "DMS_ISSUE_UNCERTAIN" && (
                           <button
                             type="button"
                             disabled={cancellingDraftId === inv.id}

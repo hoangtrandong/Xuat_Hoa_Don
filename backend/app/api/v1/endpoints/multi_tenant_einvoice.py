@@ -3344,6 +3344,15 @@ def cancel_draft_issued_invoice(
     ensure_entity_in_distributor_scope(current_user, inv.distributor_id)
 
     current_status = (inv.status or "").upper()
+    provider_status = (inv.provider_status or "").upper()
+    if provider_status in {"DMS_ISSUING", "DMS_ISSUE_UNCERTAIN"}:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Hóa đơn đang phát hành hoặc chưa xác định kết quả ở Intrust. "
+                "Không thể hủy/nhả khóa đơn cho đến khi đối soát trên Intrust hoàn tất."
+            ),
+        )
     if current_status == "CANCELLED":
         release_invoice_order_links(db, inv.id)
         db.commit()
@@ -6464,6 +6473,10 @@ def sync_intrust_invoice_statuses(
     stmt = select(IssuedInvoice).where(
         func.upper(IssuedInvoice.provider) == "INTRUST",
         IssuedInvoice.other_id.is_not(None),
+        or_(
+            IssuedInvoice.provider_status.is_(None),
+            IssuedInvoice.provider_status.notin_(("DMS_REVIEW_PENDING", "DMS_PUBLISH_REJECTED")),
+        ),
     )
 
     if not is_super_admin_user(current_user) and current_user.distributor_id is not None:
@@ -6510,6 +6523,22 @@ def sync_intrust_invoice_statuses(
         for inv in inv_group:
             remote = remote_by_other_id.get(str(inv.other_id or "").strip())
             if not remote:
+                if (inv.provider_status or "").upper() == "DMS_ISSUING":
+                    inv.provider_status = "DMS_ISSUE_UNCERTAIN"
+                    inv.provider_error = (
+                        "Intrust chưa trả về hóa đơn theo mã đối soát. "
+                        "Cần kiểm tra trên cổng Intrust trước khi gửi lại."
+                    )
+                    db.add(inv)
+                    updated_items.append(
+                        {
+                            "id": inv.id,
+                            "other_id": inv.other_id,
+                            "provider_status": inv.provider_status,
+                            "status": inv.status,
+                            "message": inv.provider_error,
+                        }
+                    )
                 continue
 
             if remote.get("id"):
@@ -6625,7 +6654,12 @@ class DmsConsolidationIntrustIssueRequest(BaseModel):
     group_keys: list[str] = Field(min_length=1)
     invoice_config_id: int | None = None
     publish_immediately: bool = False
+    internal_review_only: bool = False
     custom_note: str = ""
+
+
+class PublishIntrustReviewDraftRequest(BaseModel):
+    confirm_not_issued: bool = False
 
 
 def _resolve_default_intrust_config(
@@ -6786,7 +6820,7 @@ def issue_consolidated_groups_via_intrust(
     current_user: User = Depends(get_current_user),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
-    """Gửi nháp (/v1/exportInvoiceDraft) hoặc phát hành trực tiếp (/v1/exportInvoice) sang IntrustDSS từ Tab 1 Tổng hợp DMS."""
+    """Tạo nháp duyệt nội bộ hoặc phát hành trực tiếp hóa đơn DMS qua IntrustDSS."""
     idem_key = idempotency_key if isinstance(idempotency_key, str) else None
     is_replay, cached_resp, idem_hash = check_idempotency(
         db,
@@ -6803,6 +6837,18 @@ def issue_consolidated_groups_via_intrust(
             "einvoice:issue",
             fallback_resource_write="einvoice:write",
             action_label="phát hành trực tiếp hóa đơn điện tử IntrustDSS",
+        )
+    elif payload.internal_review_only:
+        require_sod_permission(
+            current_user,
+            "einvoice:draft",
+            fallback_resource_write="einvoice:write",
+            action_label="tạo nháp duyệt hóa đơn điện tử",
+        )
+    if payload.publish_immediately and payload.internal_review_only:
+        raise HTTPException(
+            status_code=400,
+            detail="Không thể vừa tạo nháp duyệt nội bộ vừa phát hành ngay.",
         )
     from app.services.einvoice_gateway import (
         IntrustEInvoiceProvider,
@@ -6960,11 +7006,17 @@ def issue_consolidated_groups_via_intrust(
         )
         try:
             ensure_orders_not_already_invoiced(db, dist.id, order_nums)
-            issue_res = provider_impl.issue_invoice(
-                doc=doc,
-                config=effective_cfg,
-                publish_immediately=payload.publish_immediately,
-            )
+            if payload.internal_review_only:
+                issue_res = provider_impl.create_internal_review_draft(
+                    doc=doc,
+                    config=effective_cfg,
+                )
+            else:
+                issue_res = provider_impl.issue_invoice(
+                    doc=doc,
+                    config=effective_cfg,
+                    publish_immediately=payload.publish_immediately,
+                )
             inv = IssuedInvoice(
                 distributor_id=dist.id,
                 invoice_config_id=effective_cfg.id,
@@ -7083,6 +7135,233 @@ def issue_consolidated_groups_via_intrust(
         user_id=getattr(current_user, "id", None),
     )
     return response_payload
+
+
+@router.post("/issued/{invoice_id}/publish-intrust-review-draft")
+def publish_intrust_review_draft(
+    invoice_id: int,
+    payload: PublishIntrustReviewDraftRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Phát hành payload đã duyệt nội bộ, không tái tạo hóa đơn hoặc mã other_id."""
+    from app.services.accounting_period_service import ensure_period_not_locked
+    from app.services.einvoice_gateway import (
+        DuplicateInvoiceOrderError,
+        IntrustEInvoiceProvider,
+        ensure_orders_not_already_invoiced,
+    )
+
+    require_sod_permission(
+        current_user,
+        "einvoice:issue",
+        fallback_resource_write="einvoice:write",
+        action_label="phát hành nháp hóa đơn Intrust đã duyệt",
+    )
+    inv = db.scalar(
+        select(IssuedInvoice).where(IssuedInvoice.id == invoice_id).with_for_update()
+    )
+    if inv is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản nháp hóa đơn.")
+    ensure_entity_in_distributor_scope(current_user, inv.distributor_id)
+
+    provider_state = (inv.provider_status or "").strip().upper()
+    if (inv.provider or "").strip().upper() != "INTRUST" or inv.status != "DRAFT":
+        raise HTTPException(status_code=400, detail="Chỉ phát hành được nháp Intrust đang chờ duyệt.")
+    if provider_state == "DMS_ISSUING":
+        raise HTTPException(
+            status_code=409,
+            detail="Yêu cầu phát hành đang được xử lý/đối soát. Không gửi lại; hãy đồng bộ trạng thái Intrust.",
+        )
+    if provider_state not in {"DMS_REVIEW_PENDING", "DMS_ISSUE_UNCERTAIN"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Nháp này không ở trạng thái chờ duyệt nội bộ hoặc chờ xác nhận phát hành.",
+        )
+
+    cfg = db.get(DistributorInvoiceConfig, inv.invoice_config_id) if inv.invoice_config_id else None
+    if cfg is None or (cfg.provider or "").strip().upper() != "INTRUST":
+        raise HTTPException(status_code=400, detail="Không tìm thấy cấu hình Intrust của bản nháp.")
+    ensure_entity_in_distributor_scope(current_user, cfg.distributor_id)
+    if cfg.distributor_id != inv.distributor_id:
+        raise HTTPException(status_code=400, detail="Cấu hình Intrust không thuộc Nhà phân phối của nháp.")
+
+    saved_payload = inv.provider_payload if isinstance(inv.provider_payload, dict) else {}
+    invoice_payload = saved_payload.get("invoice")
+    other_id = str(inv.other_id or "").strip()
+    if (
+        not isinstance(invoice_payload, dict)
+        or not other_id
+        or str(invoice_payload.get("other_id") or "").strip() != other_id
+    ):
+        raise HTTPException(status_code=400, detail="Payload nháp không hợp lệ hoặc mã đối soát không khớp.")
+
+    dist = db.get(Distributor, inv.distributor_id)
+    seller_tax = (inv.seller_tax_code or (dist.tax_code if dist else "") or "").strip()
+    password = decrypt_supplier_secret(cfg.encrypted_secret) or ""
+    client = IntrustEInvoiceClient(
+        taxcode=seller_tax,
+        username=(cfg.username or "").strip(),
+        password=password,
+        base_url=cfg.api_url,
+    )
+
+    if provider_state == "DMS_ISSUE_UNCERTAIN":
+        try:
+            remote = client.get_invoices_by_other_ids([other_id])
+        except IntrustEInvoiceError as exc:
+            raise HTTPException(status_code=502, detail=f"Không đối soát được nháp với Intrust: {exc}") from exc
+        if remote:
+            found = remote[0]
+            inv.external_invoice_id = str(found.get("id") or "") or inv.external_invoice_id
+            inv.invoice_number = str(found.get("invoice_number") or "") or inv.invoice_number
+            inv.invoice_series = str(found.get("invoice_series") or inv.invoice_series)
+            inv.tax_authority_code = str(found.get("tax_authority_code") or "") or inv.tax_authority_code
+            inv.verify_code = str(found.get("verify_code") or "") or inv.verify_code
+            inv.link_pdf_file = str(found.get("link_pdf_file") or "") or inv.link_pdf_file
+            inv.provider_status = str(found.get("status") or inv.provider_status)
+            inv.status = map_intrust_status_to_internal(inv.provider_status, default_status=inv.status)
+            inv.provider_error = str(found.get("error_content_invoice") or "") or None
+            if inv.status in {"ISSUED", "SIGNED"} and inv.issued_at is None:
+                inv.issued_at = datetime.utcnow()
+            db.add(inv)
+            db.commit()
+            return {
+                "status": "reconciled",
+                "invoice_id": inv.id,
+                "invoice_status": inv.status,
+                "provider_status": inv.provider_status,
+                "invoice_number": inv.invoice_number,
+                "tax_authority_code": inv.tax_authority_code,
+                "message": "Đã tìm thấy hóa đơn theo mã đối soát; không gửi phát hành lần nữa.",
+            }
+        if not payload.confirm_not_issued:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Intrust chưa trả kết quả cho mã này. Hãy kiểm tra trên cổng Intrust; "
+                    "chỉ xác nhận gửi lại nếu chắc chắn hóa đơn chưa được tạo/phát hành."
+                ),
+            )
+
+    ensure_period_not_locked(
+        db,
+        (inv.created_at or datetime.utcnow()).date(),
+        distributor_id=inv.distributor_id,
+        action_label="phát hành nháp hóa đơn Intrust",
+    )
+    try:
+        ensure_orders_not_already_invoiced(
+            db,
+            inv.distributor_id,
+            list(inv.source_order_numbers or []),
+            exclude_invoice_id=inv.id,
+        )
+    except DuplicateInvoiceOrderError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    inv.provider_status = "DMS_ISSUING"
+    inv.provider_error = None
+    inv.provider_response = {"workflow_state": "DMS_ISSUING", "other_id": other_id}
+    db.add(inv)
+    db.commit()
+
+    provider_impl = IntrustEInvoiceProvider()
+    try:
+        issue_res = provider_impl.publish_saved_payload(saved_payload, cfg, seller_tax)
+    except IntrustEInvoiceError as exc:
+        inv = db.get(IssuedInvoice, invoice_id)
+        if inv is not None:
+            inv.provider_status = "DMS_PUBLISH_REJECTED" if exc.code else "DMS_ISSUE_UNCERTAIN"
+            inv.provider_error = str(exc)
+            inv.provider_response = {
+                "workflow_state": inv.provider_status,
+                "error": str(exc),
+                "code": exc.code,
+                "raw_response": exc.raw_response,
+            }
+            db.add(inv)
+            db.commit()
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"Intrust từ chối phát hành: {exc}. Hãy sửa dữ liệu bằng cách hủy nháp và tạo lại."
+                if exc.code
+                else (
+                    f"Chưa xác định được Intrust đã nhận yêu cầu hay chưa: {exc}. "
+                    "Hãy đồng bộ/đối soát mã hóa đơn trước khi thử lại."
+                )
+            ),
+        ) from exc
+
+    inv = db.get(IssuedInvoice, invoice_id)
+    if inv is None:
+        raise HTTPException(status_code=500, detail="Không tìm thấy bản ghi nháp sau khi Intrust phản hồi.")
+    inv.external_invoice_id = issue_res.get("external_invoice_id") or inv.external_invoice_id
+    inv.invoice_number = issue_res.get("invoice_number") or inv.invoice_number
+    inv.invoice_series = issue_res.get("invoice_series") or inv.invoice_series
+    inv.invoice_template_code = issue_res.get("invoice_template_code") or inv.invoice_template_code
+    inv.tax_authority_code = issue_res.get("tax_authority_code") or inv.tax_authority_code
+    inv.verify_code = issue_res.get("verify_code") or inv.verify_code
+    inv.link_pdf_file = issue_res.get("link_pdf_file") or inv.link_pdf_file
+    inv.transaction_id = issue_res.get("transaction_id") or inv.transaction_id
+    inv.provider_status = issue_res.get("provider_status")
+    inv.provider_error = issue_res.get("provider_error")
+    inv.status = issue_res.get("status") or "ISSUED"
+    inv.provider_response = issue_res.get("raw_response") or {}
+    if inv.status in {"ISSUED", "SIGNED"}:
+        inv.issued_at = datetime.utcnow()
+    db.add(inv)
+    db.commit()
+    return {
+        "status": "success",
+        "invoice_id": inv.id,
+        "invoice_status": inv.status,
+        "provider_status": inv.provider_status,
+        "invoice_number": inv.invoice_number,
+        "tax_authority_code": inv.tax_authority_code,
+        "message": "Đã gửi phát hành đúng bản nháp đã duyệt sang Intrust.",
+    }
+
+
+@router.post("/issued/{invoice_id}/intrust-preview")
+def preview_saved_intrust_invoice(
+    invoice_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Xem PDF từ đúng payload nháp đã lưu, không tạo hoặc phát hành hóa đơn."""
+    inv = db.get(IssuedInvoice, invoice_id)
+    if inv is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hóa đơn cần xem trước.")
+    ensure_entity_in_distributor_scope(current_user, inv.distributor_id)
+    if (inv.provider or "").strip().upper() != "INTRUST":
+        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ xem trước hóa đơn Intrust.")
+    cfg = db.get(DistributorInvoiceConfig, inv.invoice_config_id) if inv.invoice_config_id else None
+    if cfg is None or (cfg.provider or "").strip().upper() != "INTRUST":
+        raise HTTPException(status_code=400, detail="Không tìm thấy cấu hình Intrust của hóa đơn.")
+    saved_payload = inv.provider_payload if isinstance(inv.provider_payload, dict) else {}
+    if not isinstance(saved_payload.get("invoice"), dict):
+        raise HTTPException(status_code=400, detail="Hóa đơn chưa có payload để xem trước.")
+    dist = db.get(Distributor, inv.distributor_id)
+    seller_tax = (inv.seller_tax_code or (dist.tax_code if dist else "") or "").strip()
+    client = IntrustEInvoiceClient(
+        taxcode=seller_tax,
+        username=(cfg.username or "").strip(),
+        password=decrypt_supplier_secret(cfg.encrypted_secret) or "",
+        base_url=cfg.api_url,
+    )
+    try:
+        preview = client.preview_invoice(saved_payload)
+    except IntrustEInvoiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {
+        "status": "success",
+        "file_name": preview["file_name"],
+        "file_content": preview["file_content"],
+        "invoice_series": inv.invoice_series,
+        "buyer_name": inv.buyer_name,
+    }
 
 
 class IntrustBusinessInfoLookupRequest(BaseModel):

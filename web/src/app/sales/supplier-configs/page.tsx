@@ -868,6 +868,9 @@ export default function MultiTenantSupplierConfigsPage() {
   const [uploadingSupId, setUploadingSupId] = useState<number | null>(null);
   const [deletingSupId, setDeletingSupId] = useState<number | null>(null);
   const [deletingDistId, setDeletingDistId] = useState<number | null>(null);
+  const [deletingInvId, setDeletingInvId] = useState<number | null>(null);
+  const [selectedInvIds, setSelectedInvIds] = useState<number[]>([]);
+  const [bulkDeletingInv, setBulkDeletingInv] = useState(false);
 
   const loadAll = useCallback(async (distId?: number | null) => {
     setLoading(true);
@@ -898,7 +901,12 @@ export default function MultiTenantSupplierConfigsPage() {
         apiFetch(`${API_URL}/einvoice/invoice-configs${query}`),
       ]);
       if (supRes.ok) setSupplierConfigs(await supRes.json());
-      if (invRes.ok) setInvoiceConfigs(await invRes.json());
+      if (invRes.ok) {
+        const invList: InvoiceConfigItem[] = await invRes.json();
+        setInvoiceConfigs(invList);
+        const validIds = new Set(invList.map((item) => item.id));
+        setSelectedInvIds((prev) => prev.filter((id) => validIds.has(id)));
+      }
     } catch {
       setError("Không thể tải dữ liệu cấu hình đa Nhà phân phối.");
     } finally {
@@ -1290,6 +1298,98 @@ export default function MultiTenantSupplierConfigsPage() {
     }
   }
 
+  function toggleSelectInvoiceConfig(id: number) {
+    setSelectedInvIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
+  async function deleteInvoiceConfig(ic: InvoiceConfigItem) {
+    if (
+      !window.confirm(
+        `Bạn có chắc muốn xóa mẫu HĐĐT "${ic.config_name}" (${ic.provider} - ${ic.invoice_template_code} / ${ic.invoice_series})?\n\nLưu ý: Các hóa đơn đã phát hành trước đó vẫn được giữ nguyên, nhưng thao tác xóa cấu hình mẫu này không thể hoàn tác.`
+      )
+    ) {
+      return;
+    }
+
+    setError("");
+    setMessage("");
+    setDeletingInvId(ic.id);
+    try {
+      const res = await apiFetch(`${API_URL}/einvoice/invoice-configs/${ic.id}`, {
+        method: "DELETE",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Không thể xóa mẫu cấu hình HĐĐT.");
+      if (editingInvId === ic.id) {
+        setInvDrawerOpen(false);
+        setEditingInvId(null);
+      }
+      setSelectedInvIds((prev) => prev.filter((item) => item !== ic.id));
+      setMessage(`Đã xóa mẫu HĐĐT "${ic.config_name}" (${ic.provider}).`);
+      await loadAll(selectedDistributorId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Lỗi khi xóa mẫu cấu hình HĐĐT.");
+    } finally {
+      setDeletingInvId(null);
+    }
+  }
+
+  async function deleteSelectedInvoiceConfigs() {
+    if (selectedInvIds.length === 0) return;
+    const targets = invoiceConfigs.filter((ic) => selectedInvIds.includes(ic.id));
+    if (targets.length === 0) {
+      setSelectedInvIds([]);
+      return;
+    }
+    const previewNames = targets
+      .map((ic) => `- ${ic.config_name} (${ic.provider} • ${ic.invoice_template_code}/${ic.invoice_series})`)
+      .join("\n");
+    if (
+      !window.confirm(
+        `Bạn có chắc muốn xóa ${targets.length} mẫu HĐĐT đã chọn?\n\n${previewNames}\n\nLưu ý: Các hóa đơn đã phát hành trước đó vẫn được giữ nguyên. Thao tác này không thể hoàn tác.`
+      )
+    ) {
+      return;
+    }
+
+    setError("");
+    setMessage("");
+    setBulkDeletingInv(true);
+    try {
+      const failed: string[] = [];
+      let deletedCount = 0;
+      for (const ic of targets) {
+        const res = await apiFetch(`${API_URL}/einvoice/invoice-configs/${ic.id}`, {
+          method: "DELETE",
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          failed.push(`${ic.config_name}: ${data.detail || "Lỗi xóa"}`);
+        } else {
+          deletedCount += 1;
+          if (editingInvId === ic.id) {
+            setInvDrawerOpen(false);
+            setEditingInvId(null);
+          }
+        }
+      }
+      setSelectedInvIds([]);
+      if (deletedCount > 0) {
+        setMessage(`Đã xóa thành công ${deletedCount} mẫu HĐĐT.`);
+      }
+      if (failed.length > 0) {
+        setError(`Không thể xóa ${failed.length} mẫu: ${failed.join("; ")}`);
+      }
+      await loadAll(selectedDistributorId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Lỗi khi xóa các mẫu HĐĐT đã chọn.");
+    } finally {
+      setBulkDeletingInv(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -1644,7 +1744,7 @@ export default function MultiTenantSupplierConfigsPage() {
       {/* TAB 2: INVOICE CONFIGS & DYNAMIC FORM TEMPLATES */}
       {activeTab === "invoices" && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-bold text-gray-900">
                 Cấu hình Form & Cổng Hóa Đơn Điện Tử của {currentDistributor?.name}
@@ -1653,45 +1753,74 @@ export default function MultiTenantSupplierConfigsPage() {
                 Tùy chỉnh nhà mạng (MISA, Viettel, VNPT, EasyInvoice), Ký hiệu, Gộp đơn và cách thể hiện hàng khuyến mãi cho từng NPP.
               </p>
             </div>
-            <button
-              onClick={() => {
-                setEditingInvId(null);
-                setInvForm({
-                  config_name: `Mẫu HĐĐT Mới - ${currentDistributor?.code || ""}`,
-                  provider: "MISA",
-                  api_url: "https://api.meinvoice.vn/api/v2/itg/invoicepublishing",
-                  app_id: "",
-                  username: "",
-                  encrypted_secret: "",
-                  invoice_template_code: "1/001",
-                  invoice_series: "1C26TDD",
-                  default_vat_rate: 8,
-                  combine_orders: false,
-                  promo_handling: "ZERO_PRICE",
-                  discount_display: "BY_LINE",
-                  product_code_source: "SUPPLIER_SKU",
-                  default_payment_method: "TM/CK",
-                  seller_bank_account: "",
-                  seller_bank_name: "",
-                  header_title: "HÓA ĐƠN GIÁ TRỊ GIA TĂNG",
-                  theme_color: "#0284c7",
-                  footer_note: "",
-                  auto_sign: true,
-                  is_default: false,
-                });
-                setInvDrawerOpen(true);
-              }}
-              className="flex items-center gap-2 bg-sky-500 hover:bg-sky-600 text-white px-4 py-2 rounded-lg text-sm font-medium shadow-sm"
-            >
-              <Plus size={16} /> Thêm Mẫu Form HĐĐT
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedInvIds.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedInvIds([])}
+                    disabled={bulkDeletingInv}
+                    className="px-3 py-2 rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-50 text-xs font-medium disabled:opacity-50"
+                  >
+                    Bỏ chọn
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void deleteSelectedInvoiceConfigs()}
+                    disabled={bulkDeletingInv}
+                    className="flex items-center gap-1.5 bg-red-600 hover:bg-red-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium shadow-sm disabled:opacity-60"
+                  >
+                    <Trash2 size={15} />
+                    {bulkDeletingInv
+                      ? "Đang xóa..."
+                      : `Xóa đã chọn (${selectedInvIds.length})`}
+                  </button>
+                </>
+              )}
+              <button
+                onClick={() => {
+                  setEditingInvId(null);
+                  setInvForm({
+                    config_name: `Mẫu HĐĐT Mới - ${currentDistributor?.code || ""}`,
+                    provider: "MISA",
+                    api_url: "https://api.meinvoice.vn/api/v2/itg/invoicepublishing",
+                    app_id: "",
+                    username: "",
+                    encrypted_secret: "",
+                    invoice_template_code: "1/001",
+                    invoice_series: "1C26TDD",
+                    default_vat_rate: 8,
+                    combine_orders: false,
+                    promo_handling: "ZERO_PRICE",
+                    discount_display: "BY_LINE",
+                    product_code_source: "SUPPLIER_SKU",
+                    default_payment_method: "TM/CK",
+                    seller_bank_account: "",
+                    seller_bank_name: "",
+                    header_title: "HÓA ĐƠN GIÁ TRỊ GIA TĂNG",
+                    theme_color: "#0284c7",
+                    footer_note: "",
+                    auto_sign: true,
+                    is_default: false,
+                  });
+                  setInvDrawerOpen(true);
+                }}
+                className="flex items-center gap-2 bg-sky-500 hover:bg-sky-600 text-white px-4 py-2 rounded-lg text-sm font-medium shadow-sm"
+              >
+                <Plus size={16} /> Thêm Mẫu Form HĐĐT
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {invoiceConfigs.map((ic) => (
+            {invoiceConfigs.map((ic) => {
+              const isSelected = selectedInvIds.includes(ic.id);
+              return (
               <div
                 key={ic.id}
-                className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm flex flex-col justify-between space-y-4"
+                className={`bg-white rounded-xl border p-5 shadow-sm flex flex-col justify-between space-y-4 transition-colors ${
+                  isSelected ? "border-red-400 ring-1 ring-red-300" : "border-gray-200"
+                }`}
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
@@ -1709,6 +1838,19 @@ export default function MultiTenantSupplierConfigsPage() {
                         <strong>{ic.default_vat_rate}%</strong>
                       </p>
                     </div>
+                    <label
+                      className="inline-flex items-center gap-1.5 text-xs text-gray-500 cursor-pointer select-none shrink-0"
+                      title="Chọn mẫu để xóa hàng loạt"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectInvoiceConfig(ic.id)}
+                        disabled={bulkDeletingInv || deletingInvId === ic.id}
+                        aria-label={`Chọn mẫu HĐĐT ${ic.config_name}`}
+                        className="h-4 w-4 rounded border-gray-300 text-red-600 focus:ring-red-500 cursor-pointer"
+                      />
+                    </label>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 bg-slate-50 p-3 rounded-lg border border-slate-200 text-xs">
@@ -1745,78 +1887,93 @@ export default function MultiTenantSupplierConfigsPage() {
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-gray-100 text-xs gap-2">
-                  <span className="text-gray-500 truncate max-w-[260px]">
+                <div className="flex flex-wrap items-center justify-between pt-2 border-t border-gray-100 text-xs gap-2">
+                  <span className="text-gray-500 truncate max-w-[240px]">
                     API: {ic.api_url || "Sandbox Mode"}
                   </span>
-                  {ic.provider === "INTRUST" && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    {ic.provider === "INTRUST" && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const mst = window.prompt("Nhập MST bên bán (header taxcode) để lấy mẫu HĐ. Để trống = MST của NPP:", "");
+                          if (mst === null) return;
+                          try {
+                            const res = await apiFetch(
+                              `${API_URL}/einvoice/configs/${ic.id}/intrust/templates${mst.trim() ? `?taxcode=${encodeURIComponent(mst.trim())}` : ""}`,
+                              { method: "POST" }
+                            );
+                            const data = await res.json().catch(() => ({}));
+                            if (!res.ok) {
+                              alert(data.detail || "Không thể kết nối IntrustDSS.");
+                              return;
+                            }
+                            const list = Array.isArray(data.templates) ? data.templates : [];
+                            const summary = list
+                              .map((t: { template_code?: string; invoice_series?: string }) => `${t.template_code} / ${t.invoice_series}`)
+                              .join(", ");
+                            alert(
+                              `Kết nối IntrustDSS thành công (MST: ${data.taxcode || "—"})!\nTìm thấy ${list.length} mẫu hóa đơn${summary ? `: ${summary}` : "."}`
+                            );
+                          } catch (err) {
+                            alert(err instanceof Error ? err.message : "Lỗi kết nối IntrustDSS.");
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded bg-sky-50 hover:bg-sky-100 text-sky-700 font-semibold border border-sky-200 transition-colors"
+                      >
+                        Test & Lấy mẫu HĐ
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={async () => {
-                        const mst = window.prompt("Nhập MST bên bán (header taxcode) để lấy mẫu HĐ. Để trống = MST của NPP:", "");
-                        if (mst === null) return;
-                        try {
-                          const res = await apiFetch(
-                            `${API_URL}/einvoice/configs/${ic.id}/intrust/templates${mst.trim() ? `?taxcode=${encodeURIComponent(mst.trim())}` : ""}`,
-                            { method: "POST" }
-                          );
-                          const data = await res.json().catch(() => ({}));
-                          if (!res.ok) {
-                            alert(data.detail || "Không thể kết nối IntrustDSS.");
-                            return;
-                          }
-                          const list = Array.isArray(data.templates) ? data.templates : [];
-                          const summary = list
-                            .map((t: { template_code?: string; invoice_series?: string }) => `${t.template_code} / ${t.invoice_series}`)
-                            .join(", ");
-                          alert(
-                            `Kết nối IntrustDSS thành công (MST: ${data.taxcode || "—"})!\nTìm thấy ${list.length} mẫu hóa đơn${summary ? `: ${summary}` : "."}`
-                          );
-                        } catch (err) {
-                          alert(err instanceof Error ? err.message : "Lỗi kết nối IntrustDSS.");
-                        }
+                      onClick={() => {
+                        setEditingInvId(ic.id);
+                        setInvForm({
+                          config_name: ic.config_name,
+                          provider: ic.provider,
+                          api_url: ic.api_url,
+                          app_id: ic.app_id,
+                          username: ic.username,
+                          encrypted_secret: "",
+                          invoice_template_code: ic.invoice_template_code,
+                          invoice_series: ic.invoice_series,
+                          default_vat_rate: ic.default_vat_rate,
+                          combine_orders: ic.combine_orders,
+                          promo_handling: ic.promo_handling,
+                          discount_display: ic.discount_display,
+                          product_code_source: ic.product_code_source,
+                          default_payment_method: ic.default_payment_method,
+                          seller_bank_account: ic.seller_bank_account,
+                          seller_bank_name: ic.seller_bank_name,
+                          header_title:
+                            ic.form_layout_config?.header_title || "HÓA ĐƠN GIÁ TRỊ GIA TĂNG",
+                          theme_color: ic.form_layout_config?.theme_color || "#0284c7",
+                          footer_note: ic.form_layout_config?.footer_note || "",
+                          auto_sign: ic.auto_sign,
+                          is_default: ic.is_default,
+                        });
+                        setInvDrawerOpen(true);
                       }}
-                      className="px-2.5 py-1 rounded bg-sky-50 hover:bg-sky-100 text-sky-700 font-semibold border border-sky-200 transition-colors"
+                      className="flex items-center gap-1 text-sky-600 hover:text-sky-700 font-semibold"
                     >
-                      Test & Lấy mẫu HĐ
+                      <Edit3 size={14} /> Chỉnh sửa Form
                     </button>
-                  )}
-                  <button
-                    onClick={() => {
-                      setEditingInvId(ic.id);
-                      setInvForm({
-                        config_name: ic.config_name,
-                        provider: ic.provider,
-                        api_url: ic.api_url,
-                        app_id: ic.app_id,
-                        username: ic.username,
-                        encrypted_secret: "",
-                        invoice_template_code: ic.invoice_template_code,
-                        invoice_series: ic.invoice_series,
-                        default_vat_rate: ic.default_vat_rate,
-                        combine_orders: ic.combine_orders,
-                        promo_handling: ic.promo_handling,
-                        discount_display: ic.discount_display,
-                        product_code_source: ic.product_code_source,
-                        default_payment_method: ic.default_payment_method,
-                        seller_bank_account: ic.seller_bank_account,
-                        seller_bank_name: ic.seller_bank_name,
-                        header_title:
-                          ic.form_layout_config?.header_title || "HÓA ĐƠN GIÁ TRỊ GIA TĂNG",
-                        theme_color: ic.form_layout_config?.theme_color || "#0284c7",
-                        footer_note: ic.form_layout_config?.footer_note || "",
-                        auto_sign: ic.auto_sign,
-                        is_default: ic.is_default,
-                      });
-                      setInvDrawerOpen(true);
-                    }}
-                    className="flex items-center gap-1 text-sky-600 hover:text-sky-700 font-semibold"
-                  >
-                    <Edit3 size={14} /> Chỉnh sửa Form
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => void deleteInvoiceConfig(ic)}
+                      disabled={deletingInvId === ic.id || bulkDeletingInv}
+                      title="Xóa mẫu cấu hình HĐĐT"
+                      aria-label={`Xóa mẫu cấu hình HĐĐT ${ic.config_name}`}
+                      className="flex items-center gap-1 text-red-600 hover:text-red-700 font-semibold disabled:opacity-50"
+                    >
+                      <Trash2 size={14} />
+                      {deletingInvId === ic.id ? "Đang xóa..." : "Xóa"}
+                    </button>
+                  </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

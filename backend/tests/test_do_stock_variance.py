@@ -7,7 +7,7 @@ from app.core.database import Base
 from app.models.customer import Store
 from app.models.employee import Employee
 from app.models.inventory import DeliveryOrder, DeliveryOrderItem, Warehouse
-from app.models.product import Product, ProductCategory, ProductUnit
+from app.models.product import DistributorProduct, Product, ProductCategory, ProductUnit
 from app.services.delivery_order_service import (
     approve_variance_do,
     create_positive_advance_do,
@@ -36,7 +36,7 @@ def db_session():
         wh = Warehouse(code="WH-MAIN", name="Kho Chinh", location="HCM", manager="Admin")
         store = Store(code="CH01", name="Cua Hang 01", address="123 Le Loi")
         prod = Product(sku="SP01", name="Sua Tuoi 1L", category_id=cat.id, unit_id=unit.id, base_price=100000)
-        session.add_all([emp, wh, store, prod])
+        session.add_all([emp, wh, store, prod, DistributorProduct(distributor_sku="SP01", distributor_product_name="Sua Tuoi 1L", boxes_per_carton=1, unit="HOP", unit_price=100000, status="active")])
         session.flush()
 
         do_orig = DeliveryOrder(

@@ -2800,7 +2800,7 @@ def offset_positive_advance_do(
     # Kiểm tra khớp SKU và không bù vượt số lượng còn treo của DO Xuất Dương kho
     adv_sku_qty: dict[str, int] = defaultdict(int)
     for it in adv_do.items:
-        sku = (it.product_sku or "").strip().upper()
+        sku = (it.sku or "").strip().upper()
         if sku:
             adv_sku_qty[sku] += int(it.quantity or 0)
 
@@ -2818,7 +2818,7 @@ def offset_positive_advance_do(
 
     comp_sku_qty: dict[str, int] = defaultdict(int)
     for it in comp_do.items:
-        sku = (it.product_sku or "").strip().upper()
+        sku = (it.sku or "").strip().upper()
         if sku:
             comp_sku_qty[sku] += int(it.quantity or 0)
 

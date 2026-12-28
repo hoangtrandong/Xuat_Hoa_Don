@@ -10,7 +10,9 @@ from app.api.v1.endpoints.sync import (
     _split_vinamilk_order,
     get_vinamilk_order_variance_summary,
 )
+from app.api.v1.endpoints.sync import _today_vn
 from app.core.database import Base
+from app.models.product import DistributorProduct
 from app.models.inventory import DeliveryOrder, DeliveryOrderSource
 from app.models.vinamilk import VinamilkOrderSnapshot
 
@@ -22,7 +24,7 @@ def db_session():
     SessionLocal = sessionmaker(bind=engine)
     session = SessionLocal()
     try:
-        today_str = date.today().isoformat()
+        today_str = _today_vn().isoformat()
         snap1 = VinamilkOrderSnapshot(
             remote_key="TEST-SO-100",
             order_number="SO-100",
@@ -31,9 +33,9 @@ def db_session():
             product_code="SP01",
             product_name="Sua Tuoi 1L",
             status="Mới tạo",
-            order_created_date=date.today(),
-            synced_from=date.today(),
-            synced_to=date.today(),
+            order_created_date=_today_vn(),
+            synced_from=_today_vn(),
+            synced_to=_today_vn(),
             synced_at=datetime.utcnow(),
             raw_payload={
                 "Số đơn hàng": "SO-100",
@@ -54,9 +56,9 @@ def db_session():
             product_code="SP01",
             product_name="Sua Tuoi 1L",
             status="Mới tạo",
-            order_created_date=date.today(),
-            synced_from=date.today(),
-            synced_to=date.today(),
+            order_created_date=_today_vn(),
+            synced_from=_today_vn(),
+            synced_to=_today_vn(),
             synced_at=datetime.utcnow(),
             raw_payload={
                 "Số đơn hàng": "SO-200",
@@ -69,6 +71,7 @@ def db_session():
                 "Ngày đơn": today_str,
             },
         )
+        session.add(DistributorProduct(distributor_sku="SP01", distributor_product_name="Sua Tuoi 1L", boxes_per_carton=1, unit="HOP", unit_price=100000, status="active"))
         session.add_all([snap1, snap2])
         session.commit()
         yield session, {"snap1": snap1, "snap2": snap2}

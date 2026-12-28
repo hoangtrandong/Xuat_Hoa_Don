@@ -13,7 +13,7 @@ from app.api.v1.endpoints.sync import (
 from app.core.database import Base
 from app.models.customer import Store
 from app.models.inventory import DeliveryOrder
-from app.models.product import Product, ProductCategory, ProductUnit
+from app.models.product import DistributorProduct, Product, ProductCategory, ProductUnit
 from app.models.user import User
 from app.models.vinamilk import VinamilkOrderSnapshot
 from app.services.delivery_order_service import create_dos_from_orders
@@ -33,7 +33,7 @@ def db():
 
     store = Store(code="KH01", name="Cua Hang A", address="123 Duong A")
     prod = Product(sku="SP01", name="Sua Tuoi 1L", category_id=cat.id, unit_id=unit.id, boxes_per_carton=12)
-    session.add_all([store, prod])
+    session.add_all([store, prod, DistributorProduct(distributor_sku="SP01", distributor_product_name="Sua Tuoi 1L", boxes_per_carton=12, unit="HOP", unit_price=100000, status="active")])
     session.flush()
 
     today = date.today()

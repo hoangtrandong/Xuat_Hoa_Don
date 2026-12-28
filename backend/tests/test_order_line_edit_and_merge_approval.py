@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.api.v1.endpoints.sync import (
+    _today_vn,
     MergeOrdersRequest,
     OrderLineReplaceProductRequest,
     approve_vinamilk_split_order_request,
@@ -42,9 +43,9 @@ def _snap(key: str, order: str, code: str, name: str = "SP") -> VinamilkOrderSna
         customer_name="Khach 1",
         product_code=code,
         product_name=name,
-        order_created_date=date.today(),
-        synced_from=date.today(),
-        synced_to=date.today(),
+        order_created_date=_today_vn(),
+        synced_from=_today_vn(),
+        synced_to=_today_vn(),
         raw_payload={"Mã sản phẩm": code, "Số lượng": 5, "Giá trị": 1000},
     )
 

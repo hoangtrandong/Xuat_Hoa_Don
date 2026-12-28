@@ -3823,6 +3823,171 @@ def update_vinamilk_order_customer(
     }
 
 
+def _require_admin_for_line_edit(current_user: User | None) -> None:
+    if not _is_admin_user(current_user):
+        raise HTTPException(status_code=403, detail="Chỉ Admin mới được thay thế/xóa sản phẩm trong đơn hàng.")
+
+
+def _load_editable_order_line(
+    db: Session, order_number: str, line_id: int, current_user: User | None
+) -> tuple[str, VinamilkOrderSnapshot, list[VinamilkOrderSnapshot]]:
+    _require_admin_for_line_edit(current_user)
+    clean_order_num = (order_number or "").strip()
+    if not clean_order_num:
+        raise HTTPException(status_code=400, detail="Số đơn hàng không hợp lệ.")
+    _ensure_snapshot_order_in_scope(db, clean_order_num, current_user)
+    rows = db.scalars(
+        select(VinamilkOrderSnapshot).where(
+            func.upper(VinamilkOrderSnapshot.order_number) == clean_order_num.upper()
+        )
+    ).all()
+    line = next((r for r in rows if r.id == line_id), None)
+    if line is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy dòng sản phẩm #{line_id} trong đơn {clean_order_num}.")
+    try:
+        from app.services.delivery_order_service import ensure_orders_not_dispatched_in_do
+        ensure_orders_not_dispatched_in_do(db, [clean_order_num], action_label="sửa sản phẩm đơn hàng")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    _ensure_snapshot_orders_period_open(db, [clean_order_num], action_label="sửa sản phẩm đơn hàng")
+    return clean_order_num, line, list(rows)
+
+
+@router.get("/vinamilk-orders/product-options")
+def list_vinamilk_order_product_options(
+    distributor_code: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    limit: int = Query(default=30, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Gợi ý mã sản phẩm đã đăng ký (distributor_products) để thay thế dòng hàng trong đơn."""
+    stmt = select(DistributorProduct).where(DistributorProduct.status == "active")
+    dist_id = _resolve_distributor_id_by_code(db, distributor_code)
+    if dist_id is not None:
+        stmt = stmt.where(DistributorProduct.distributor_id == dist_id)
+    if search and search.strip():
+        q = f"%{search.strip()}%"
+        stmt = stmt.where(
+            DistributorProduct.distributor_sku.ilike(q) | DistributorProduct.distributor_product_name.ilike(q)
+        )
+    items = db.scalars(stmt.order_by(DistributorProduct.distributor_sku.asc()).limit(limit)).all()
+    seen: set[str] = set()
+    result = []
+    for item in items:
+        sku = (item.distributor_sku or "").strip()
+        if not sku or sku.upper() in seen:
+            continue
+        seen.add(sku.upper())
+        result.append(
+            {
+                "product_code": sku,
+                "product_name": item.distributor_product_name or "",
+                "unit": item.unit or "",
+                "supplier": item.supplier or "",
+            }
+        )
+    return {"products": result}
+
+
+class OrderLineReplaceProductRequest(BaseModel):
+    new_product_code: str = Field(min_length=1, max_length=120)
+    new_product_name: str | None = Field(default=None, max_length=255)
+    reason: str | None = Field(default=None, max_length=300)
+
+
+@router.patch("/vinamilk-orders/{order_number}/lines/{line_id}/product")
+def replace_vinamilk_order_line_product(
+    order_number: str,
+    line_id: int,
+    payload: OrderLineReplaceProductRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Admin thay mã sản phẩm của một dòng đơn bằng mã khác khi kho thực tế thiếu hàng (giữ nguyên SL & giá trị)."""
+    clean_order_num, line, _rows = _load_editable_order_line(db, order_number, line_id, current_user)
+    new_code = payload.new_product_code.strip()
+    if not new_code:
+        raise HTTPException(status_code=400, detail="Mã sản phẩm thay thế không được để trống.")
+    old_code = (line.product_code or _field(line.raw_payload or {}, ("productCode", "itemCode", "sku", "Mã sản phẩm")) or "").strip()
+    if old_code.upper() == new_code.upper():
+        raise HTTPException(status_code=400, detail="Mã sản phẩm thay thế trùng với mã hiện tại.")
+
+    dist_id = _resolve_distributor_id_by_code(db, line.distributor_code)
+    prod_stmt = select(DistributorProduct).where(
+        func.upper(DistributorProduct.distributor_sku) == new_code.upper(),
+        DistributorProduct.status == "active",
+    )
+    if dist_id is not None:
+        prod_stmt = prod_stmt.where(DistributorProduct.distributor_id == dist_id)
+    catalog = db.scalars(prod_stmt).first()
+    if catalog is None:
+        raise HTTPException(status_code=404, detail=f"Mã sản phẩm {new_code} chưa được đăng ký trong Sản phẩm DMS.")
+
+    resolved_code = catalog.distributor_sku.strip()
+    resolved_name = (payload.new_product_name or "").strip() or catalog.distributor_product_name or resolved_code
+    actor = getattr(current_user, "username", None)
+
+    new_payload = dict(line.raw_payload or {})
+    if not new_payload.get("originalProductCode") and old_code:
+        new_payload["originalProductCode"] = old_code
+        new_payload["originalProductName"] = line.product_name
+    for key in ("productCode", "Mã sản phẩm"):
+        new_payload[key] = resolved_code
+    for key in ("productName", "Sản phẩm", "Tên sản phẩm"):
+        new_payload[key] = resolved_name
+    if catalog.unit:
+        new_payload["ĐVT"] = catalog.unit
+    new_payload["productReplacedBy"] = actor
+    new_payload["productReplacedAt"] = datetime.utcnow().isoformat()
+    if payload.reason:
+        new_payload["productReplaceReason"] = payload.reason.strip()
+    line.raw_payload = new_payload
+    line.product_code = resolved_code
+    line.product_name = resolved_name
+    if actor:
+        line.performed_by = actor
+    db.commit()
+    return {
+        "order_number": clean_order_num,
+        "line_id": line.id,
+        "old_product_code": old_code,
+        "product_code": resolved_code,
+        "product_name": resolved_name,
+        "performed_by": actor,
+    }
+
+
+@router.delete("/vinamilk-orders/{order_number}/lines/{line_id}")
+def delete_vinamilk_order_line(
+    order_number: str,
+    line_id: int,
+    reason: str | None = Query(default=None, max_length=300),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Admin xóa một dòng sản phẩm khỏi đơn hàng khi kho không có hàng."""
+    clean_order_num, line, rows = _load_editable_order_line(db, order_number, line_id, current_user)
+    if len(rows) <= 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Đơn chỉ còn 1 dòng sản phẩm, không thể xóa. Hãy hủy/xóa cả đơn hàng.",
+        )
+    deleted = {
+        "line_id": line.id,
+        "product_code": line.product_code,
+        "product_name": line.product_name,
+    }
+    db.execute(delete(VinamilkOrderAllocation).where(VinamilkOrderAllocation.snapshot_id == line.id))
+    db.delete(line)
+    logger.info(
+        "Order line deleted order=%s line=%s product=%s by=%s reason=%s",
+        clean_order_num, line_id, line.product_code, getattr(current_user, "username", None), reason,
+    )
+    db.commit()
+    return {"order_number": clean_order_num, "deleted": deleted, "remaining_lines": len(rows) - 1}
+
+
 @router.patch("/vinamilk-orders/{new_order_number}/replacement")
 def update_vinamilk_order_replacement(
     new_order_number: str,

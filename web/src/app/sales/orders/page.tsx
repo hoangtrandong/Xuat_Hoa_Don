@@ -37,6 +37,7 @@ import FullOrderVarianceModal, {
   type VarianceOrderOption,
 } from "@/components/sales/FullOrderVarianceModal";
 import OrderDetailReplacementPanel from "@/components/sales/OrderDetailReplacementPanel";
+import ReplaceOrderLineProductModal, { type OrderLineTarget } from "@/components/sales/ReplaceOrderLineProductModal";
 import ReconcileReplacedOrderModal from "@/components/sales/ReconcileReplacedOrderModal";
 import PartialDeliverySettleModal from "@/components/sales/PartialDeliverySettleModal";
 import ReplaceOrderReturnModal from "@/components/sales/ReplaceOrderReturnModal";
@@ -597,6 +598,7 @@ export default function SalesOrdersPage() {
   const [detailOrderNumber, setDetailOrderNumber] = useState<string | null>(null);
   const [detailOrderLines, setDetailOrderLines] = useState<RemoteOrder[]>([]);
   const [detailError, setDetailError] = useState("");
+  const [lineEditTarget, setLineEditTarget] = useState<OrderLineTarget | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [listLoading, setListLoading] = useState(false);
   const [listPage, setListPage] = useState(1);
@@ -4464,12 +4466,13 @@ return Array.from(map.values());
                           <th className="px-2 py-1.5 text-center">SL</th>
                           <th className="px-2 py-1.5 text-right">Đơn giá</th>
                           <th className="px-2 py-1.5 text-right">Thành tiền</th>
+                          {effectiveIsAdmin && <th className="w-16 px-2 py-1.5 text-center">Thao tác</th>}
                         </tr>
                       </thead>
                       <tbody className="text-xs">
                         {saleLines.length === 0 ? (
                           <tr>
-                            <td colSpan={8} className="px-3 py-5 text-center text-xs text-slate-400">
+                            <td colSpan={effectiveIsAdmin ? 9 : 8} className="px-3 py-5 text-center text-xs text-slate-400">
                               Không có dòng sản phẩm bán.
                             </td>
                           </tr>
@@ -4501,6 +4504,25 @@ return Array.from(map.values());
                                 <td className="whitespace-nowrap px-2 py-1.5 text-center font-semibold tabular-nums text-slate-800">{formatNumber(qty)}</td>
                                 <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums text-slate-700">{formatNumber(price)}</td>
                                 <td className="whitespace-nowrap px-2 py-1.5 text-right font-semibold tabular-nums text-slate-800">{formatNumber(value)}</td>
+                                {effectiveIsAdmin && (
+                                  <td className="whitespace-nowrap px-2 py-1.5 text-center">
+                                    <button
+                                      type="button"
+                                      title="Thay thế / Xóa sản phẩm (kho thiếu hàng)"
+                                      onClick={() =>
+                                        setLineEditTarget({
+                                          lineId: Number(line["_local_id"]),
+                                          productCode: code,
+                                          productName: name,
+                                          distributorCode: displayRemoteValue(line["_distributor_code"]).trim(),
+                                        })
+                                      }
+                                      className="rounded border border-sky-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 hover:bg-sky-50"
+                                    >
+                                      Sửa
+                                    </button>
+                                  </td>
+                                )}
                               </tr>
                             );
                           })
@@ -4513,6 +4535,7 @@ return Array.from(map.values());
                             <td className="whitespace-nowrap px-2 py-1.5 text-right font-bold tabular-nums text-slate-900">
                               {formatVNDFull(totalGoodsValue)}
                             </td>
+                            {effectiveIsAdmin && <td />}
                           </tr>
                         </tfoot>
                       )}
@@ -4610,6 +4633,22 @@ return Array.from(map.values());
           )}
         </div>
       </OrderActionModal>
+
+      <ReplaceOrderLineProductModal
+        orderNumber={detailOrderNumber ?? ""}
+        line={detailOrderNumber ? lineEditTarget : null}
+        onClose={() => setLineEditTarget(null)}
+        onDone={(message) => {
+          setLineEditTarget(null);
+          setToast(message);
+          const orderNo = detailOrderNumber;
+          if (orderNo) {
+            const dist = lineEditTarget?.distributorCode || undefined;
+            void loadOrderLines(orderNo, dist).then(setDetailOrderLines).catch(() => {});
+          }
+          void loadLocalOrders().catch(() => {});
+        }}
+      />
 
       <Drawer
         open={isDeliveryRequestDrawerOpen}

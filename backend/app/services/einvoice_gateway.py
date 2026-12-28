@@ -662,10 +662,10 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
         for idx, item in enumerate(doc.items, start=1):
             nature = self._map_item_nature(item.item_type)
             vat_int = int(round(item.vat_rate)) if item.vat_rate is not None else 8
-            amount_before = round(float(item.amount_before_tax or 0.0), 2)
-            amount_vat = round(float(item.vat_amount or 0.0), 2)
-            raw_after = round(float(item.total_amount or (amount_before + amount_vat)), 2)
-            expected_after = round(amount_before + amount_vat, 2)
+            amount_before = round_vnd(item.amount_before_tax or 0.0)
+            amount_vat = round_vnd(item.vat_amount or 0.0)
+            raw_after = round_vnd(item.total_amount or (amount_before + amount_vat))
+            expected_after = round_vnd(amount_before + amount_vat)
             amount_after = expected_after if abs(raw_after - expected_after) <= 0.02 else raw_after
 
             if nature == 3:
@@ -673,7 +673,7 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
                 abs_before = abs(amount_before)
                 abs_vat = abs(amount_vat)
                 abs_after = abs(amount_after)
-                discount_lines_total = round(discount_lines_total + abs_before, 2)
+                discount_lines_total = round_vnd(discount_lines_total + abs_before)
             else:
                 abs_before = amount_before
                 abs_vat = amount_vat
@@ -698,18 +698,18 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
                 if bucket_key is not None:
                     vat_buckets[bucket_key]["used"] = True
                     if nature == 3:
-                        vat_buckets[bucket_key]["prod"] = round(vat_buckets[bucket_key]["prod"] - abs_before, 2)
-                        vat_buckets[bucket_key]["vat"] = round(vat_buckets[bucket_key]["vat"] - abs_vat, 2)
-                        vat_buckets[bucket_key]["after"] = round(vat_buckets[bucket_key]["after"] - abs_after, 2)
+                        vat_buckets[bucket_key]["prod"] = round_vnd(vat_buckets[bucket_key]["prod"] - abs_before)
+                        vat_buckets[bucket_key]["vat"] = round_vnd(vat_buckets[bucket_key]["vat"] - abs_vat)
+                        vat_buckets[bucket_key]["after"] = round_vnd(vat_buckets[bucket_key]["after"] - abs_after)
                     else:
-                        vat_buckets[bucket_key]["prod"] = round(vat_buckets[bucket_key]["prod"] + amount_before, 2)
-                        vat_buckets[bucket_key]["vat"] = round(vat_buckets[bucket_key]["vat"] + amount_vat, 2)
-                        vat_buckets[bucket_key]["after"] = round(vat_buckets[bucket_key]["after"] + amount_after, 2)
+                        vat_buckets[bucket_key]["prod"] = round_vnd(vat_buckets[bucket_key]["prod"] + amount_before)
+                        vat_buckets[bucket_key]["vat"] = round_vnd(vat_buckets[bucket_key]["vat"] + amount_vat)
+                        vat_buckets[bucket_key]["after"] = round_vnd(vat_buckets[bucket_key]["after"] + amount_after)
 
             disc_rate = float(item.discount_rate or 0.0)
-            disc_amt = round(float(item.discount_amount or 0.0), 2)
+            disc_amt = round_vnd(item.discount_amount or 0.0)
             if nature != 3 and disc_amt > 0:
-                line_item_discounts_total = round(line_item_discounts_total + disc_amt, 2)
+                line_item_discounts_total = round_vnd(line_item_discounts_total + disc_amt)
             if nature == 3:
                 line_dict: dict[str, Any] = {
                     "product_code": None,
@@ -737,7 +737,7 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
                     "unit_code": (item.unit_name or "")[:50],
                     "unit_name": (item.unit_name or "")[:300],
                     "quantity": float(item.quantity or 0.0),
-                    "price": round(float(item.unit_price or 0.0), 4),
+                    "price": round_vnd(item.unit_price or 0.0),
                     "vat": str(vat_int),
                     "discount": disc_rate if disc_rate else None,
                     "amount_discount": disc_amt if disc_amt else None,
@@ -751,18 +751,17 @@ class IntrustEInvoiceProvider(BaseEInvoiceProvider):
 
         # Đồng bộ tổng hóa đơn khớp tuyệt đối với tổng các vat_buckets (chống lỗi IWE129 XSD do lệch làm tròn)
         if has_priced_lines:
-            total_amount_before = round(sum(b["prod"] for b in vat_buckets.values() if b["used"]), 2)
-            total_amount_vat = round(sum(b["vat"] for b in vat_buckets.values() if b["used"]), 2)
-            total_amount_after = round(sum(b["after"] for b in vat_buckets.values() if b["used"]), 2)
+            total_amount_before = round_vnd(sum(b["prod"] for b in vat_buckets.values() if b["used"]))
+            total_amount_vat = round_vnd(sum(b["vat"] for b in vat_buckets.values() if b["used"]))
+            total_amount_after = round_vnd(sum(b["after"] for b in vat_buckets.values() if b["used"]))
         else:
-            total_amount_before = round(float(doc.subtotal_before_tax or 0.0), 2)
-            total_amount_vat = round(float(doc.vat_amount or 0.0), 2)
-            total_amount_after = round(float(doc.total_payment or 0.0), 2)
+            total_amount_before = round_vnd(doc.subtotal_before_tax or 0.0)
+            total_amount_vat = round_vnd(doc.vat_amount or 0.0)
+            total_amount_after = round_vnd(doc.total_payment or 0.0)
 
-        computed_total_discount = round(line_item_discounts_total + discount_lines_total, 2)
-        total_discount_amount = round(
+        computed_total_discount = round_vnd(line_item_discounts_total + discount_lines_total)
+        total_discount_amount = round_vnd(
             max(float(doc.discount_amount or 0.0), computed_total_discount),
-            2,
         )
 
         def _bval(key: str, field: str) -> float | None:

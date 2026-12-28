@@ -8,9 +8,15 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
 from app.core.money import calc_vat_vnd, round_vnd
-from app.models.multi_tenant_invoice import Distributor, IssuedInvoice
+from app.models.multi_tenant_invoice import (
+    Distributor,
+    DistributorInvoiceConfig,
+    IssuedInvoice,
+)
 from app.services.einvoice_gateway import (
     DuplicateInvoiceOrderError,
+    IntrustEInvoiceProvider,
+    PreviewInvoiceDocument,
     PreviewInvoiceLine,
     build_vat_breakdown,
     ensure_orders_not_already_invoiced,
@@ -54,6 +60,81 @@ def test_calc_vat_vnd_handles_standard_rates_and_kct():
     assert calc_vat_vnd(100000, 0) == 0
     assert calc_vat_vnd(100000, -1) == 0  # KCT (Không chịu thuế)
     assert calc_vat_vnd(100000, None) == 0
+
+
+def test_intrust_vnd_payload_uses_integer_money_fields():
+    config = DistributorInvoiceConfig(
+        id=1,
+        distributor_id=1,
+        provider="INTRUST",
+        invoice_template_code="1/001",
+        invoice_series="1C26TDD",
+        default_vat_rate=8,
+        discount_display="BY_LINE",
+        promo_handling="ZERO_PRICE",
+        seller_bank_account="",
+        seller_bank_name="",
+    )
+    doc = PreviewInvoiceDocument(
+        distributor_id=1,
+        distributor_code="NPP-A",
+        distributor_name="NPP Alpha",
+        seller_tax_code="0101111111",
+        seller_address="Ha Noi",
+        seller_phone="",
+        seller_bank_account="",
+        seller_bank_name="",
+        invoice_config_id=1,
+        provider="INTRUST",
+        invoice_template_code="1/001",
+        invoice_series="1C26TDD",
+        supplier_code="VINAMILK",
+        source_order_numbers=["ORD-001"],
+        buyer_code="KH-001",
+        buyer_name="Nguyen Thi Ha",
+        buyer_legal_name="Nguyen Thi Ha",
+        buyer_tax_code="",
+        buyer_address="Ha Noi",
+        payment_method="TM/CK",
+        subtotal_before_tax=462962.97,
+        discount_amount=0,
+        vat_amount=37037.04,
+        total_payment=500000.01,
+        items=[
+            PreviewInvoiceLine(
+                line_number=1,
+                product_code="SKU-001",
+                product_name="Sua",
+                unit_name="Thùng",
+                quantity=1,
+                unit_price=462962.97,
+                amount_before_tax=462962.97,
+                vat_rate=8,
+                vat_amount=37037.04,
+                total_amount=500000.01,
+            )
+        ],
+    )
+
+    payload = IntrustEInvoiceProvider().build_provider_payload(doc, config)
+    invoice = payload["invoice"]
+    money_fields = (
+        "amount",
+        "amount_discount",
+        "amount_vat8",
+        "total_amount_product_vat8",
+        "total_amount_vat",
+        "amount_after_vat",
+        "total_payment",
+    )
+    for field in money_fields:
+        if invoice.get(field) is not None:
+            assert isinstance(invoice[field], int), f"{field} must be integer VND"
+
+    line = invoice["invoice_products"][0]
+    for field in ("amount", "amount_vat", "amount_after_vat", "price", "amount_discount"):
+        if line.get(field) is not None:
+            assert isinstance(line[field], int), f"line.{field} must be integer VND"
 
 
 def test_build_vat_breakdown_aggregates_multi_rate_lines():

@@ -6628,6 +6628,43 @@ class DmsConsolidationIntrustIssueRequest(BaseModel):
     custom_note: str = ""
 
 
+def _resolve_default_intrust_config(
+    db: Session,
+    distributor_id: int | None,
+) -> DistributorInvoiceConfig | None:
+    """Chọn cấu hình IntrustDSS mặc định cho hóa đơn thường (tránh chọn nhầm mẫu bán lẻ Mẫu M khi đã có mẫu thường)."""
+    import re
+
+    cfg_stmt = select(DistributorInvoiceConfig).where(
+        func.upper(DistributorInvoiceConfig.provider) == "INTRUST",
+        DistributorInvoiceConfig.status == "active",
+    )
+    if distributor_id is not None:
+        cfg_stmt = cfg_stmt.where(DistributorInvoiceConfig.distributor_id == distributor_id)
+    candidates = list(
+        db.scalars(
+            cfg_stmt.order_by(DistributorInvoiceConfig.is_default.desc(), DistributorInvoiceConfig.id.desc())
+        ).all()
+    )
+    if not candidates:
+        return None
+
+    retail_m_series_re = re.compile(r"^[1-6]?[CK]\d{2}M", re.IGNORECASE)
+
+    def _is_retail_m_cfg(c: DistributorInvoiceConfig) -> bool:
+        layout = c.form_layout_config if isinstance(c.form_layout_config, dict) else {}
+        if layout.get("is_retail_m_template") is True:
+            return True
+        ser = (c.invoice_series or "").strip()
+        if ser and retail_m_series_re.match(ser):
+            return True
+        name_u = (c.config_name or "").strip().upper()
+        return "MẪU M" in name_u or "MAU M" in name_u
+
+    non_retail = [c for c in candidates if not _is_retail_m_cfg(c)]
+    return non_retail[0] if non_retail else candidates[0]
+
+
 def _build_intrust_preview_lines_from_group_items(
     grp_items: list[dict[str, Any]],
     default_vat_rate: float = 8.0,
@@ -6786,16 +6823,11 @@ def issue_consolidated_groups_via_intrust(
     effective_dist_id = _enforce_user_distributor_scope(current_user, payload.distributor_id)
 
     cfg: DistributorInvoiceConfig | None = None
+    explicit_config_selected = bool(payload.invoice_config_id)
     if payload.invoice_config_id:
         cfg = db.get(DistributorInvoiceConfig, payload.invoice_config_id)
     else:
-        cfg_stmt = select(DistributorInvoiceConfig).where(
-            func.upper(DistributorInvoiceConfig.provider) == "INTRUST",
-            DistributorInvoiceConfig.status == "active",
-        )
-        if effective_dist_id is not None:
-            cfg_stmt = cfg_stmt.where(DistributorInvoiceConfig.distributor_id == effective_dist_id)
-        cfg = db.scalar(cfg_stmt.order_by(DistributorInvoiceConfig.is_default.desc(), DistributorInvoiceConfig.id.desc()))
+        cfg = _resolve_default_intrust_config(db, effective_dist_id)
 
     if cfg is None or (cfg.provider or "").upper() != "INTRUST":
         raise HTTPException(
@@ -6867,7 +6899,7 @@ def issue_consolidated_groups_via_intrust(
         grp_items = grp.get("items") or []
         effective_cfg = (
             retail_m_intrust_cfg
-            if (grp.get("use_retail_m_template") and retail_m_intrust_cfg is not None)
+            if (not explicit_config_selected and grp.get("use_retail_m_template") and retail_m_intrust_cfg is not None)
             else cfg
         )
         preview_lines = _build_intrust_preview_lines_from_group_items(
@@ -7071,16 +7103,11 @@ def lookup_intrust_business_info(
     effective_dist_id = _enforce_user_distributor_scope(current_user, payload.distributor_id)
 
     cfg: DistributorInvoiceConfig | None = None
+    explicit_config_selected = bool(payload.invoice_config_id)
     if payload.invoice_config_id:
         cfg = db.get(DistributorInvoiceConfig, payload.invoice_config_id)
     else:
-        cfg_stmt = select(DistributorInvoiceConfig).where(
-            func.upper(DistributorInvoiceConfig.provider) == "INTRUST",
-            DistributorInvoiceConfig.status == "active",
-        )
-        if effective_dist_id is not None:
-            cfg_stmt = cfg_stmt.where(DistributorInvoiceConfig.distributor_id == effective_dist_id)
-        cfg = db.scalar(cfg_stmt.order_by(DistributorInvoiceConfig.is_default.desc(), DistributorInvoiceConfig.id.desc()))
+        cfg = _resolve_default_intrust_config(db, effective_dist_id)
 
     if cfg is None or (cfg.provider or "").upper() != "INTRUST":
         raise HTTPException(
@@ -7170,16 +7197,11 @@ def preview_consolidated_group_via_intrust(
     effective_dist_id = _enforce_user_distributor_scope(current_user, payload.distributor_id)
 
     cfg: DistributorInvoiceConfig | None = None
+    explicit_config_selected = bool(payload.invoice_config_id)
     if payload.invoice_config_id:
         cfg = db.get(DistributorInvoiceConfig, payload.invoice_config_id)
     else:
-        cfg_stmt = select(DistributorInvoiceConfig).where(
-            func.upper(DistributorInvoiceConfig.provider) == "INTRUST",
-            DistributorInvoiceConfig.status == "active",
-        )
-        if effective_dist_id is not None:
-            cfg_stmt = cfg_stmt.where(DistributorInvoiceConfig.distributor_id == effective_dist_id)
-        cfg = db.scalar(cfg_stmt.order_by(DistributorInvoiceConfig.is_default.desc(), DistributorInvoiceConfig.id.desc()))
+        cfg = _resolve_default_intrust_config(db, effective_dist_id)
 
     if cfg is None or (cfg.provider or "").upper() != "INTRUST":
         raise HTTPException(
@@ -7215,7 +7237,7 @@ def preview_consolidated_group_via_intrust(
     retail_m_intrust_cfg = resolve_retail_m_invoice_config(db, dist.id, provider="INTRUST")
     effective_cfg = (
         retail_m_intrust_cfg
-        if (grp.get("use_retail_m_template") and retail_m_intrust_cfg is not None)
+        if (not explicit_config_selected and grp.get("use_retail_m_template") and retail_m_intrust_cfg is not None)
         else cfg
     )
 

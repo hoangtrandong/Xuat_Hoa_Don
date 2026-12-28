@@ -287,6 +287,16 @@ export default function DmsInvoiceConsolidationPanel({
   const [splitByCompany, setSplitByCompany] = useState<boolean>(true);
   const [exporting, setExporting] = useState<boolean>(false);
   const [exportError, setExportError] = useState<string>("");
+  const [intrustConfigs, setIntrustConfigs] = useState<
+    Array<{
+      id: number;
+      config_name: string;
+      invoice_template_code: string;
+      invoice_series: string;
+      is_default: boolean;
+    }>
+  >([]);
+  const [selectedIntrustConfigId, setSelectedIntrustConfigId] = useState<string>("AUTO");
 
   // Nạp danh sách Công ty quản lý của NPP đang chọn
   useEffect(() => {
@@ -304,6 +314,34 @@ export default function DmsInvoiceConsolidationPanel({
         setCompanyOptions(mapped);
         setCompanyId((prev) =>
           prev === "ALL" || mapped.some((c) => String(c.id) === prev) ? prev : "ALL",
+        );
+      })
+      .catch(() => {});
+  }, [distributorId]);
+
+  // Nạp danh sách cấu hình mẫu HĐĐT IntrustDSS của NPP đang chọn
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (distributorId !== null) params.set("distributor_id", String(distributorId));
+    apiFetch(`${API_URL}/einvoice/invoice-configs?${params.toString()}`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list: Array<Record<string, unknown>>) => {
+        const mapped = list
+          .filter(
+            (item) =>
+              String(item.provider ?? "").toUpperCase() === "INTRUST" &&
+              String(item.status ?? "active").toLowerCase() === "active",
+          )
+          .map((item) => ({
+            id: Number(item.id),
+            config_name: String(item.config_name ?? ""),
+            invoice_template_code: String(item.invoice_template_code ?? ""),
+            invoice_series: String(item.invoice_series ?? ""),
+            is_default: Boolean(item.is_default),
+          }));
+        setIntrustConfigs(mapped);
+        setSelectedIntrustConfigId((prev) =>
+          prev === "AUTO" || mapped.some((c) => String(c.id) === prev) ? prev : "AUTO",
         );
       })
       .catch(() => {});
@@ -722,6 +760,7 @@ export default function DmsInvoiceConsolidationPanel({
             ? false
             : null,
         group_keys: selectedGroups.map((g) => g.group_key),
+        invoice_config_id: selectedIntrustConfigId !== "AUTO" ? Number(selectedIntrustConfigId) : null,
         publish_immediately: publishImmediately,
         custom_note: customNote.trim(),
       };
@@ -788,6 +827,7 @@ export default function DmsInvoiceConsolidationPanel({
               ? false
               : null,
           group_keys: [targetGroup.group_key],
+          invoice_config_id: selectedIntrustConfigId !== "AUTO" ? Number(selectedIntrustConfigId) : null,
           publish_immediately: false,
           custom_note: customNote.trim(),
         }),
@@ -1360,6 +1400,23 @@ export default function DmsInvoiceConsolidationPanel({
             <span className="text-[11px] text-slate-600">
               Đã chọn: <strong>{selectedGroups.length}</strong> nhóm hợp lệ ({formatNumber(selectedTotalPayment)})
             </span>
+            {intrustConfigs.length > 0 && (
+              <select
+                value={selectedIntrustConfigId}
+                onChange={(e) => setSelectedIntrustConfigId(e.target.value)}
+                disabled={exporting}
+                title="Chọn mẫu hóa đơn IntrustDSS dùng khi Xem trước / Gửi nháp / Phát hành"
+                className="rounded border border-slate-600 bg-slate-800 px-2 py-1.5 text-xs font-medium text-white focus:border-sky-400 focus:outline-none"
+              >
+                <option value="AUTO">Mẫu Intrust: Tự động (GTGT / Mẫu M)</option>
+                {intrustConfigs.map((cfg) => (
+                  <option key={cfg.id} value={String(cfg.id)}>
+                    {cfg.invoice_series} — {cfg.config_name}
+                    {cfg.is_default ? " (Mặc định)" : ""}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
               disabled={selectedGroups.length === 0 || exporting}

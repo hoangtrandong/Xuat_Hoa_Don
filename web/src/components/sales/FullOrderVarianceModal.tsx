@@ -90,6 +90,9 @@ export default function FullOrderVarianceModal({
   const [openNegativeOrders, setOpenNegativeOrders] = useState<VarianceOrderOption[]>([]);
   const [recentVariances, setRecentVariances] = useState<VarianceOrderOption[]>([]);
   const [showReversalList, setShowReversalList] = useState(false);
+  const [customerOptions, setCustomerOptions] = useState<
+    { code: string; name: string; address: string }[]
+  >([]);
   const [canReverse, setCanReverse] = useState(false);
   const [reversingOrderNum, setReversingOrderNum] = useState<string | null>(null);
 
@@ -105,10 +108,23 @@ export default function FullOrderVarianceModal({
     let active = true;
     (async () => {
       try {
-        const [empRes, openVarRes] = await Promise.all([
+        const [empRes, openVarRes, custRes] = await Promise.all([
           apiFetch(`${API_URL}/employees/?limit=1000`),
           apiFetch(`${API_URL}/sync/vinamilk-orders/open-negative-variance`),
+          apiFetch(`${API_URL}/customers/?limit=2000`),
         ]);
+        if (active && custRes.ok) {
+          const rows = (await custRes.json()) as Array<Record<string, unknown>>;
+          setCustomerOptions(
+            (Array.isArray(rows) ? rows : [])
+              .filter((r) => r.status !== "inactive")
+              .map((r) => ({
+                code: String(r.code ?? ""),
+                name: String(r.name ?? ""),
+                address: String(r.address ?? ""),
+              })),
+          );
+        }
         if (active && empRes.ok) {
           const data = await empRes.json();
           const list: EmployeeOpt[] = Array.isArray(data) ? data : data.items || [];
@@ -499,11 +515,29 @@ export default function FullOrderVarianceModal({
                   </label>
                   <input
                     type="text"
+                    list="variance-customer-options"
                     value={customerCode}
-                    onChange={(e) => setCustomerCode(e.target.value)}
-                    placeholder="Để trống lấy theo đơn gốc"
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setCustomerCode(v);
+                      const match = customerOptions.find(
+                        (c) => c.code.toLowerCase() === v.trim().toLowerCase(),
+                      );
+                      if (match) {
+                        setCustomerName(match.name);
+                        setCustomerAddress(match.address);
+                      }
+                    }}
+                    placeholder="Chọn / gõ mã KH (trống = theo đơn gốc)"
                     className={inputCls}
                   />
+                  <datalist id="variance-customer-options">
+                    {customerOptions.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </datalist>
                 </div>
                 <div>
                   <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">

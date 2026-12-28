@@ -257,6 +257,7 @@ export default function DmsInvoiceConsolidationPanel({
   const [allowMissingTaxAsRetail, setAllowMissingTaxAsRetail] = useState<boolean>(false);
   const [excludeShortageItems, setExcludeShortageItems] = useState<boolean>(false);
   const [deliveryFilterMode, setDeliveryFilterMode] = useState<"AUTO" | "DELIVERED" | "ALL">("AUTO");
+  const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState<boolean>(false);
   const [validityFilter, setValidityFilter] = useState<"ALL" | "VALID" | "INVALID">("ALL");
   const [exportStatusFilter, setExportStatusFilter] = useState<
     "ALL" | "PENDING" | "EXPORTED" | "CANCELLED_TAX_STOCK"
@@ -861,7 +862,7 @@ export default function DmsInvoiceConsolidationPanel({
           </div>
         </div>
 
-        <div className="px-3 py-2 grid gap-x-2.5 gap-y-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 items-end">
+        <div className="px-3 py-2 grid gap-x-2.5 gap-y-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 items-end">
           <div>
             <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
               Từ ngày
@@ -884,22 +885,6 @@ export default function DmsInvoiceConsolidationPanel({
               onChange={(e) => setToDate(e.target.value)}
               className={inputCls}
             />
-          </div>
-
-          <div>
-            <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
-              Tiêu chí ngày lọc
-            </label>
-            <select
-              value={dateField}
-              onChange={(e) =>
-                setDateField(e.target.value as "order_created_date" | "delivery_date")
-              }
-              className={inputCls}
-            >
-              <option value="order_created_date">Ngày tạo đơn DMS</option>
-              <option value="delivery_date">Ngày giao hàng</option>
-            </select>
           </div>
 
           <div>
@@ -938,30 +923,12 @@ export default function DmsInvoiceConsolidationPanel({
             </select>
           </div>
 
-          <div>
-            <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
-              Giao hàng
-            </label>
-            <select
-              value={deliveryFilterMode}
-              onChange={(e) =>
-                setDeliveryFilterMode(e.target.value as "AUTO" | "DELIVERED" | "ALL")
-              }
-              className={inputCls}
-              title={`Chế độ NPP hiện tại: ${data?.invoice_source_mode === "ACTUAL_DELIVERY" ? "Chỉ đơn đã giao" : "Tất cả đơn DMS"}`}
-            >
-              <option value="AUTO">Theo cấu hình NPP</option>
-              <option value="DELIVERED">Đã giao thành công</option>
-              <option value="ALL">Tất cả đơn</option>
-            </select>
-          </div>
-
-          <div className="flex items-center gap-2">
+          <div className="flex items-end gap-2">
             <button
               type="button"
               onClick={() => void fetchConsolidation()}
               disabled={loading}
-              className="w-full inline-flex items-center justify-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:bg-sky-800/70 disabled:text-sky-100 disabled:cursor-wait"
+              className="h-[27px] w-full inline-flex items-center justify-center gap-1.5 rounded bg-sky-600 hover:bg-sky-700 px-3 text-xs font-semibold text-white transition-colors disabled:bg-sky-800/70 disabled:text-sky-100 disabled:cursor-wait"
             >
               {loading ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
               Tổng hợp dữ liệu
@@ -970,113 +937,135 @@ export default function DmsInvoiceConsolidationPanel({
         </div>
 
         <div className="border-t border-slate-200 bg-slate-50 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-          <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={excludeInvoiced}
-              onChange={(e) => setExcludeInvoiced(e.target.checked)}
-              className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
-            />
-            Chỉ lấy các đơn hàng DMS <strong>chưa xuất hóa đơn</strong>
-          </label>
-          <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={allowMissingTaxAsRetail}
-              onChange={(e) => {
-                const checked = e.target.checked;
-                setAllowMissingTaxAsRetail(checked);
-                if (
-                  checked &&
-                  (missingFlagFilter === "TAX_OR_CCCD" || missingFlagFilter === "CUSTOMER")
-                ) {
-                  setValidityFilter("ALL");
-                }
-              }}
-              className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
-            />
-            Cho phép xuất KH <strong>Chưa ĐK / Thiếu MST-CCCD</strong> theo{" "}
-            <strong>Mẫu bán lẻ Mẫu M</strong>
-          </label>
-          <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={excludeShortageItems}
-              onChange={(e) => setExcludeShortageItems(e.target.checked)}
-              className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
-            />
-            <strong>Loại bỏ SP thiếu thông tin / thiếu tồn thuế</strong> (vẫn xuất các SP còn lại)
-          </label>
-          <div className="flex items-center gap-2">
-            <span className="text-slate-500 flex items-center gap-1">
-              <Filter size={12} /> Trạng thái hồ sơ:
-            </span>
-            {(
-              [
-                ["ALL", `Tất cả (${data?.summary.total_groups ?? 0})`],
-                ["VALID", `Đủ điều kiện (${data?.summary.valid_groups ?? 0})`],
-                ["INVALID", `Thiếu thông tin (${data?.summary.invalid_groups ?? 0})`],
-              ] as const
-            ).map(([k, lbl]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => {
-                  setValidityFilter(k);
-                  if (k === "VALID") setMissingFlagFilter("ALL");
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={excludeInvoiced}
+                onChange={(e) => setExcludeInvoiced(e.target.checked)}
+                className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+              />
+              Chỉ lấy đơn <strong>chưa xuất hóa đơn</strong>
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allowMissingTaxAsRetail}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setAllowMissingTaxAsRetail(checked);
+                  if (
+                    checked &&
+                    (missingFlagFilter === "TAX_OR_CCCD" || missingFlagFilter === "CUSTOMER")
+                  ) {
+                    setValidityFilter("ALL");
+                  }
                 }}
-                className={`rounded px-2 py-0.5 text-[10px] font-semibold transition-colors ${
-                  validityFilter === k
-                    ? "bg-[#14263d] text-white"
-                    : "bg-white border border-slate-300 text-slate-600 hover:bg-slate-100"
-                }`}
-              >
-                {lbl}
-              </button>
-            ))}
-            <select
-              value={missingFlagFilter}
-              onChange={(e) => {
-                const val = e.target.value;
-                setMissingFlagFilter(val);
-                if (
-                  (val === "TAX_OR_CCCD" || val === "CUSTOMER") &&
-                  allowMissingTaxAsRetail
-                ) {
-                  setValidityFilter("ALL");
-                } else if (val !== "ALL" && validityFilter === "VALID") {
-                  setValidityFilter("INVALID");
-                }
-              }}
-              aria-label="Lọc theo điều kiện thiếu"
-              className={`rounded border px-2 py-0.5 text-[10px] font-semibold focus:border-sky-500 focus:outline-none ${
-                missingFlagFilter !== "ALL"
-                  ? "border-red-400 bg-red-50 text-red-800"
-                  : "border-slate-300 bg-white text-slate-700"
-              }`}
-            >
-              <option value="ALL">Lọc điều kiện thiếu: Tất cả</option>
-              <option value="CUSTOMER">
-                Chưa đăng ký KH ({missingFlagCounts.CUSTOMER})
-              </option>
-              <option value="TAX_OR_CCCD">
-                Thiếu MST / CCCD ({missingFlagCounts.TAX_OR_CCCD})
-              </option>
-              <option value="BOTH_TAX_AND_CCCD">
-                Trùng cả MST &amp; CCCD ({missingFlagCounts.BOTH_TAX_AND_CCCD})
-              </option>
-              <option value="COMPANY">
-                Thiếu Công ty quản lý ({missingFlagCounts.COMPANY})
-              </option>
-              <option value="INVOICE_PRODUCT">
-                Chưa gán Sản phẩm XHĐ ({missingFlagCounts.INVOICE_PRODUCT})
-              </option>
-              <option value="PRODUCT">
-                SP chưa đăng ký danh mục ({missingFlagCounts.PRODUCT})
-              </option>
-            </select>
+                className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+              />
+              Khách thiếu MST/CCCD <strong>xuất Mẫu M</strong>
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={excludeShortageItems}
+                onChange={(e) => setExcludeShortageItems(e.target.checked)}
+                className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+              />
+              Loại SP <strong>thiếu thông tin / tồn thuế</strong>
+            </label>
           </div>
+          <button
+            type="button"
+            onClick={() => setAdvancedFiltersOpen((open) => !open)}
+            className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+            aria-expanded={advancedFiltersOpen}
+          >
+            <Filter size={12} />
+            Lọc nâng cao
+            {advancedFiltersOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          </button>
         </div>
+
+        {advancedFiltersOpen && (
+          <div className="border-t border-slate-200 px-3 py-2 grid gap-x-2.5 gap-y-2 sm:grid-cols-2 lg:grid-cols-4 items-end">
+            <div>
+              <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+                Tiêu chí ngày lọc
+              </label>
+              <select
+                value={dateField}
+                onChange={(e) =>
+                  setDateField(e.target.value as "order_created_date" | "delivery_date")
+                }
+                className={inputCls}
+              >
+                <option value="order_created_date">Ngày tạo đơn DMS</option>
+                <option value="delivery_date">Ngày giao hàng</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+                Giao hàng
+              </label>
+              <select
+                value={deliveryFilterMode}
+                onChange={(e) =>
+                  setDeliveryFilterMode(e.target.value as "AUTO" | "DELIVERED" | "ALL")
+                }
+                className={inputCls}
+                title={`Chế độ NPP hiện tại: ${data?.invoice_source_mode === "ACTUAL_DELIVERY" ? "Chỉ đơn đã giao" : "Tất cả đơn DMS"}`}
+              >
+                <option value="AUTO">Theo cấu hình NPP</option>
+                <option value="DELIVERED">Đã giao thành công</option>
+                <option value="ALL">Tất cả đơn</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+                Điều kiện thiếu
+              </label>
+              <select
+                value={missingFlagFilter}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setMissingFlagFilter(val);
+                  if (
+                    (val === "TAX_OR_CCCD" || val === "CUSTOMER") &&
+                    allowMissingTaxAsRetail
+                  ) {
+                    setValidityFilter("ALL");
+                  } else if (val !== "ALL" && validityFilter === "VALID") {
+                    setValidityFilter("INVALID");
+                  }
+                }}
+                aria-label="Lọc theo điều kiện thiếu"
+                className={inputCls}
+              >
+                <option value="ALL">Tất cả điều kiện</option>
+                <option value="CUSTOMER">Chưa đăng ký KH ({missingFlagCounts.CUSTOMER})</option>
+                <option value="TAX_OR_CCCD">Thiếu MST / CCCD ({missingFlagCounts.TAX_OR_CCCD})</option>
+                <option value="BOTH_TAX_AND_CCCD">Trùng MST &amp; CCCD ({missingFlagCounts.BOTH_TAX_AND_CCCD})</option>
+                <option value="COMPANY">Thiếu Công ty quản lý ({missingFlagCounts.COMPANY})</option>
+                <option value="INVOICE_PRODUCT">Chưa gán SP XHĐ ({missingFlagCounts.INVOICE_PRODUCT})</option>
+                <option value="PRODUCT">SP chưa đăng ký danh mục ({missingFlagCounts.PRODUCT})</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
+                Thuế GTGT mặc định
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={20}
+                value={vatRate}
+                onChange={(e) => setVatRate(Number(e.target.value))}
+                className={inputCls}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {error && (
@@ -1283,31 +1272,60 @@ export default function DmsInvoiceConsolidationPanel({
 
       {/* Bảng kết quả tổng hợp & gom nhóm */}
       <div className="border border-slate-400 bg-white shadow-sm">
-        <div className="border-b border-sky-100 bg-sky-50/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <Layers size={15} className="text-sky-700" />
-            <span className="text-[11px] font-bold uppercase text-sky-900">
-              Danh sách Hóa đơn đã gom tự động ({visibleGroups.length})
-            </span>
-            <div className="flex flex-wrap items-center gap-1 ml-1">
+        <div className="border-b border-sky-100 bg-sky-50/70">
+          <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Layers size={15} className="text-sky-700" />
+              <span className="text-[11px] font-bold uppercase text-sky-900">
+                Danh sách hóa đơn đã gom ({visibleGroups.length})
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    ["ALL", `Tất cả (${data?.summary.total_groups ?? 0})`, "bg-[#14263d] text-white"],
+                    ["VALID", `Đủ điều kiện (${data?.summary.valid_groups ?? 0})`, "bg-emerald-700 text-white"],
+                    ["INVALID", `Thiếu thông tin (${data?.summary.invalid_groups ?? 0})`, "bg-amber-700 text-white"],
+                  ] as const
+                ).map(([k, lbl, activeCls]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => {
+                      setValidityFilter(k);
+                      if (k === "VALID") setMissingFlagFilter("ALL");
+                    }}
+                    className={`rounded px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                      validityFilter === k
+                        ? activeCls
+                        : "bg-white border border-slate-300 text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingManualRequest(null);
+                setManualModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded bg-violet-600 hover:bg-violet-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+              title="Tạo lệnh xuất hóa đơn thủ công trực tiếp"
+            >
+              <Plus size={13} /> Tạo lệnh xuất HĐ thủ công
+            </button>
+          </div>
+          <div className="border-t border-sky-100 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="text-[10px] font-semibold text-slate-500 mr-1">Trạng thái:</span>
               {(
                 [
                   ["ALL", `Tất cả (${data?.summary.total_groups ?? 0})`, "bg-[#14263d] text-white"],
-                  [
-                    "PENDING",
-                    `Chờ xuất (${data?.summary.pending_groups ?? 0})`,
-                    "bg-sky-700 text-white",
-                  ],
-                  [
-                    "EXPORTED",
-                    `Đã xuất HĐ (${data?.summary.exported_groups ?? 0})`,
-                    "bg-emerald-700 text-white",
-                  ],
-                  [
-                    "CANCELLED_TAX_STOCK",
-                    `Đã hủy - Thiếu tồn thuế (${data?.summary.cancelled_tax_stock_groups ?? 0})`,
-                    "bg-red-700 text-white",
-                  ],
+                  ["PENDING", `Chờ xuất (${data?.summary.pending_groups ?? 0})`, "bg-sky-700 text-white"],
+                  ["EXPORTED", `Đã xuất (${data?.summary.exported_groups ?? 0})`, "bg-emerald-700 text-white"],
+                  ["CANCELLED_TAX_STOCK", `Thiếu tồn thuế (${data?.summary.cancelled_tax_stock_groups ?? 0})`, "bg-red-700 text-white"],
                 ] as const
               ).map(([k, lbl, activeCls]) => (
                 <button
@@ -1323,15 +1341,13 @@ export default function DmsInvoiceConsolidationPanel({
                   {lbl}
                 </button>
               ))}
-            </div>
-            <div className="flex flex-wrap items-center gap-1 ml-1 border-l border-slate-300 pl-2">
-              <span className="text-[10px] font-semibold text-slate-500">Nguồn:</span>
+              <span className="ml-1 border-l border-slate-300 pl-2 text-[10px] font-semibold text-slate-500">Nguồn:</span>
               {(
                 [
                   ["ALL", "Tất cả", "bg-[#14263d] text-white"],
-                  ["DMS_SYNC", `Đồng bộ DMS (${sourceCounts.DMS_SYNC})`, "bg-sky-700 text-white"],
+                  ["DMS_SYNC", `DMS (${sourceCounts.DMS_SYNC})`, "bg-sky-700 text-white"],
                   ["MANUAL_ORDER", `Đơn tự tạo (${sourceCounts.MANUAL_ORDER})`, "bg-violet-700 text-white"],
-                  ["MANUAL_INVOICE", `Xuất thủ công (${sourceCounts.MANUAL_INVOICE})`, "bg-amber-700 text-white"],
+                  ["MANUAL_INVOICE", `Thủ công (${sourceCounts.MANUAL_INVOICE})`, "bg-amber-700 text-white"],
                 ] as const
               ).map(([k, lbl, activeCls]) => (
                 <button
@@ -1348,22 +1364,11 @@ export default function DmsInvoiceConsolidationPanel({
                 </button>
               ))}
             </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setEditingManualRequest(null);
-                setManualModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded bg-violet-600 hover:bg-violet-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
-              title="Tạo lệnh xuất hóa đơn thủ công trực tiếp (không cần tạo đơn hàng DMS)"
-            >
-              <Plus size={13} /> Tạo lệnh xuất HĐ thủ công
-            </button>
             <span className="text-[11px] text-slate-600">
-              Đã chọn: <strong>{selectedGroups.length}</strong> nhóm hợp lệ ({formatNumber(selectedTotalPayment)})
+              Đã chọn: <strong>{selectedGroups.length}</strong> nhóm ({formatNumber(selectedTotalPayment)})
             </span>
+          </div>
+          <div className="border-t border-sky-100 px-3 py-1.5 flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={selectedGroups.length === 0 || exporting}

@@ -5669,6 +5669,12 @@ def split_vinamilk_order(
     )
 
 
+class VarianceReturnLine(BaseModel):
+    snapshot_id: int
+    quantity: float = Field(default=0, ge=0)
+    promo_quantity: float = Field(default=0, ge=0)
+
+
 class FullOrderVarianceRequest(BaseModel):
     source_order_number: str = Field(min_length=1, max_length=120)
     mode: str = Field(description="RETURN_POSITIVE | RETURN_NEGATIVE")
@@ -5686,6 +5692,10 @@ class FullOrderVarianceRequest(BaseModel):
         description="True = không xuất trùng HĐĐT (mặc định chuẩn NĐ 123 khi đơn gốc/002-Dương Số đã xuất HĐĐT); False = cho phép xuất HĐĐT",
     )
     note: str | None = Field(default=None, max_length=500)
+    lines: list[VarianceReturnLine] | None = Field(
+        default=None,
+        description="Trả Âm kho một phần: chỉ trả các dòng/SL được liệt kê (chỉ áp dụng khi nguồn là Đơn Âm_Dương). Bỏ trống = trả toàn bộ phần còn treo.",
+    )
 
 
 class ReverseVarianceRequest(BaseModel):
@@ -5704,6 +5714,59 @@ def _next_unique_snapshot_order_number(db: Session, base_code: str, used: set[st
         candidate = f"{base_code}-{suffix:02d}"
     used_set.add(candidate)
     return candidate
+
+
+def _variance_row_qty(raw: dict[str, Any]) -> tuple[float, float]:
+    vq = float(
+        raw.get("_variance_qty")
+        if raw.get("_variance_qty") is not None
+        else _float_from_payload(raw, ("Lượng Âm_Dương", "Số lượng", "quantity", "qty"))
+    )
+    vp = float(
+        raw.get("_variance_promo_qty")
+        if raw.get("_variance_promo_qty") is not None
+        else _float_from_payload(raw, ("Số lượng KM", "promotionQuantity"))
+    )
+    return vq, vp
+
+
+def _negative_return_consumed(db: Session) -> dict[tuple[str, str], list[float]]:
+    """SL Âm đã được trả bù (phiếu AD-TRA-... dương) theo (đơn nguồn, mã SP)."""
+    pool: dict[tuple[str, str], list[float]] = {}
+    rows = db.scalars(
+        select(VinamilkOrderSnapshot).where(
+            VinamilkOrderSnapshot.order_number.like("AD-TRA-%"),
+            VinamilkOrderSnapshot.status == "Đơn Âm_Dương",
+        )
+    ).all()
+    for r in rows:
+        raw = r.raw_payload if isinstance(r.raw_payload, dict) else {}
+        vq, vp = _variance_row_qty(raw)
+        key = ((r.original_order_number or "").strip().upper(), (r.product_code or "").strip().upper())
+        acc = pool.setdefault(key, [0.0, 0.0])
+        acc[0] += max(0.0, vq)
+        acc[1] += max(0.0, vp)
+    return pool
+
+
+def _negative_rows_remaining(db: Session, rows: list[VinamilkOrderSnapshot]) -> dict[int, tuple[float, float]]:
+    """SL Âm còn treo (số dương) của từng dòng sau khi trừ các lần trả bù trước."""
+    pool = _negative_return_consumed(db)
+    result: dict[int, tuple[float, float]] = {}
+    for r in sorted(rows, key=lambda x: x.id):
+        raw = r.raw_payload if isinstance(r.raw_payload, dict) else {}
+        vq, vp = _variance_row_qty(raw)
+        neg_q, neg_p = max(0.0, -vq), max(0.0, -vp)
+        acc = pool.get(((r.order_number or "").strip().upper(), (r.product_code or "").strip().upper()))
+        if acc:
+            take_q = min(acc[0], neg_q)
+            acc[0] -= take_q
+            neg_q -= take_q
+            take_p = min(acc[1], neg_p)
+            acc[1] -= take_p
+            neg_p -= take_p
+        result[r.id] = (round(neg_q, 4), round(neg_p, 4))
+    return result
 
 
 def _full_order_variance(
@@ -5738,6 +5801,12 @@ def _full_order_variance(
         or (first_row.processing_status or "").strip() == "Đơn Âm_Dương"
         or bool(first_raw.get("_is_variance_order"))
     )
+
+    if payload.lines is not None and not (mode == "RETURN_NEGATIVE" and is_source_variance):
+        raise HTTPException(
+            status_code=400,
+            detail="Chỉ được trả Âm kho một phần khi đơn nguồn là Đơn Âm_Dương.",
+        )
 
     staff_code = (payload.staff_code or "").strip()
     staff_name = (payload.staff_name or "").strip()
@@ -5904,24 +5973,40 @@ def _full_order_variance(
         )
         .limit(1)
     )
-    if existing_ret is not None:
+    if existing_ret is not None and not is_source_variance:
         raise HTTPException(
             status_code=400,
             detail=f"Đơn {source_order_number} đã được trả Âm kho nguyên đơn trước đó ({existing_ret.new_order_number}).",
         )
 
+    remaining_by_row: dict[int, tuple[float, float]] = {}
+    take_by_row: dict[int, tuple[float, float]] = {}
     if is_source_variance:
-        total_src_var = 0.0
-        for s_row in source_rows:
-            raw = s_row.raw_payload if isinstance(s_row.raw_payload, dict) else {}
-            vq = float(raw.get("_variance_qty") if raw.get("_variance_qty") is not None else _float_from_payload(raw, ("Lượng Âm_Dương", "Số lượng", "quantity", "qty")))
-            vp = float(raw.get("_variance_promo_qty") if raw.get("_variance_promo_qty") is not None else _float_from_payload(raw, ("Số lượng KM", "promotionQuantity")))
-            total_src_var += vq + vp
-        if total_src_var >= -1e-6:
+        remaining_by_row = _negative_rows_remaining(db, list(source_rows))
+        if sum(q + p for q, p in remaining_by_row.values()) <= 1e-6:
             raise HTTPException(
                 status_code=400,
-                detail=f"Đơn {source_order_number} không có số lượng Âm kho để xuất trả.",
+                detail=f"Đơn {source_order_number} không còn số lượng Âm kho để xuất trả (đã trả đủ hoặc không âm).",
             )
+        if payload.lines is None:
+            take_by_row = dict(remaining_by_row)
+        else:
+            for ln in payload.lines:
+                if ln.snapshot_id not in remaining_by_row:
+                    raise HTTPException(status_code=400, detail=f"Dòng {ln.snapshot_id} không thuộc đơn {source_order_number}.")
+                rem_q, rem_p = remaining_by_row[ln.snapshot_id]
+                if ln.quantity > rem_q + 1e-6 or ln.promo_quantity > rem_p + 1e-6:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Số lượng trả vượt quá SL Âm còn treo (SL bán {rem_q:g}, SL KM {rem_p:g}) ở dòng {ln.snapshot_id}.",
+                    )
+                prev = take_by_row.get(ln.snapshot_id, (0.0, 0.0))
+                take_by_row[ln.snapshot_id] = (
+                    round(prev[0] + min(ln.quantity, rem_q), 4),
+                    round(prev[1] + min(ln.promo_quantity, rem_p), 4),
+                )
+            if sum(q + p for q, p in take_by_row.values()) <= 1e-6:
+                raise HTTPException(status_code=400, detail="Vui lòng nhập số lượng trả lớn hơn 0 cho ít nhất một dòng.")
 
     # Xác định khách hàng nhận hàng khi xuất bù Âm kho
     deliv_cust_code = (payload.customer_code or "").strip()
@@ -5968,12 +6053,13 @@ def _full_order_variance(
             raw_val = _float_from_payload(raw, ("Giá trị", "totalValue", "total", "amount"))
             raw_disc = _float_from_payload(raw, ("Số tiền CK", "totalDiscount", "discountAmount"))
             raw_net = float(raw.get("_variance_amount")) if raw.get("_variance_amount") is not None else (raw_val - raw_disc)
-            # Chỉ lấy các dòng đang âm nếu là Đơn Âm_Dương
-            pos_q = round(abs(raw_q), 4) if raw_q < -1e-6 else 0.0
-            pos_p = round(abs(raw_p), 4) if raw_p < -1e-6 else 0.0
-            pos_val = round(abs(raw_val), 2)
-            pos_disc = round(abs(raw_disc), 2)
-            pos_net = round(abs(raw_net), 2)
+            # Chỉ lấy phần Âm còn treo (có thể trả một phần) nếu là Đơn Âm_Dương
+            pos_q, pos_p = take_by_row.get(s_row.id, (0.0, 0.0))
+            orig_neg_units = max(0.0, -raw_q) + max(0.0, -raw_p)
+            ratio = min(1.0, (pos_q + pos_p) / orig_neg_units) if orig_neg_units > 1e-9 else 0.0
+            pos_val = round(abs(raw_val) * ratio, 2)
+            pos_disc = round(abs(raw_disc) * ratio, 2)
+            pos_net = round(abs(raw_net) * ratio, 2)
             if pos_val <= 1e-6 and pos_net > 1e-6:
                 pos_val = pos_net
         else:
@@ -6024,6 +6110,7 @@ def _full_order_variance(
         deliv_raw["_cod_collected_on_source"] = bool(payload.cod_collected_on_source)
         deliv_raw["_exclude_from_einvoice"] = bool(payload.exclude_from_einvoice)
         deliv_raw["_variance_mode"] = "RETURN_NEGATIVE"
+        deliv_raw["_paired_variance_order"] = ad_order_num
         deliv_raw["Người thực hiện"] = actor
         deliv_raw["performedBy"] = actor
         if note_text:
@@ -6082,6 +6169,7 @@ def _full_order_variance(
         ad_raw["status"] = "Đơn Âm_Dương"
         ad_raw["_is_variance_order"] = True
         ad_raw["_variance_mode"] = "RETURN_NEGATIVE"
+        ad_raw["_paired_delivery_order"] = delivery_order_num
         ad_raw["_variance_qty"] = pos_q
         ad_raw["_variance_promo_qty"] = pos_p
         ad_raw["_variance_amount"] = pos_net
@@ -6228,15 +6316,7 @@ def list_open_negative_variance_orders(
         .order_by(VinamilkOrderSnapshot.order_created_date.desc(), VinamilkOrderSnapshot.id.desc())
     ).all()
 
-    returned_sources = {
-        (r or "").strip().upper()
-        for r in db.scalars(
-            select(VinamilkOrderReplacement.replaced_order_number).where(
-                VinamilkOrderReplacement.replacement_type == "RETURN_NEGATIVE"
-            )
-        ).all()
-        if (r or "").strip()
-    }
+    remaining_by_row = _negative_rows_remaining(db, list(rows))
 
     grouped: dict[str, dict[str, Any]] = {}
     today_d = date.today()
@@ -6278,13 +6358,16 @@ def list_open_negative_variance_orders(
                 "status": row.status or "Đơn Âm_Dương",
                 "varianceMode": str(raw.get("_variance_mode") or ""),
                 "isVarianceOrder": True,
-                "isAlreadyReturned": ord_num.upper() in returned_sources,
+                "isAlreadyReturned": False,
                 "performedBy": row.performed_by or "",
                 "totalQty": 0.0,
                 "totalAmount": 0.0,
+                "openQty": 0.0,
                 "items": [],
             }
             grouped[ord_num] = entry
+        rem_q, rem_p = remaining_by_row.get(row.id, (0.0, 0.0))
+        entry["openQty"] = round(entry["openQty"] + rem_q + rem_p, 4)
         entry["totalQty"] = round(entry["totalQty"] + q + p, 4)
         entry["totalAmount"] = round(entry["totalAmount"] + val, 2)
         entry["items"].append(
@@ -6294,13 +6377,18 @@ def list_open_negative_variance_orders(
                 "quantity": round(q, 4),
                 "promoQuantity": round(p, 4),
                 "netAmount": round(val, 2),
+                "snapshotId": row.id,
+                "remainingQuantity": rem_q,
+                "remainingPromoQuantity": rem_p,
             }
         )
 
+    for e in grouped.values():
+        e["isAlreadyReturned"] = e["totalQty"] < -1e-6 and e["openQty"] <= 1e-6
     open_negative = [
         e
         for e in grouped.values()
-        if not e["isAlreadyReturned"] and e["totalQty"] < -1e-6
+        if not e["isAlreadyReturned"] and e["totalQty"] < -1e-6 and e["openQty"] > 1e-6
     ]
     open_negative.sort(key=lambda x: (-x["daysOpen"], x["orderNumber"]))
 
@@ -6353,7 +6441,10 @@ def reverse_variance_order_endpoint(
 
     # Nếu là phiếu AD-TRA-... (Trả Âm kho), tìm thêm đơn giao bù TRA-... để kiểm tra DO & xóa cùng lúc
     linked_delivery_nums: list[str] = []
-    if v_mode == "RETURN_NEGATIVE" or var_num.upper().startswith("AD-TRA-"):
+    paired_delivery = str(raw0.get("_paired_delivery_order") or "").strip()
+    if paired_delivery:
+        linked_delivery_nums.append(paired_delivery)
+    elif v_mode == "RETURN_NEGATIVE" or var_num.upper().startswith("AD-TRA-"):
         rep_rows = db.scalars(
             select(VinamilkOrderReplacement).where(
                 VinamilkOrderReplacement.replaced_order_number == orig_num,
@@ -6479,6 +6570,13 @@ def get_vinamilk_order_variance_summary(
             )
         ).all()
     )
+    open_units_by_order: dict[str, float] = {}
+    if returned_negative_orders:
+        returned_rows = [r for r in rows if r.order_number in returned_negative_orders]
+        for r_id, (rq, rp) in _negative_rows_remaining(db, returned_rows).items():
+            r_obj = next((x for x in returned_rows if x.id == r_id), None)
+            if r_obj is not None:
+                open_units_by_order[r_obj.order_number] = open_units_by_order.get(r_obj.order_number, 0.0) + rq + rp
     # Map username -> "Mã NV - Tên NV" nếu tài khoản đã được gắn với Employee
     username_to_emp_label: dict[str, str] = {}
     try:
@@ -6544,7 +6642,7 @@ def get_vinamilk_order_variance_summary(
                 "variance_qty": qty,
                 "variance_amount": amt,
                 "variance_mode": raw.get("_variance_mode"),
-                "is_returned": row.order_number in returned_negative_orders,
+                "is_returned": row.order_number in returned_negative_orders and open_units_by_order.get(row.order_number, 0.0) <= 1e-6,
             }
         )
 

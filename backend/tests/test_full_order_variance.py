@@ -6,6 +6,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.api.v1.endpoints.sync import (
     FullOrderVarianceRequest,
+    VarianceReturnLine,
     _full_order_variance,
     ReverseVarianceRequest,
     _revert_split_or_merge_order,
@@ -188,3 +189,75 @@ def test_reverse_variance_requires_admin_and_writes_audit(db):
     assert db.scalars(select(VinamilkOrderSnapshot).where(VinamilkOrderSnapshot.order_number == "AD-SO-100")).all() == []
     log = db.scalars(select(AuditLog).where(AuditLog.resource == "variance_order")).one()
     assert log.resource_id == "AD-SO-100" and "nhap nham" in log.path
+
+
+def test_partial_return_negative_tracks_remaining_and_reverses_only_its_pair(db):
+    admin = User(username="admin")
+    _full_order_variance(
+        db,
+        FullOrderVarianceRequest(source_order_number="SO-100", mode="RETURN_POSITIVE", staff_code="NV01", staff_name="A"),
+        performed_by="admin",
+        is_admin=True,
+    )
+    line = db.scalars(select(VinamilkOrderSnapshot).where(VinamilkOrderSnapshot.order_number == "AD-SO-100")).one()
+
+    with pytest.raises(HTTPException) as exc:
+        _full_order_variance(
+            db,
+            FullOrderVarianceRequest(
+                source_order_number="AD-SO-100",
+                mode="RETURN_NEGATIVE",
+                lines=[VarianceReturnLine(snapshot_id=line.id, quantity=11)],
+            ),
+            performed_by="admin",
+            is_admin=True,
+        )
+    assert exc.value.status_code == 400
+
+    r1 = _full_order_variance(
+        db,
+        FullOrderVarianceRequest(
+            source_order_number="AD-SO-100",
+            mode="RETURN_NEGATIVE",
+            lines=[VarianceReturnLine(snapshot_id=line.id, quantity=4)],
+        ),
+        performed_by="admin",
+        is_admin=True,
+    )
+    assert r1["total_variance_qty"] == 4.0
+    assert r1["total_variance_amount"] == pytest.approx(950000.0 * 4 / 12, abs=0.01)
+
+    info = list_open_negative_variance_orders(limit=50, db=db, current_user=admin)
+    open_order = next(o for o in info["open_negative_orders"] if o["orderNumber"] == "AD-SO-100")
+    assert open_order["items"][0]["remainingQuantity"] == 6.0
+    assert open_order["items"][0]["remainingPromoQuantity"] == 2.0
+
+    r2 = _full_order_variance(
+        db,
+        FullOrderVarianceRequest(source_order_number="AD-SO-100", mode="RETURN_NEGATIVE"),
+        performed_by="admin",
+        is_admin=True,
+    )
+    assert r2["total_variance_qty"] == 8.0
+    assert r2["variance_order_number"] != r1["variance_order_number"]
+
+    info = list_open_negative_variance_orders(limit=50, db=db, current_user=admin)
+    assert all(o["orderNumber"] != "AD-SO-100" for o in info["open_negative_orders"])
+
+    with pytest.raises(HTTPException):
+        _full_order_variance(
+            db,
+            FullOrderVarianceRequest(source_order_number="AD-SO-100", mode="RETURN_NEGATIVE"),
+            performed_by="admin",
+            is_admin=True,
+        )
+
+    res = reverse_variance_order_endpoint(
+        ReverseVarianceRequest(variance_order_number=r2["variance_order_number"]), db=db, current_user=admin
+    )
+    assert res["deleted_orders"] == [r2["variance_order_number"], r2["delivery_order_number"]]
+    assert db.scalars(
+        select(VinamilkOrderSnapshot).where(VinamilkOrderSnapshot.order_number == r1["variance_order_number"])
+    ).all()
+    info = list_open_negative_variance_orders(limit=50, db=db, current_user=admin)
+    assert any(o["orderNumber"] == "AD-SO-100" for o in info["open_negative_orders"])

@@ -23,6 +23,9 @@ export interface VarianceOrderItemOption {
   quantity: number;
   promoQuantity: number;
   netAmount: number;
+  snapshotId?: number;
+  remainingQuantity?: number;
+  remainingPromoQuantity?: number;
 }
 
 export interface VarianceOrderOption {
@@ -93,6 +96,7 @@ export default function FullOrderVarianceModal({
   const [customerOptions, setCustomerOptions] = useState<
     { code: string; name: string; address: string }[]
   >([]);
+  const [partialInputs, setPartialInputs] = useState<Record<number, { q: string; p: string }>>({});
   const [canReverse, setCanReverse] = useState(false);
   const [reversingOrderNum, setReversingOrderNum] = useState<string | null>(null);
 
@@ -148,6 +152,27 @@ export default function FullOrderVarianceModal({
       active = false;
     };
   }, [open, initialMode, initialOrderNumber]);
+
+  const negativeBySku = useMemo(() => {
+    const map = new Map<string, { code: string; name: string; qty: number; amount: number; orders: Set<string> }>();
+    for (const o of openNegativeOrders) {
+      for (const it of o.items || []) {
+        const q =
+          it.remainingQuantity !== undefined
+            ? -((it.remainingQuantity || 0) + (it.remainingPromoQuantity || 0))
+            : (it.quantity || 0) + (it.promoQuantity || 0);
+        if (q >= -1e-6) continue;
+        const key = it.productCode || it.productName;
+        const cur = map.get(key) || { code: it.productCode, name: it.productName, qty: 0, amount: 0, orders: new Set<string>() };
+        cur.qty += q;
+        const origUnits = Math.abs((it.quantity || 0) + (it.promoQuantity || 0));
+        cur.amount += origUnits > 0 ? ((it.netAmount || 0) * Math.abs(q)) / origUnits : it.netAmount || 0;
+        cur.orders.add(o.orderNumber);
+        map.set(key, cur);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.qty - b.qty);
+  }, [openNegativeOrders]);
 
   const mergedOrders = useMemo(() => {
     const map = new Map<string, VarianceOrderOption>();
@@ -224,32 +249,59 @@ export default function FullOrderVarianceModal({
     }
   }, [selectedOrder, employees]);
 
+  const isPartialReturn = Boolean(
+    selectedOrder?.isVarianceOrder &&
+      mode === "RETURN_NEGATIVE" &&
+      selectedOrder.items.some((it) => it.snapshotId !== undefined && it.remainingQuantity !== undefined),
+  );
+
+  useEffect(() => {
+    setPartialInputs({});
+  }, [selectedOrderNumber, mode, open]);
+
   const previewRows = useMemo(() => {
     if (!selectedOrder) return [];
     const sign = mode === "RETURN_POSITIVE" ? -1 : 1;
+    const partialMode = isPartialReturn;
     return selectedOrder.items
       .map((it) => {
-        const baseQ = selectedOrder.isVarianceOrder
+        const hasRemaining = partialMode && it.remainingQuantity !== undefined && it.snapshotId !== undefined;
+        const origQ = selectedOrder.isVarianceOrder
           ? it.quantity < 0
             ? Math.abs(it.quantity)
             : 0
           : Math.abs(it.quantity);
-        const baseP = selectedOrder.isVarianceOrder
+        const origP = selectedOrder.isVarianceOrder
           ? it.promoQuantity < 0
             ? Math.abs(it.promoQuantity)
             : 0
           : Math.abs(it.promoQuantity);
-        const baseNet = Math.abs(it.netAmount);
+        const baseQ = hasRemaining ? it.remainingQuantity || 0 : origQ;
+        const baseP = hasRemaining ? it.remainingPromoQuantity || 0 : origP;
+        let takeQ = baseQ;
+        let takeP = baseP;
+        if (hasRemaining) {
+          const inp = partialInputs[it.snapshotId as number];
+          if (inp) {
+            takeQ = Math.min(baseQ, Math.max(0, Number(inp.q) || 0));
+            takeP = Math.min(baseP, Math.max(0, Number(inp.p) || 0));
+          }
+        }
+        const origUnits = origQ + origP;
+        const baseNet = origUnits > 0 ? (Math.abs(it.netAmount) * (takeQ + takeP)) / origUnits : Math.abs(it.netAmount);
         return {
           ...it,
           baseQ,
           baseP,
-          varianceQty: sign * (baseQ + baseP),
+          takeQ,
+          takeP,
+          hasRemaining,
+          varianceQty: sign * (takeQ + takeP),
           varianceNet: sign * baseNet,
         };
       })
       .filter((r) => r.baseQ > 0 || r.baseP > 0);
-  }, [selectedOrder, mode]);
+  }, [selectedOrder, mode, isPartialReturn, partialInputs]);
 
   const totalVarianceQty = useMemo(
     () => previewRows.reduce((s, r) => s + r.varianceQty, 0),
@@ -278,6 +330,15 @@ export default function FullOrderVarianceModal({
         body: JSON.stringify({
           source_order_number: selectedOrder.orderNumber,
           mode,
+          lines: isPartialReturn
+            ? previewRows
+                .filter((r) => r.hasRemaining && r.takeQ + r.takeP > 0)
+                .map((r) => ({
+                  snapshot_id: r.snapshotId as number,
+                  quantity: r.takeQ,
+                  promo_quantity: r.takeP,
+                }))
+            : undefined,
           staff_code: empObj?.code || undefined,
           staff_name: empObj ? empObj.full_name || empObj.name || undefined : undefined,
           customer_code: mode === "RETURN_NEGATIVE" ? customerCode.trim() || undefined : undefined,
@@ -635,6 +696,7 @@ export default function FullOrderVarianceModal({
                     <th className="px-2.5 py-1.5">Tên sản phẩm</th>
                     <th className="px-2.5 py-1.5 text-center">SL bán</th>
                     <th className="px-2.5 py-1.5 text-center">SL KM</th>
+                    {isPartialReturn && <th className="px-2.5 py-1.5 text-center">Trả đợt này (bán / KM)</th>}
                     <th className="px-2.5 py-1.5 text-center">Ghi Sổ Âm_Dương</th>
                     <th className="px-2.5 py-1.5 text-right">Thực thu Âm_Dương</th>
                   </tr>
@@ -642,7 +704,7 @@ export default function FullOrderVarianceModal({
                 <tbody>
                   {previewRows.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-3 py-6 text-center text-xs text-slate-400">
+                      <td colSpan={isPartialReturn ? 7 : 6} className="px-3 py-6 text-center text-xs text-slate-400">
                         Chọn đơn hàng phía trên để xem chi tiết sản phẩm.
                       </td>
                     </tr>
@@ -662,6 +724,50 @@ export default function FullOrderVarianceModal({
                         <td className="px-2.5 py-1.5 text-center font-semibold text-slate-600">
                           {r.baseP > 0 ? formatNumber(r.baseP) : "—"}
                         </td>
+                        {isPartialReturn && (
+                          <td className="px-2.5 py-1.5">
+                            {r.hasRemaining ? (
+                              <div className="flex items-center justify-center gap-1">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={r.baseQ}
+                                  step="any"
+                                  value={partialInputs[r.snapshotId as number]?.q ?? String(r.baseQ)}
+                                  onChange={(e) =>
+                                    setPartialInputs((prev) => ({
+                                      ...prev,
+                                      [r.snapshotId as number]: {
+                                        q: e.target.value,
+                                        p: prev[r.snapshotId as number]?.p ?? String(r.baseP),
+                                      },
+                                    }))
+                                  }
+                                  className="w-16 rounded border border-slate-300 px-1 py-0.5 text-center text-xs"
+                                />
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={r.baseP}
+                                  step="any"
+                                  value={partialInputs[r.snapshotId as number]?.p ?? String(r.baseP)}
+                                  onChange={(e) =>
+                                    setPartialInputs((prev) => ({
+                                      ...prev,
+                                      [r.snapshotId as number]: {
+                                        q: prev[r.snapshotId as number]?.q ?? String(r.baseQ),
+                                        p: e.target.value,
+                                      },
+                                    }))
+                                  }
+                                  className="w-16 rounded border border-emerald-200 px-1 py-0.5 text-center text-xs"
+                                />
+                              </div>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                        )}
                         <td
                           className={`px-2.5 py-1.5 text-center font-mono font-bold ${
                             r.varianceQty < 0 ? "text-rose-600" : "text-emerald-700"
@@ -708,6 +814,37 @@ export default function FullOrderVarianceModal({
               </table>
             </div>
           </div>
+          {negativeBySku.length > 0 && (
+            <div className="border-t border-slate-200 px-3 py-2">
+              <div className="mb-1 text-[11px] font-bold uppercase text-rose-700">
+                Âm kho đang treo theo mã sản phẩm ({negativeBySku.length} mã)
+              </div>
+              <div className="max-h-40 overflow-auto rounded border border-slate-200">
+                <table className="w-full border-collapse text-left text-[11px]">
+                  <thead className="sticky top-0 bg-slate-100 text-[10px] font-semibold text-slate-600">
+                    <tr>
+                      <th className="px-2 py-1">Mã SP</th>
+                      <th className="px-2 py-1">Tên SP</th>
+                      <th className="px-2 py-1 text-center">Số đơn</th>
+                      <th className="px-2 py-1 text-center">Tổng SL âm</th>
+                      <th className="px-2 py-1 text-right">Thành tiền</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {negativeBySku.map((r) => (
+                      <tr key={r.code || r.name} className="border-b border-slate-100 even:bg-amber-50/40">
+                        <td className="px-2 py-1 font-mono font-semibold text-slate-800">{r.code}</td>
+                        <td className="px-2 py-1 text-slate-700">{r.name}</td>
+                        <td className="px-2 py-1 text-center">{r.orders.size}</td>
+                        <td className="px-2 py-1 text-center font-mono font-bold text-rose-600">{formatNumber(r.qty)}</td>
+                        <td className="px-2 py-1 text-right font-medium text-slate-700">{formatVNDFull(r.amount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
           {/* Khu vực Hủy / Đảo phiếu Âm-Dương gần đây */}
           {recentVariances.length > 0 && (
             <div className="border-t border-slate-200 px-3 py-2">

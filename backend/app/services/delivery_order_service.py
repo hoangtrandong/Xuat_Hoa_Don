@@ -943,7 +943,7 @@ def list_merge_suggestions(
     """
     merge_stmt = (
         _eager_do_query()
-        .where(DeliveryOrder.status.in_(("DRAFT", "ASSIGNED", "IN_TRANSIT")))
+        .where(DeliveryOrder.status == "DRAFT")
         .where(DeliveryOrder.is_master.is_(False))
     )
     if distributor_id is not None:
@@ -1062,10 +1062,11 @@ def merge_delivery_orders(
     if len(dos) != len(unique_ids):
         raise ValueError("Không tìm thấy đầy đủ các Lệnh Giao Hàng đã chọn.")
 
-    allowed_statuses = {"DRAFT", "ASSIGNED", "IN_TRANSIT"}
     for d in dos:
-        if d.status not in allowed_statuses:
-            raise ValueError(f"Lệnh {d.code} đang ở trạng thái {d.status}, không thể gộp.")
+        if d.status != "DRAFT":
+            raise ValueError(
+                f"Lệnh {d.code} đang ở trạng thái {d.status}; chỉ được gộp DO đang chờ xếp xe."
+            )
 
     # Kiểm tra cùng Cửa hàng / Khách hàng
     store_keys = {_store_group_key(d.store_id, d.customer_code) for d in dos}
@@ -1079,9 +1080,7 @@ def merge_delivery_orders(
 
     merge_dates = {_do_merge_date(d) for d in dos}
 
-    # Chuẩn ERP: Cấm gộp DO đã xếp vào Phiếu xuất kho (delivery_request_id != None)
-    # với DO chưa xếp kho (DRAFT), và nếu đã xếp kho thì bắt buộc phải cùng 1 PXK & cùng 1 NVGH
-    # để tổng hàng trên DO Tổng của từng NVGH luôn khớp 100% với danh sách đã xuất kho.
+    # Giữ các DO trong cùng nhóm ở cùng một phiếu xuất kho và một NVGH.
     dr_ids_all = {d.delivery_request_id for d in dos}
     if len(dr_ids_all) > 1:
         raise ValueError(

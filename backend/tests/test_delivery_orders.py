@@ -260,6 +260,62 @@ def test_merge_suggestions_include_product_details_per_delivery_order(db):
     assert response.delivery_orders[1].items[0].invoice_product_name == "Sua Chua XHD 100g"
 
 
+@pytest.mark.parametrize("status", ["ASSIGNED", "IN_TRANSIT"])
+def test_cannot_suggest_or_merge_assigned_or_in_transit_dos(db, status):
+    session, _ = db
+    store = session.query(Store).filter_by(code="ST-01").one()
+    dos = [
+        DeliveryOrder(
+            code=f"DO-{status}-1",
+            store_id=store.id,
+            customer_code="KH01",
+            customer_name=store.name,
+            status=status,
+            planned_date=date.today(),
+        ),
+        DeliveryOrder(
+            code=f"DO-{status}-2",
+            store_id=store.id,
+            customer_code="KH01",
+            customer_name=store.name,
+            status="DRAFT",
+            planned_date=date.today(),
+        ),
+    ]
+    session.add_all(dos)
+    session.commit()
+
+    assert list_merge_suggestions(session) == []
+    with pytest.raises(ValueError, match="chờ xếp xe"):
+        merge_delivery_orders(session, [do.id for do in dos], performed_by="admin")
+
+    assert session.query(DeliveryOrder).filter(DeliveryOrder.is_master.is_(True)).count() == 0
+
+
+def test_draft_dos_remain_suggested_and_mergeable(db):
+    session, _ = db
+    store = session.query(Store).filter_by(code="ST-01").one()
+    dos = [
+        DeliveryOrder(
+            code=f"DO-DRAFT-{index}",
+            store_id=store.id,
+            customer_code="KH01",
+            customer_name=store.name,
+            status="DRAFT",
+            planned_date=date.today(),
+        )
+        for index in (1, 2)
+    ]
+    session.add_all(dos)
+    session.commit()
+
+    suggestions = list_merge_suggestions(session)
+    assert len(suggestions) == 1
+    assert set(suggestions[0]["delivery_order_ids"]) == {do.id for do in dos}
+    master = merge_delivery_orders(session, [do.id for do in dos], performed_by="admin")
+    assert master.is_master is True
+
+
 def test_merge_selected_delivery_orders_leaves_other_suggested_orders_unchanged(db):
     session, _ = db
     today = date.today()

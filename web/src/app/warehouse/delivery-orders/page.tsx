@@ -15,6 +15,7 @@ import {
   Loader2,
   Merge,
   Plus,
+  Printer,
   RefreshCw,
   RotateCcw,
   Search,
@@ -30,6 +31,7 @@ import Badge from "@/components/ui/Badge";
 import CreateDeliveryOrdersModal from "@/components/delivery-orders/CreateDeliveryOrdersModal";
 import BulkAssignDriverModal from "@/components/delivery-orders/BulkAssignDriverModal";
 import DispatchDeliveryOrdersModal from "@/components/delivery-orders/DispatchDeliveryOrdersModal";
+import BatchDOPrintModal from "@/components/delivery-orders/BatchDOPrintModal";
 import DeliveryOrderDetailModal, {
   type DeliveryOrderRecord,
 } from "@/components/delivery-orders/DeliveryOrderDetailModal";
@@ -443,6 +445,7 @@ export default function DeliveryOrdersPage() {
   const [selectedSuggestionDOs, setSelectedSuggestionDOs] = useState<Record<string, number[]>>({});
   const [mergingGroupKey, setMergingGroupKey] = useState<string | null>(null);
   const [dispatchDOs, setDispatchDOs] = useState<DeliveryOrderRecord[]>([]);
+  const [batchPrintDOs, setBatchPrintDOs] = useState<DeliveryOrderRecord[] | null>(null);
   const [detailDO, setDetailDO] = useState<DeliveryOrderRecord | null>(null);
   const [merging, setMerging] = useState(false);
 
@@ -802,10 +805,9 @@ export default function DeliveryOrdersPage() {
   }
 
   const mergeableSelectedGroups = useMemo(() => {
-    const allowed = new Set(["DRAFT", "ASSIGNED", "IN_TRANSIT"]);
     const map = new Map<string, { key: string; label: string; ids: number[] }>();
     for (const o of selectedRecords) {
-      if (!allowed.has(o.status)) continue;
+      if (o.status !== "DRAFT") continue;
       const storeKey = getStoreMergeKey(o);
       if (!storeKey) continue;
       const drPart = o.delivery_request_id != null ? String(o.delivery_request_id) : "NONE";
@@ -2043,6 +2045,13 @@ export default function DeliveryOrdersPage() {
         }}
       />
 
+      {batchPrintDOs && (
+        <BatchDOPrintModal
+          deliveryOrders={batchPrintDOs}
+          onClose={() => setBatchPrintDOs(null)}
+        />
+      )}
+
       {/* Modal Chi tiết DO / Tách / Hủy gộp / In / Cập nhật giao */}
       <DeliveryOrderDetailModal
         record={detailDO}
@@ -2498,6 +2507,15 @@ export default function DeliveryOrdersPage() {
           </div>
           <div className="h-4 w-px shrink-0 bg-slate-600" />
           <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+            <button
+              type="button"
+              onClick={() => setBatchPrintDOs(selectedRecords)}
+              className="inline-flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700"
+              title="Xem danh sách và in phiếu chi tiết, mỗi DO một trang; nhóm theo cửa hàng/khách hàng"
+            >
+              <Printer size={13} />
+              In chi tiết ({selectedRecords.length})
+            </button>
             {selectedRecords.length >= 2 && (
               <button
                 type="button"

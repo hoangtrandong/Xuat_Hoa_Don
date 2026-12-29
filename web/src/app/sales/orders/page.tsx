@@ -647,6 +647,7 @@ export default function SalesOrdersPage() {
   const [isLoadingSplitOrderLines, setIsLoadingSplitOrderLines] = useState(false);
   const [splitCount, setSplitCount] = useState(2);
   const [splitAllocs, setSplitAllocs] = useState<SplitAllocMap>({});
+  const [splitDiscountDrafts, setSplitDiscountDrafts] = useState<Record<number, string>>({});
   const [splitCustomers, setSplitCustomers] = useState<SplitCustomerSelection[]>([]);
   const [splitDeliveryEmployees, setSplitDeliveryEmployees] = useState<string[]>([]);
   const [remainderDeliveryEmployee, setRemainderDeliveryEmployee] = useState("");
@@ -1100,6 +1101,7 @@ return Array.from(map.values());
   // Khởi tạo bảng phân bổ số lượng và khách hàng khi chọn đơn cần tách
   function initializeSplitAllocations(group: GroupedOrderSummary | null, count: number) {
     setRemainderDeliveryEmployee("");
+    setSplitDiscountDrafts({});
     if (!group) {
       setSplitAllocs({});
       setSplitCustomers([]);
@@ -1802,6 +1804,20 @@ return Array.from(map.values());
         }
       });
 
+      return next;
+    });
+  }
+
+  function commitSplitOrderDiscount(splitIndex: number) {
+    const draft = splitDiscountDrafts[splitIndex];
+    if (draft === undefined) return;
+    const value = draft.trim() === "" ? 0 : Number(draft);
+    if (Number.isFinite(value) && value >= 0) {
+      updateSplitOrderTotalDiscount(splitIndex, value);
+    }
+    setSplitDiscountDrafts((prev) => {
+      const next = { ...prev };
+      delete next[splitIndex];
       return next;
     });
   }
@@ -5423,13 +5439,22 @@ return Array.from(map.values());
                             <label className="inline-flex items-center gap-1 text-rose-700 font-semibold">
                               <span>CK:</span>
                               <input
-                                type="number"
-                                min={0}
-                                step={1}
-                                value={totals.totalDiscount}
+                                type="text"
+                                inputMode="numeric"
+                                pattern="[0-9]*"
+                                value={splitDiscountDrafts[splitIdx] ?? String(totals.totalDiscount)}
                                 aria-label={`Tổng chiết khấu đơn tách ${splitIdx + 1}`}
                                 title="Tự nhập CK cho đơn này; chênh lệch được ghi nhận ở Đơn Âm_Dương"
-                                onChange={(e) => updateSplitOrderTotalDiscount(splitIdx, Number(e.target.value))}
+                                onChange={(e) =>
+                                  setSplitDiscountDrafts((prev) => ({
+                                    ...prev,
+                                    [splitIdx]: e.target.value.replace(/\D/g, ""),
+                                  }))
+                                }
+                                onBlur={() => commitSplitOrderDiscount(splitIdx)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") e.currentTarget.blur();
+                                }}
                                 className="w-20 rounded border border-rose-300 bg-white px-1.5 py-0.5 text-right text-[11px] font-bold text-rose-700 focus:border-rose-500 focus:outline-none"
                               />
                             </label>

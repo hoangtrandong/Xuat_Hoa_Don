@@ -1329,7 +1329,6 @@ return Array.from(map.values());
           const origQty = numericValue(line["Số lượng"]);
           const origPromo = numericValue(line["Số lượng KM"]);
           const origVal = Math.round(numericValue(line["Giá trị"]));
-          const origDisc = Math.round(numericValue(line["Số tiền CK"]));
           const currentArr = prev[localId]
             ? prev[localId].map((item) => ({ ...item }))
             : Array.from({ length: splitCount }, () => ({
@@ -1351,22 +1350,11 @@ return Array.from(map.values());
             );
             targetCustomVal = Math.max(0, origVal - sumOtherVal);
           }
-          const hasAnyCustomDisc = currentArr.some(
-            (item) => item.customDiscount !== null && item.customDiscount !== undefined
-          );
-          let targetCustomDisc: number | null = null;
-          if (hasAnyCustomDisc) {
-            const sumOtherDisc = currentArr.reduce(
-              (s, a, idx) => (idx === targetIdx ? s : s + Math.round(a.customDiscount ?? 0)),
-              0
-            );
-            targetCustomDisc = Math.max(0, origDisc - sumOtherDisc);
-          }
           currentArr[targetIdx] = {
             quantity: Math.max(0, Number((origQty - sumOtherQty).toFixed(4))),
             promoQuantity: Math.max(0, Number((origPromo - sumOtherPromo).toFixed(4))),
             customValue: targetCustomVal,
-            customDiscount: targetCustomDisc,
+            customDiscount: currentArr[targetIdx]?.customDiscount ?? null,
           };
           next[localId] = currentArr;
         }
@@ -1386,7 +1374,6 @@ return Array.from(map.values());
           const origQty = numericValue(line["Số lượng"]);
           const origPromo = numericValue(line["Số lượng KM"]);
           const origVal = Math.round(numericValue(line["Giá trị"]));
-          const origDisc = Math.round(numericValue(line["Số tiền CK"]));
           const currentArr = prev[localId]
             ? prev[localId].slice(0, splitCount).map((item) => ({ ...item }))
             : Array.from({ length: splitCount }, () => ({
@@ -1405,19 +1392,11 @@ return Array.from(map.values());
             const sumOtherVal = currentArr.reduce((s, a) => s + Math.round(a.customValue ?? 0), 0);
             targetCustomVal = Math.max(0, origVal - sumOtherVal);
           }
-          const hasAnyCustomDisc = currentArr.some(
-            (item) => item.customDiscount !== null && item.customDiscount !== undefined
-          );
-          let targetCustomDisc: number | null = null;
-          if (hasAnyCustomDisc) {
-            const sumOtherDisc = currentArr.reduce((s, a) => s + Math.round(a.customDiscount ?? 0), 0);
-            targetCustomDisc = Math.max(0, origDisc - sumOtherDisc);
-          }
           currentArr[newIdx] = {
             quantity: Math.max(0, Number((origQty - sumOtherQty).toFixed(4))),
             promoQuantity: Math.max(0, Number((origPromo - sumOtherPromo).toFixed(4))),
             customValue: targetCustomVal,
-            customDiscount: targetCustomDisc,
+            customDiscount: currentArr[newIdx]?.customDiscount ?? null,
           };
           next[localId] = currentArr;
         }
@@ -1432,14 +1411,13 @@ return Array.from(map.values());
     const cleanValue = Math.max(0, Number.isFinite(value) ? value : 0);
     setSplitAllocs((prev) => {
       const currentArr = prev[localId]
-        ? prev[localId].map((c) => ({ ...c, customValue: null, customDiscount: null }))
+        ? prev[localId].map((c) => ({ ...c, customValue: null }))
         : [];
       if (!currentArr[splitIndex]) return prev;
       currentArr[splitIndex] = {
         ...currentArr[splitIndex],
         [field]: cleanValue,
         customValue: null,
-        customDiscount: null,
       };
       return {
         ...prev,
@@ -1457,7 +1435,6 @@ return Array.from(map.values());
         const origQty = numericValue(line["Số lượng"]);
         const origPromo = numericValue(line["Số lượng KM"]);
         const origVal = Math.round(numericValue(line["Giá trị"]));
-        const origDisc = Math.round(numericValue(line["Số tiền CK"]));
         const currentArr = prev[localId]
           ? prev[localId].map((item) => ({ ...item }))
           : Array.from({ length: splitCount }, () => ({
@@ -1478,21 +1455,11 @@ return Array.from(map.values());
             .reduce((s, a) => s + Math.round(a.customValue ?? 0), 0);
           lastCustomVal = Math.max(0, origVal - sumOtherVal);
         }
-        const hasAnyCustomDisc = currentArr.some(
-          (item) => item.customDiscount !== null && item.customDiscount !== undefined
-        );
-        let lastCustomDisc: number | null = null;
-        if (hasAnyCustomDisc) {
-          const sumOtherDisc = currentArr
-            .slice(0, splitCount - 1)
-            .reduce((s, a) => s + Math.round(a.customDiscount ?? 0), 0);
-          lastCustomDisc = Math.max(0, origDisc - sumOtherDisc);
-        }
         currentArr[splitCount - 1] = {
           quantity: Math.max(0, Number((origQty - sumOtherQty).toFixed(4))),
           promoQuantity: Math.max(0, Number((origPromo - sumOtherPromo).toFixed(4))),
           customValue: lastCustomVal,
-          customDiscount: lastCustomDisc,
+          customDiscount: currentArr[splitCount - 1]?.customDiscount ?? null,
         };
         next[localId] = currentArr;
       }
@@ -1762,8 +1729,6 @@ return Array.from(map.values());
   // Chỉnh sửa Số tiền CK trực tiếp trên 1 dòng sản phẩm của 1 đơn tách
   function updateSplitCellDiscount(localId: number, splitIndex: number, value: number) {
     if (!selectedSplitOrderGroup) return;
-    const line = selectedSplitOrderGroup.lines.find((l) => Number(l["_local_id"]) === localId);
-    const origDisc = line ? Math.round(numericValue(line["Số tiền CK"])) : 0;
     const cleanDisc = Math.max(0, Math.round(Number.isFinite(value) ? value : 0));
     const currentFin = splitFinancials.lineBreakdown[localId] ?? [];
 
@@ -1777,26 +1742,6 @@ return Array.from(map.values());
       }));
       if (!currentArr[splitIndex]) return prev;
       currentArr[splitIndex].customDiscount = cleanDisc;
-
-      // Tự động cân bằng phần CK còn lại trên dòng này vào đơn tách đang hoạt động cuối cùng (hoặc đơn còn lại nếu có 2 đơn)
-      const activeIndices = currentArr
-        .map((c, idx) => (c.quantity > 0 || c.promoQuantity > 0 ? idx : -1))
-        .filter((idx) => idx !== -1);
-
-      if (activeIndices.length >= 2 && origDisc > 0) {
-        const balanceTargetIdx =
-          splitIndex !== activeIndices[activeIndices.length - 1]
-            ? activeIndices[activeIndices.length - 1]
-            : activeIndices.length === 2
-              ? activeIndices[0]
-              : -1;
-        if (balanceTargetIdx !== -1 && balanceTargetIdx !== splitIndex) {
-          const sumOther = activeIndices
-            .filter((idx) => idx !== balanceTargetIdx)
-            .reduce((s, idx) => s + (currentArr[idx]?.customDiscount ?? 0), 0);
-          currentArr[balanceTargetIdx].customDiscount = Math.max(0, origDisc - sumOther);
-        }
-      }
 
       return {
         ...prev,
@@ -1847,7 +1792,6 @@ return Array.from(map.values());
       let allocated = 0;
       activeLines.forEach((line, idx) => {
         const localId = Number(line["_local_id"]);
-        const origDisc = Math.round(numericValue(line["Số tiền CK"]));
         const lineDisc =
           idx === activeLines.length - 1
             ? Math.max(0, cleanTotalDisc - allocated)
@@ -1855,26 +1799,6 @@ return Array.from(map.values());
         allocated += lineDisc;
         if (next[localId]?.[splitIndex]) {
           next[localId][splitIndex].customDiscount = lineDisc;
-        }
-
-        // Nếu dòng này có nhiều đơn tách hoạt động, tự động cân bằng phần CK còn lại của dòng sang đơn hoạt động cuối
-        const rowArr = next[localId] ?? [];
-        const rowActiveIndices = rowArr
-          .map((c, i) => (c.quantity > 0 || c.promoQuantity > 0 ? i : -1))
-          .filter((i) => i !== -1);
-        if (rowActiveIndices.length >= 2 && origDisc > 0) {
-          const balanceIdx =
-            splitIndex !== rowActiveIndices[rowActiveIndices.length - 1]
-              ? rowActiveIndices[rowActiveIndices.length - 1]
-              : rowActiveIndices.length === 2
-                ? rowActiveIndices[0]
-                : -1;
-          if (balanceIdx !== -1 && balanceIdx !== splitIndex) {
-            const sumOther = rowActiveIndices
-              .filter((i) => i !== balanceIdx)
-              .reduce((s, i) => s + (rowArr[i]?.customDiscount ?? 0), 0);
-            rowArr[balanceIdx].customDiscount = Math.max(0, origDisc - sumOther);
-          }
         }
       });
 
@@ -5177,7 +5101,7 @@ return Array.from(map.values());
                     )
                   ) : null}
                   <span className="text-[10px] text-slate-500">
-                    Đơn con tự động Đã duyệt kho · Phần lệch tạo Đơn Âm_Dương (không tạo DO).
+                    Đơn con tự động Đã duyệt kho · Phần lệch số lượng / thực thu (gồm chênh lệch CK) tạo Đơn Âm_Dương, không tạo DO.
                   </span>
                 </div>
                 <div className="flex gap-2">
@@ -5267,6 +5191,11 @@ return Array.from(map.values());
             const remTotalQty = Number((selectedSplitOrderGroup.totalQty - totalAllocQty).toFixed(4));
             const isOver = remTotalQty < -1e-4;
             const isDone = Math.abs(remTotalQty) <= 1e-4;
+            const totalAllocDiscount = splitFinancials.splitTotals.reduce(
+              (sum, split) => sum + split.totalDiscount,
+              0
+            );
+            const discountVariance = Math.round(totalAllocDiscount - selectedSplitOrderGroup.totalDiscount);
 
             return (
               <div className="space-y-2.5">
@@ -5292,9 +5221,11 @@ return Array.from(map.values());
                     </div>
                     <span className="text-[11px] text-slate-600">
                       Giá trị gốc: <strong className="text-emerald-700">{formatNumber(selectedSplitOrderGroup.totalValue)}</strong>
-                      {selectedSplitOrderGroup.totalDiscount > 0 && (
-                        <> · CK: <strong className="text-rose-700">{formatNumber(selectedSplitOrderGroup.totalDiscount)}</strong></>
-                      )}
+                      {" · "}CK gốc: <strong className="text-rose-700">{formatNumber(selectedSplitOrderGroup.totalDiscount)}</strong>
+                      {" · "}Lệch CK Âm_Dương:{" "}
+                      <strong className={discountVariance > 0 ? "text-sky-700" : discountVariance < 0 ? "text-amber-700" : "text-emerald-700"}>
+                        {discountVariance > 0 ? "+" : ""}{formatNumber(discountVariance)}
+                      </strong>
                     </span>
                   </div>
 
@@ -5489,19 +5420,19 @@ return Array.from(map.values());
                                 className="w-24 rounded border border-emerald-300 bg-white px-1.5 py-0.5 text-right text-[11px] font-bold text-emerald-700 focus:border-emerald-500 focus:outline-none"
                               />
                             </label>
-                            {selectedSplitOrderGroup.totalDiscount > 0 && (
-                              <label className="inline-flex items-center gap-1 text-rose-700 font-semibold">
-                                <span>CK:</span>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step={1}
-                                  value={totals.totalDiscount}
-                                  onChange={(e) => updateSplitOrderTotalDiscount(splitIdx, Number(e.target.value))}
-                                  className="w-20 rounded border border-rose-300 bg-white px-1.5 py-0.5 text-right text-[11px] font-bold text-rose-700 focus:border-rose-500 focus:outline-none"
-                                />
-                              </label>
-                            )}
+                            <label className="inline-flex items-center gap-1 text-rose-700 font-semibold">
+                              <span>CK:</span>
+                              <input
+                                type="number"
+                                min={0}
+                                step={1}
+                                value={totals.totalDiscount}
+                                aria-label={`Tổng chiết khấu đơn tách ${splitIdx + 1}`}
+                                title="Tự nhập CK cho đơn này; chênh lệch được ghi nhận ở Đơn Âm_Dương"
+                                onChange={(e) => updateSplitOrderTotalDiscount(splitIdx, Number(e.target.value))}
+                                className="w-20 rounded border border-rose-300 bg-white px-1.5 py-0.5 text-right text-[11px] font-bold text-rose-700 focus:border-rose-500 focus:outline-none"
+                              />
+                            </label>
                           </div>
                         </div>
                       </div>

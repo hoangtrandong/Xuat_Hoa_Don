@@ -5444,7 +5444,12 @@ return Array.from(map.values());
                                 pattern="[0-9]*"
                                 value={splitDiscountDrafts[splitIdx] ?? String(totals.totalDiscount)}
                                 aria-label={`Tổng chiết khấu đơn tách ${splitIdx + 1}`}
-                                title="Tự nhập CK cho đơn này; chênh lệch được ghi nhận ở Đơn Âm_Dương"
+                                disabled={totals.lineCount === 0}
+                                title={
+                                  totals.lineCount === 0
+                                    ? "Phân bổ ít nhất một SL/KM vào đơn này trước khi nhập CK."
+                                    : "Tự nhập CK cho đơn này; chênh lệch được ghi nhận ở Đơn Âm_Dương"
+                                }
                                 onChange={(e) =>
                                   setSplitDiscountDrafts((prev) => ({
                                     ...prev,
@@ -5455,11 +5460,16 @@ return Array.from(map.values());
                                 onKeyDown={(e) => {
                                   if (e.key === "Enter") e.currentTarget.blur();
                                 }}
-                                className="w-20 rounded border border-rose-300 bg-white px-1.5 py-0.5 text-right text-[11px] font-bold text-rose-700 focus:border-rose-500 focus:outline-none"
+                                className="w-20 rounded border border-rose-300 bg-white px-1.5 py-0.5 text-right text-[11px] font-bold text-rose-700 focus:border-rose-500 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
                               />
                             </label>
                           </div>
                         </div>
+                        {totals.lineCount === 0 && (
+                          <div className="text-[10px] text-amber-700">
+                            Phân bổ SL/KM vào đơn này trước; không bắt buộc phải chia đều.
+                          </div>
+                        )}
                       </div>
                     );
                   })}

@@ -597,6 +597,9 @@ class DeliveryOrderItem(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     delivery_order_id: Mapped[int] = mapped_column(ForeignKey("delivery_orders.id", ondelete="CASCADE"), index=True)
     source_order_number: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    source_order_line_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vinamilk_order_snapshots.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     product_id: Mapped[int] = mapped_column(ForeignKey("distributor_products.id"), index=True)
     sku: Mapped[str] = mapped_column(String(60))
     product_name: Mapped[str] = mapped_column(String(255))

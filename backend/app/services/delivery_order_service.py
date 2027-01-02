@@ -794,6 +794,7 @@ def create_dos_from_orders(
             unit_price = round(gross_f / sale_qty, 2) if sale_qty > 0 else (round(net_f / qty, 2) if qty > 0 else 0.0)
             order_items.append({
                 "source_order_number": canonical_num,
+                "source_order_line_id": snap.id,
                 "product_id": prod.id,
                 "sku": dms_sku,
                 "product_name": dms_name,
@@ -1155,6 +1156,7 @@ def merge_delivery_orders(
             db.add(DeliveryOrderItem(
                 delivery_order_id=master.id,
                 source_order_number=it.source_order_number,
+                source_order_line_id=it.source_order_line_id,
                 product_id=it.product_id,
                 sku=it.sku,
                 product_name=it.product_name,
@@ -1234,6 +1236,7 @@ def unmerge_delivery_order(
             db.add(DeliveryOrderItem(
                 delivery_order_id=child.id,
                 source_order_number=it.source_order_number,
+                source_order_line_id=it.source_order_line_id,
                 product_id=it.product_id,
                 sku=it.sku,
                 product_name=it.product_name,
@@ -1362,6 +1365,7 @@ def split_delivery_order(
         db.add(DeliveryOrderItem(
             delivery_order_id=new_do.id,
             source_order_number=it.source_order_number,
+            source_order_line_id=it.source_order_line_id,
             product_id=it.product_id,
             sku=it.sku,
             product_name=it.product_name,
@@ -1617,6 +1621,15 @@ def preview_dispatch_dos(
     for d in dos:
         if d.status != "DRAFT" or d.delivery_request_id is not None:
             errors.append(f"Lệnh {d.code} đã được xếp xe hoặc không ở trạng thái Mới tạo.")
+    missing_route_codes = [
+        d.code for d in dos if not (d.store_route or "").strip()
+    ]
+    if missing_route_codes:
+        sample = ", ".join(missing_route_codes[:5])
+        more = f" (+{len(missing_route_codes) - 5} lệnh khác)" if len(missing_route_codes) > 5 else ""
+        errors.append(
+            f"Các DO chưa có tuyến theo cửa hàng: {sample}{more}. Vui lòng gán tuyến cho cửa hàng trước khi yêu cầu xuất kho."
+        )
 
     unassigned_codes = [d.code for d in dos if not d.employee_id]
     if unassigned_codes:
@@ -1777,6 +1790,23 @@ def dispatch_dos_to_delivery_request(
             raise ValueError(
                 f"Lệnh {d.code} chưa được Admin duyệt xuất Dương kho."
             )
+
+    missing_route_codes = [d.code for d in dos if not (d.store_route or "").strip()]
+    if missing_route_codes:
+        sample = ", ".join(missing_route_codes[:5])
+        more = f" (+{len(missing_route_codes) - 5} lệnh khác)" if len(missing_route_codes) > 5 else ""
+        raise ValueError(
+            f"Các DO chưa có tuyến theo cửa hàng: {sample}{more}. Vui lòng gán tuyến cho cửa hàng trước khi yêu cầu xuất kho."
+        )
+    routes_by_key = {
+        (d.store_route or "").strip().casefold(): (d.store_route or "").strip()
+        for d in dos
+    }
+    if len(routes_by_key) != 1:
+        raise ValueError(
+            "Mỗi Phiếu Xuất Kho chỉ được chứa DO thuộc cùng một tuyến. Vui lòng tách DO theo tuyến."
+        )
+    resolved_route_code = next(iter(routes_by_key.values()))
 
     unassigned_codes = [d.code for d in dos if not d.employee_id]
     if unassigned_codes:
@@ -1994,7 +2024,7 @@ def dispatch_dos_to_delivery_request(
         warehouse_id=warehouse_id,
         vehicle_id=vehicle_id,
         driver_id=driver_id,
-        route_code=route_code,
+        route_code=resolved_route_code,
         note=note or f"Tạo từ {len(dos)} Lệnh Giao Hàng ({', '.join(d.code for d in dos[:4])})",
         created_by=created_by,
         items=req_items,
@@ -2130,7 +2160,7 @@ def update_delivery_order_status(
     do_obj.updated_at = now
 
     # Đồng bộ delivery_status sang các DeliveryRequestOrder con (nếu đã gắn phiếu xuất kho)
-    if new_status in ("DELIVERED", "PARTIAL_DELIVERED", "FAILED"):
+    if new_status in ("IN_TRANSIT", "DELIVERED", "PARTIAL_DELIVERED", "FAILED"):
         dro_ids = [s.delivery_request_order_id for s in do_obj.sources if s.delivery_request_order_id]
         if dro_ids:
             for dro in db.scalars(select(DeliveryRequestOrder).where(DeliveryRequestOrder.id.in_(dro_ids))).all():
@@ -2483,6 +2513,7 @@ def sync_draft_dos_from_snapshots(
                 )
                 rebuilt_items.append({
                     "source_order_number": canonical_num,
+                    "source_order_line_id": snap.id,
                     "product_id": prod.id,
                     "sku": dms_sku,
                     "product_name": dms_name,

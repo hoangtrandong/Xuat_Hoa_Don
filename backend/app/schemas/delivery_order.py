@@ -21,6 +21,7 @@ class DeliveryOrderItemOut(BaseModel):
     id: int
     delivery_order_id: int
     source_order_number: Optional[str] = None
+    source_order_line_id: Optional[int] = None
     product_id: int
     sku: str
     product_name: str

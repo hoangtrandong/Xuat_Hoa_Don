@@ -30,13 +30,20 @@ from app.services.vinamilk_sales_summary import build_sales_summary
 from app.models.customer import Company, Customer, Store
 from app.models.employee import Employee
 from app.models.finance import DebtLedgerEntry
-from app.models.inventory import DeliveryOrder, DeliveryOrderSource, DeliveryRequest, DeliveryRequestOrder
+from app.models.inventory import (
+    DeliveryOrder,
+    DeliveryOrderItem,
+    DeliveryOrderSource,
+    DeliveryRequest,
+    DeliveryRequestOrder,
+)
 from app.models.multi_tenant_invoice import Distributor, DistributorSupplierConfig
-from app.models.product import DistributorProduct
+from app.models.product import DistributorProduct, PriceList, PriceListItem
 from app.models.promotion import Promotion, PromotionRule
 from app.models.user import AuditLog, User
 from app.models.vinamilk import (
     VinamilkOrderReplacement,
+    VinamilkOrderLineEdit,
     VinamilkOrderSnapshot,
     VinamilkOrderSplitRequest,
     VinamilkSyncRun,
@@ -2946,7 +2953,9 @@ def list_local_vinamilk_orders(
                     continue
                 key = o_num.strip().upper()
                 if key not in order_delivery_status:
-                    if req_status == "COMPLETED" and order_deliv_status == "PARTIAL_DELIVERED":
+                    if req_status == "COMPLETED" and order_deliv_status == "IN_TRANSIT":
+                        order_delivery_status[key] = "Đang giao hàng"
+                    elif req_status == "COMPLETED" and order_deliv_status == "PARTIAL_DELIVERED":
                         order_delivery_status[key] = "Giao 1 phần"
                     elif req_status == "COMPLETED" and order_deliv_status == "DELIVERED":
                         order_delivery_status[key] = "Đã giao"
@@ -3970,19 +3979,210 @@ def _load_editable_order_line(
     return clean_order_num, line, list(rows)
 
 
+def _snapshot_line_distributor_id(
+    db: Session,
+    line: VinamilkOrderSnapshot,
+) -> int | None:
+    distributor_code = (line.distributor_code or "").strip()
+    if distributor_code:
+        distributor_id = _resolve_distributor_id_by_code(db, distributor_code)
+        if distributor_id is not None:
+            return distributor_id
+    customers = db.scalars(
+        select(Customer).where(func.upper(Customer.code) == (line.customer_code or "").strip().upper())
+    ).all()
+    if len(customers) == 1 and customers[0].distributor_id is not None:
+        return customers[0].distributor_id
+    old_sku = (line.product_code or "").strip().upper()
+    matches = db.scalars(
+        select(DistributorProduct).where(func.upper(DistributorProduct.distributor_sku) == old_sku)
+    ).all()
+    if len(matches) == 1:
+        return matches[0].distributor_id
+    return None
+
+
+def _replacement_price_details(
+    db: Session,
+    product: DistributorProduct,
+    distributor_code: str | None,
+    customer_code: str | None,
+    distributor_id_override: int | None = None,
+) -> dict[str, Any] | None:
+    distributor_id = distributor_id_override or _resolve_distributor_id_by_code(db, distributor_code)
+    customer_stmt = select(Customer).where(func.upper(Customer.code) == (customer_code or "").strip().upper())
+    if distributor_id is not None:
+        customer_stmt = customer_stmt.where(Customer.distributor_id == distributor_id)
+    customers = db.scalars(customer_stmt).all()
+    if distributor_id is None and len(customers) > 1:
+        return None
+    customer = customers[0] if customers else None
+    if distributor_id is None and customer is not None:
+        distributor_id = customer.distributor_id
+
+    customer_types: list[str] = []
+    if customer is not None:
+        if customer.tier:
+            customer_types.append(f"TIER_{customer.tier.strip().upper()}")
+        if customer.type:
+            customer_types.append(customer.type.strip().upper())
+    customer_types.append("ALL")
+    customer_types = list(dict.fromkeys(customer_types))
+
+    for customer_type in customer_types:
+        stmt = (
+            select(PriceList, PriceListItem.price)
+            .join(PriceListItem, PriceListItem.price_list_id == PriceList.id)
+            .where(
+                PriceListItem.product_id == product.id,
+                func.upper(PriceList.customer_type) == customer_type,
+                PriceList.effective_date <= datetime.utcnow(),
+            )
+        )
+        stmt = (
+            stmt.where(PriceList.distributor_id == distributor_id)
+            if distributor_id is not None
+            else stmt.where(PriceList.distributor_id.is_(None))
+        )
+        row = db.execute(stmt.order_by(PriceList.effective_date.desc(), PriceList.id.desc()).limit(1)).first()
+        if row is not None:
+            price_list, price = row
+            return {
+                "unit_price": float(price),
+                "price_list_name": price_list.name,
+                "customer_type": customer_type,
+            }
+    return None
+
+
+def _ensure_snapshot_order_not_invoiced(db: Session, order_number: str) -> None:
+    issued = db.scalar(
+        select(DeliveryRequestOrder.id)
+        .where(
+            func.upper(DeliveryRequestOrder.order_number) == order_number.upper(),
+            or_(
+                DeliveryRequestOrder.issued_invoice_id.is_not(None),
+                func.upper(DeliveryRequestOrder.einvoice_status).in_(
+                    ("ISSUED", "ADJUSTMENT_REQUIRED", "ADJUSTED")
+                ),
+            ),
+        )
+        .limit(1)
+    )
+    if issued is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Đơn {order_number} đã xuất hóa đơn; không thể thay đổi dòng hàng.",
+        )
+
+
+def _active_do_items_for_snapshot_line(
+    db: Session, order_number: str, snapshot_line_id: int
+) -> list[DeliveryOrderItem]:
+    return db.scalars(
+        select(DeliveryOrderItem)
+        .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderItem.delivery_order_id)
+        .where(
+            DeliveryOrderItem.source_order_line_id == snapshot_line_id,
+            func.upper(DeliveryOrderItem.source_order_number) == order_number.upper(),
+            DeliveryOrder.status == "DRAFT",
+            DeliveryOrder.delivery_request_id.is_(None),
+        )
+        .with_for_update()
+    ).all()
+
+
+def _refresh_draft_do_totals(
+    db: Session,
+    order_number: str,
+    delivery_order_ids: set[int],
+) -> list[dict[str, Any]]:
+    if not delivery_order_ids:
+        return []
+    dos = db.scalars(
+        select(DeliveryOrder)
+        .where(DeliveryOrder.id.in_(delivery_order_ids))
+        .with_for_update()
+    ).all()
+    all_items = db.scalars(
+        select(DeliveryOrderItem).where(
+            DeliveryOrderItem.delivery_order_id.in_(delivery_order_ids)
+        )
+    ).all()
+    items_by_do: dict[int, list[DeliveryOrderItem]] = defaultdict(list)
+    for item in all_items:
+        items_by_do[item.delivery_order_id].append(item)
+
+    source_rows = db.scalars(
+        select(DeliveryOrderSource).where(
+            DeliveryOrderSource.delivery_order_id.in_(delivery_order_ids),
+            func.upper(DeliveryOrderSource.order_number) == order_number.upper(),
+        )
+    ).all()
+    sources_by_do = {source.delivery_order_id: source for source in source_rows}
+    updated = []
+    for do in dos:
+        do_items = items_by_do.get(do.id, [])
+        do.total_qty = sum(int(item.quantity or 0) for item in do_items)
+        do.total_amount = round(sum(float(item.amount or 0) for item in do_items), 2)
+        do.updated_at = datetime.utcnow()
+        source = sources_by_do.get(do.id)
+        if source is not None:
+            source_items = [
+                item for item in do_items
+                if (item.source_order_number or "").strip().upper() == order_number.upper()
+            ]
+            if not source_items:
+                db.delete(source)
+            else:
+                source.total_qty = sum(int(item.quantity or 0) for item in source_items)
+                source.amount = round(sum(float(item.amount or 0) for item in source_items), 2)
+        if do.sources:
+            remaining_sources = db.scalars(
+                select(DeliveryOrderSource).where(DeliveryOrderSource.delivery_order_id == do.id)
+            ).all()
+            do.order_count = len(remaining_sources)
+            do.is_master = len(remaining_sources) >= 2
+        updated.append({
+            "id": do.id,
+            "total_qty": do.total_qty,
+            "total_amount": float(do.total_amount or 0),
+            "items": do_items,
+        })
+    db.flush()
+    return updated
+
+
 @router.get("/vinamilk-orders/product-options")
 def list_vinamilk_order_product_options(
     distributor_code: str | None = Query(default=None),
+    order_number: str | None = Query(default=None),
+    line_id: int | None = Query(default=None, ge=1),
     search: str | None = Query(default=None),
     limit: int = Query(default=30, ge=1, le=100),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Gợi ý mã sản phẩm đã đăng ký (distributor_products) để thay thế dòng hàng trong đơn."""
+    source_line = None
+    if line_id is not None:
+        if not order_number:
+            raise HTTPException(status_code=400, detail="Thiếu số đơn hàng để tra giá thay thế.")
+        clean_order_num = order_number.strip()
+        _ensure_snapshot_order_in_scope(db, clean_order_num, current_user)
+        source_line = db.get(VinamilkOrderSnapshot, line_id)
+        if source_line is None or (source_line.order_number or "").strip().upper() != clean_order_num.upper():
+            raise HTTPException(status_code=404, detail="Không tìm thấy dòng đơn hàng cần thay thế.")
+        distributor_code = source_line.distributor_code or distributor_code
+
     stmt = select(DistributorProduct).where(DistributorProduct.status == "active")
     dist_id = _resolve_distributor_id_by_code(db, distributor_code)
+    if source_line is not None:
+        dist_id = _snapshot_line_distributor_id(db, source_line) or dist_id
     if dist_id is not None:
         stmt = stmt.where(DistributorProduct.distributor_id == dist_id)
+    elif source_line is not None:
+        stmt = stmt.where(DistributorProduct.distributor_id.is_(None))
     if search and search.strip():
         q = f"%{search.strip()}%"
         stmt = stmt.where(
@@ -4002,6 +4202,18 @@ def list_vinamilk_order_product_options(
                 "product_name": item.distributor_product_name or "",
                 "unit": item.unit or "",
                 "supplier": item.supplier or "",
+                **(
+                    _replacement_price_details(
+                        db,
+                        item,
+                        distributor_code,
+                        source_line.customer_code,
+                        _snapshot_line_distributor_id(db, source_line),
+                    )
+                    or {"unit_price": None, "price_list_name": None, "customer_type": None}
+                    if source_line is not None
+                    else {"unit_price": None, "price_list_name": None, "customer_type": None}
+                ),
             }
         )
     return {"products": result}
@@ -4011,6 +4223,7 @@ class OrderLineReplaceProductRequest(BaseModel):
     new_product_code: str = Field(min_length=1, max_length=120)
     new_product_name: str | None = Field(default=None, max_length=255)
     reason: str | None = Field(default=None, max_length=300)
+    expected_unit_price: float | None = Field(default=None, ge=0)
 
 
 @router.patch("/vinamilk-orders/{order_number}/lines/{line_id}/product")
@@ -4021,42 +4234,101 @@ def replace_vinamilk_order_line_product(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Admin thay mã sản phẩm của một dòng đơn bằng mã khác khi kho thực tế thiếu hàng (giữ nguyên SL & giá trị)."""
+    """Admin thay mã hàng thiếu tồn, dùng giá hiện hành áp dụng cho khách hàng và đồng bộ DO nháp."""
     clean_order_num, line, _rows = _load_editable_order_line(db, order_number, line_id, current_user)
+    _ensure_snapshot_order_not_invoiced(db, clean_order_num)
     new_code = payload.new_product_code.strip()
     if not new_code:
         raise HTTPException(status_code=400, detail="Mã sản phẩm thay thế không được để trống.")
     old_code = (line.product_code or _field(line.raw_payload or {}, ("productCode", "itemCode", "sku", "Mã sản phẩm")) or "").strip()
     if old_code.upper() == new_code.upper():
         raise HTTPException(status_code=400, detail="Mã sản phẩm thay thế trùng với mã hiện tại.")
+    old_name = line.product_name or ""
 
-    dist_id = _resolve_distributor_id_by_code(db, line.distributor_code)
+    dist_id = _snapshot_line_distributor_id(db, line)
     prod_stmt = select(DistributorProduct).where(
         func.upper(DistributorProduct.distributor_sku) == new_code.upper(),
         DistributorProduct.status == "active",
     )
     if dist_id is not None:
         prod_stmt = prod_stmt.where(DistributorProduct.distributor_id == dist_id)
-    catalog = db.scalars(prod_stmt).first()
-    if catalog is None:
+    else:
+        prod_stmt = prod_stmt.where(DistributorProduct.distributor_id.is_(None))
+    catalog_matches = db.scalars(prod_stmt.order_by(DistributorProduct.id.asc())).all()
+    if not catalog_matches:
         raise HTTPException(status_code=404, detail=f"Mã sản phẩm {new_code} chưa được đăng ký trong Sản phẩm DMS.")
+    if dist_id is None and len(catalog_matches) > 1:
+        raise HTTPException(
+            status_code=409,
+            detail="Không xác định được nhà phân phối của dòng đơn hàng để chọn đúng mã sản phẩm.",
+        )
+    catalog = catalog_matches[0]
+
+    price_details = _replacement_price_details(
+        db,
+        catalog,
+        line.distributor_code,
+        line.customer_code,
+        dist_id,
+    )
+    if price_details is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Không tìm thấy bảng giá hiện hành cho {new_code} áp dụng cho khách hàng {line.customer_code or 'này'}.",
+        )
+    new_unit_price = round(float(price_details["unit_price"]), 2)
+    if payload.expected_unit_price is not None and abs(payload.expected_unit_price - new_unit_price) > 0.01:
+        raise HTTPException(
+            status_code=409,
+            detail="Giá thay thế đã thay đổi. Vui lòng tải lại giá và xác nhận lại trước khi cập nhật.",
+        )
 
     resolved_code = catalog.distributor_sku.strip()
     resolved_name = (payload.new_product_name or "").strip() or catalog.distributor_product_name or resolved_code
     actor = getattr(current_user, "username", None)
+    from app.services.delivery_order_service import _snapshot_line_metrics
+
+    sale_qty, _promo_qty, _total_qty, old_gross, old_discount, _old_net = _snapshot_line_metrics(line)
+    old_unit_price = round(float(old_gross) / sale_qty, 2) if sale_qty > 0 else 0.0
+    discount_ratio = min(1.0, float(old_discount / old_gross)) if old_gross > 0 else 0.0
+    new_gross = round(new_unit_price * sale_qty, 2)
+    new_discount = round(new_gross * discount_ratio, 2)
+    new_net = round(max(0.0, new_gross - new_discount), 2)
 
     new_payload = dict(line.raw_payload or {})
     if not new_payload.get("originalProductCode") and old_code:
         new_payload["originalProductCode"] = old_code
-        new_payload["originalProductName"] = line.product_name
+        new_payload["originalProductName"] = old_name
+        new_payload["originalUnitPrice"] = old_unit_price
+        new_payload["originalGrossAmount"] = float(old_gross)
+        new_payload["originalDiscountAmount"] = float(old_discount)
     for key in ("productCode", "Mã sản phẩm"):
         new_payload[key] = resolved_code
     for key in ("productName", "Sản phẩm", "Tên sản phẩm"):
         new_payload[key] = resolved_name
+    new_payload["Đơn giá"] = new_unit_price
+    new_payload["Giá trị"] = new_gross
+    new_payload["Số tiền CK"] = new_discount
     if catalog.unit:
         new_payload["ĐVT"] = catalog.unit
     new_payload["productReplacedBy"] = actor
     new_payload["productReplacedAt"] = datetime.utcnow().isoformat()
+    new_payload["productReplacementPriceList"] = price_details["price_list_name"]
+    history = new_payload.get("productReplacementHistory")
+    history = list(history) if isinstance(history, list) else []
+    history.append({
+        "from_product_code": old_code,
+        "from_product_name": old_name,
+        "to_product_code": resolved_code,
+        "to_product_name": resolved_name,
+        "old_unit_price": old_unit_price,
+        "new_unit_price": new_unit_price,
+        "price_list_name": price_details["price_list_name"],
+        "reason": payload.reason.strip() if payload.reason else None,
+        "performed_by": actor,
+        "performed_at": datetime.utcnow().isoformat(),
+    })
+    new_payload["productReplacementHistory"] = history
     if payload.reason:
         new_payload["productReplaceReason"] = payload.reason.strip()
     line.raw_payload = new_payload
@@ -4064,6 +4336,95 @@ def replace_vinamilk_order_line_product(
     line.product_name = resolved_name
     if actor:
         line.performed_by = actor
+    linked_items = _active_do_items_for_snapshot_line(db, clean_order_num, line.id)
+    if not linked_items:
+        active_do_line_exists = db.scalar(
+            select(DeliveryOrderItem.id)
+            .join(DeliveryOrder, DeliveryOrder.id == DeliveryOrderItem.delivery_order_id)
+            .where(
+                func.upper(DeliveryOrderItem.source_order_number) == clean_order_num.upper(),
+                DeliveryOrder.status == "DRAFT",
+                DeliveryOrder.delivery_request_id.is_(None),
+                func.upper(DeliveryOrderItem.sku) == old_code.upper(),
+            )
+            .limit(1)
+        )
+        if active_do_line_exists is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Không xác định được chính xác dòng DO tương ứng. Hãy đồng bộ lại DO trước khi sửa đơn.",
+            )
+    updated_do_ids = {item.delivery_order_id for item in linked_items}
+    for item in linked_items:
+        item_old_gross = float(item.unit_price or 0) * int(item.sale_qty or 0)
+        item_discount_ratio = (
+            min(1.0, float(item.discount_amount or 0) / item_old_gross)
+            if item_old_gross > 0
+            else 0.0
+        )
+        item_new_gross = new_unit_price * int(item.sale_qty or 0)
+        item.discount_amount = round(item_new_gross * item_discount_ratio, 2)
+        item.unit_price = new_unit_price
+        item.product_id = catalog.id
+        item.sku = resolved_code
+        item.product_name = resolved_name
+        item.boxes_per_carton = max(1, int(catalog.boxes_per_carton or 1))
+        item.amount = round(max(0.0, item_new_gross - float(item.discount_amount or 0)), 2)
+    updated_dos = _refresh_draft_do_totals(db, clean_order_num, updated_do_ids)
+    updated_dos_out = [
+        {
+            "id": do_row["id"],
+            "total_qty": do_row["total_qty"],
+            "total_amount": do_row["total_amount"],
+            "updated_items": [
+                {
+                    "id": item.id,
+                    "source_order_line_id": item.source_order_line_id,
+                    "product_id": item.product_id,
+                    "sku": item.sku,
+                    "product_name": item.product_name,
+                    "invoice_product_code": catalog.invoice_product_code,
+                    "invoice_product_name": catalog.invoice_product_name,
+                    "boxes_per_carton": item.boxes_per_carton,
+                    "sale_qty": item.sale_qty,
+                    "promo_qty": item.promo_qty,
+                    "quantity": item.quantity,
+                    "unit_price": float(item.unit_price or 0),
+                    "discount_amount": float(item.discount_amount or 0),
+                    "amount": float(item.amount or 0),
+                }
+                for item in linked_items
+                if item.delivery_order_id == do_row["id"]
+            ],
+        }
+        for do_row in updated_dos
+    ]
+    db.add(VinamilkOrderLineEdit(
+        distributor_code=line.distributor_code,
+        order_number=clean_order_num,
+        source_line_id=line.id,
+        action="REPLACE",
+        old_product_code=old_code,
+        new_product_code=resolved_code,
+        old_product_name=old_name,
+        new_product_name=resolved_name,
+        quantity=int(_total_qty),
+        old_unit_price=old_unit_price,
+        new_unit_price=new_unit_price,
+        old_amount=round(float(old_gross - old_discount), 2),
+        new_amount=new_net,
+        reason=payload.reason.strip() if payload.reason else None,
+        performed_by=actor,
+        details={
+            "price_list_name": price_details["price_list_name"],
+            "discount_rate": discount_ratio,
+        },
+    ))
+    logger.info(
+        "Order line product replaced order=%s line=%s old=%s new=%s price=%s list=%s by=%s reason=%s",
+        clean_order_num, line.id, old_code, resolved_code, new_unit_price,
+        price_details["price_list_name"], actor, payload.reason,
+    )
     db.commit()
     return {
         "order_number": clean_order_num,
@@ -4071,6 +4432,12 @@ def replace_vinamilk_order_line_product(
         "old_product_code": old_code,
         "product_code": resolved_code,
         "product_name": resolved_name,
+        "old_unit_price": old_unit_price,
+        "new_unit_price": new_unit_price,
+        "old_line_total": round(float(old_gross - old_discount), 2),
+        "new_line_total": new_net,
+        "price_list_name": price_details["price_list_name"],
+        "updated_dos": updated_dos_out,
         "performed_by": actor,
     }
 
@@ -4085,6 +4452,7 @@ def delete_vinamilk_order_line(
 ):
     """Admin xóa một dòng sản phẩm khỏi đơn hàng khi kho không có hàng."""
     clean_order_num, line, rows = _load_editable_order_line(db, order_number, line_id, current_user)
+    _ensure_snapshot_order_not_invoiced(db, clean_order_num)
     if len(rows) <= 1:
         raise HTTPException(
             status_code=400,
@@ -4095,14 +4463,68 @@ def delete_vinamilk_order_line(
         "product_code": line.product_code,
         "product_name": line.product_name,
     }
+    from app.services.delivery_order_service import _snapshot_line_metrics
+
+    sale_qty, _promo_qty, total_qty, gross_amount, discount_amount, net_amount = _snapshot_line_metrics(line)
+    old_unit_price = round(float(gross_amount) / sale_qty, 2) if sale_qty > 0 else 0.0
+    linked_items = _active_do_items_for_snapshot_line(db, clean_order_num, line.id)
+    updated_do_ids = {item.delivery_order_id for item in linked_items}
+    linked_item_ids = {item.id for item in linked_items}
+    for do_id in updated_do_ids:
+        remaining_count = db.scalar(
+            select(func.count(DeliveryOrderItem.id)).where(
+                DeliveryOrderItem.delivery_order_id == do_id,
+                DeliveryOrderItem.id.not_in(linked_item_ids),
+            )
+        )
+        if not remaining_count:
+            raise HTTPException(
+                status_code=409,
+                detail="Không thể bỏ dòng hàng cuối cùng của một DO. Hãy xử lý/hủy DO đó trước.",
+            )
+    for item in linked_items:
+        db.delete(item)
+    updated_dos = _refresh_draft_do_totals(db, clean_order_num, updated_do_ids)
     db.execute(delete(VinamilkOrderAllocation).where(VinamilkOrderAllocation.snapshot_id == line.id))
-    db.delete(line)
+    db.add(VinamilkOrderLineEdit(
+        distributor_code=line.distributor_code,
+        order_number=clean_order_num,
+        source_line_id=line.id,
+        action="DELETE",
+        old_product_code=line.product_code,
+        old_product_name=line.product_name,
+        quantity=int(total_qty),
+        old_unit_price=old_unit_price,
+        old_amount=round(float(net_amount), 2),
+        reason=reason,
+        performed_by=getattr(current_user, "username", None),
+        details={
+            "gross_amount": float(gross_amount),
+            "discount_amount": float(discount_amount),
+        },
+    ))
     logger.info(
         "Order line deleted order=%s line=%s product=%s by=%s reason=%s",
         clean_order_num, line_id, line.product_code, getattr(current_user, "username", None), reason,
     )
+    db.delete(line)
     db.commit()
-    return {"order_number": clean_order_num, "deleted": deleted, "remaining_lines": len(rows) - 1}
+    return {
+        "order_number": clean_order_num,
+        "deleted": deleted,
+        "remaining_lines": len(rows) - 1,
+        "updated_dos": [
+            {
+                "id": do_row["id"],
+                "total_qty": do_row["total_qty"],
+                "total_amount": do_row["total_amount"],
+                "removed_item_ids": [
+                    item.id for item in linked_items if item.delivery_order_id == do_row["id"]
+                ],
+            }
+            for do_row in updated_dos
+        ],
+    }
 
 
 @router.patch("/vinamilk-orders/{new_order_number}/replacement")

@@ -29,6 +29,7 @@ export const menuItems: MenuItem[] = [
     href: "/sales/orders",
     children: [
       { key: "sales-orders", label: "Đơn hàng DMS", icon: "FileText", href: "/sales/orders", screenKey: "sales.orders" },
+      { key: "sales-promotions", label: "Chương trình khuyến mãi", icon: "Gift", href: "/sales/promotions", screenKey: "sales.promotions" },
       { key: "sales-stock-variance", label: "Hàng Âm_Dương NVBH", icon: "ArrowRightLeft", href: "/sales/stock-variance", screenKey: "sales.stock_variance" },
       { key: "sales-summary", label: "Tổng hợp đơn hàng", icon: "BarChart2", href: "/sales/summary", screenKey: "sales.summary" },
       { key: "sales-returns", label: "Trả hàng", icon: "RotateCcw", href: "/sales/returns", screenKey: "sales.returns" },

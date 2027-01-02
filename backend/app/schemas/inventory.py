@@ -23,6 +23,11 @@ class InventoryTransaction(BaseModel):
     expiry_date: Optional[datetime] = None
 
 
+class StockExpiryBreakdown(BaseModel):
+    expiry_date: Optional[datetime] = None
+    quantity: int
+
+
 class StockLevel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     product_id: int
@@ -42,6 +47,7 @@ class StockLevel(BaseModel):
     reorder_level: int
     lot_count: int = 0  # Số lô đang có hàng
     earliest_expiry: Optional[datetime] = None  # Hạn sử dụng gần nhất
+    expiry_breakdown: List[StockExpiryBreakdown] = Field(default_factory=list)
     locations: Optional[str] = None  # Danh sách vị trí (phân cách dấu phẩy)
 
 

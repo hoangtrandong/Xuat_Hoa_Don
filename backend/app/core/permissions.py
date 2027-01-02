@@ -27,6 +27,7 @@ SCREEN_REGISTRY: list[dict[str, str]] = [
     {"key": "einvoice.periods", "label": "Khóa kỳ kế toán", "group": "Hóa đơn & Thuế", "href": "/sales/accounting-periods"},
     # Đơn Hàng DMS
     {"key": "sales.orders", "label": "Đơn hàng DMS", "group": "Đơn Hàng DMS", "href": "/sales/orders"},
+    {"key": "sales.promotions", "label": "Chương trình khuyến mãi", "group": "Đơn Hàng DMS", "href": "/sales/promotions"},
     {"key": "sales.stock_variance", "label": "Hàng Âm_Dương NVBH", "group": "Đơn Hàng DMS", "href": "/sales/stock-variance"},
     {"key": "sales.summary", "label": "Tổng hợp đơn hàng", "group": "Đơn Hàng DMS", "href": "/sales/summary"},
     {"key": "sales.returns", "label": "Trả hàng", "group": "Đơn Hàng DMS", "href": "/sales/returns"},

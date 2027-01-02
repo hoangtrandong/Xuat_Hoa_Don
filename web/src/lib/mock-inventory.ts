@@ -31,6 +31,7 @@ export interface StockLevel {
   totalValue: number;
   lotCount?: number;
   earliestExpiry?: string | null;
+  expiryBreakdown?: Array<{ expiryDate: string | null; quantity: number }>;
   locations?: string | null;
 }
 

@@ -61,6 +61,7 @@ export interface DeliveryOrderItemRecord {
   id: number;
   delivery_order_id: number;
   source_order_number: string | null;
+  source_order_line_id?: number | null;
   product_id: number;
   sku: string;
   product_name: string;

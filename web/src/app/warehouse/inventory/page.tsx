@@ -36,6 +36,7 @@ interface ApiStockLevel {
   reorder_level: number;
   lot_count?: number;
   earliest_expiry?: string | null;
+  expiry_breakdown?: Array<{ expiry_date: string | null; quantity: number }>;
   locations?: string | null;
 }
 
@@ -119,6 +120,10 @@ function toStockLevel(item: ApiStockLevel, categoryName?: string): StockLevel {
     totalValue: 0,
     lotCount: item.lot_count ?? 0,
     earliestExpiry: item.earliest_expiry ?? null,
+    expiryBreakdown: (item.expiry_breakdown ?? []).map((expiry) => ({
+      expiryDate: expiry.expiry_date,
+      quantity: expiry.quantity,
+    })),
     locations: item.locations ?? null,
   };
 }
@@ -168,7 +173,9 @@ export default function WarehouseInventoryPage() {
   const locationUploadRef = useRef<HTMLInputElement>(null);
 
   // Điều chỉnh form
-  const [adjProduct, setAdjProduct] = useState("");
+  const [adjProductId, setAdjProductId] = useState("");
+  const [adjProductSearch, setAdjProductSearch] = useState("");
+  const [adjProductOptionsOpen, setAdjProductOptionsOpen] = useState(false);
   const [adjType, setAdjType] = useState<LedgerType>("IN");
   const [adjQty, setAdjQty] = useState(1);
   const [warehouseOptions, setWarehouseOptions] = useState<ApiWarehouse[]>([]);
@@ -749,17 +756,45 @@ export default function WarehouseInventoryPage() {
     },
     {
       key: "earliestExpiry",
-      title: "Hạn sử dụng",
+      title: "Tồn theo HSD",
       sortable: true,
-      render: (val) => {
-        if (!val) return <span className="text-gray-400 text-xs">Không có</span>;
-        const date = new Date(String(val));
-        const isExpired = date < new Date();
-        const isNearExpiry = date < new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days
+      render: (val, row) => {
+        const breakdown = row.expiryBreakdown ?? [];
+        if (breakdown.length === 0) {
+          if (!val) return <span className="text-gray-400 text-xs">Không có tồn theo HSD</span>;
+          const date = new Date(String(val));
+          const isExpired = date < new Date();
+          const isNearExpiry = date < new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+          return (
+            <span className={`text-xs font-medium ${isExpired ? "text-red-600" : isNearExpiry ? "text-amber-600" : "text-gray-600"}`}>
+              {date.toLocaleDateString("vi-VN")}
+            </span>
+          );
+        }
         return (
-          <span className={`text-xs font-medium ${isExpired ? "text-red-600" : isNearExpiry ? "text-amber-600" : "text-gray-600"}`}>
-            {date.toLocaleDateString("vi-VN")}
-          </span>
+          <div className="space-y-0.5">
+            {breakdown.map((item, index) => {
+              if (!item.expiryDate) {
+                return (
+                  <div key={`no-expiry-${index}`} className="flex justify-between gap-3 text-xs text-gray-500">
+                    <span>Không HSD</span>
+                    <span className="font-medium">{formatNumber(item.quantity)} {row.unit}</span>
+                  </div>
+                );
+              }
+              const date = new Date(item.expiryDate);
+              const isExpired = date < new Date();
+              const isNearExpiry = date < new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+              return (
+                <div key={`${item.expiryDate}-${index}`} className="flex justify-between gap-3">
+                  <span className={`text-xs font-medium ${isExpired ? "text-red-600" : isNearExpiry ? "text-amber-600" : "text-gray-600"}`}>
+                    {date.toLocaleDateString("vi-VN")}
+                  </span>
+                  <span className="text-xs font-medium text-gray-700">{formatNumber(item.quantity)} {row.unit}</span>
+                </div>
+              );
+            })}
+          </div>
         );
       },
     },
@@ -867,19 +902,28 @@ export default function WarehouseInventoryPage() {
     .filter((lot) => !lotWarehouseFilter || lot.warehouse_id === lotWarehouseFilter);
 
   function exportStock() {
-    downloadExcel(filteredStock.map((stock) => ({
-      "Mã SP XHĐ": stock.productCode,
-      "Sản phẩm": stock.productName,
-      "Danh mục": stock.category,
-      "ĐVT": stock.unit,
-      "Tồn kho": stock.onHand,
-      "Đã giữ": stock.reserved,
-      "Khả dụng": stock.available,
-      "Vị trí kho": stock.locations ?? "",
-      "Hạn sử dụng gần nhất": stock.earliestExpiry ?? "",
-      "Số lô": stock.lotCount,
-      "Điểm đặt lại": stock.reorderPoint,
-    })), `ton-kho-${new Date().toISOString().slice(0, 10)}`, "Tồn kho");
+    downloadExcel(filteredStock.map((stock) => {
+      const expiryBreakdown = (stock.expiryBreakdown ?? [])
+        .map(({ expiryDate, quantity }) => {
+          const expiry = expiryDate ? new Date(expiryDate).toLocaleDateString("vi-VN") : "Không HSD";
+          return `${expiry}: ${formatNumber(quantity)} ${stock.unit}`;
+        })
+        .join("; ");
+      return {
+        "Mã SP XHĐ": stock.productCode,
+        "Sản phẩm": stock.productName,
+        "Danh mục": stock.category,
+        "ĐVT": stock.unit,
+        "Tồn kho": stock.onHand,
+        "Đã giữ": stock.reserved,
+        "Khả dụng": stock.available,
+        "Vị trí kho": stock.locations ?? "",
+        "Tồn theo HSD": expiryBreakdown,
+        "Hạn sử dụng gần nhất": stock.earliestExpiry ?? "",
+        "Số lô": stock.lotCount,
+        "Điểm đặt lại": stock.reorderPoint,
+      };
+    }), `ton-kho-${new Date().toISOString().slice(0, 10)}`, "Tồn kho");
   }
 
   function exportLedger() {
@@ -916,7 +960,9 @@ export default function WarehouseInventoryPage() {
   function openAdjust() {
     setAdjError("");
     setAdjSuccess("");
-    setAdjProduct("");
+    setAdjProductId("");
+    setAdjProductSearch("");
+    setAdjProductOptionsOpen(false);
     setAdjType("IN");
     setAdjQty(1);
     setAdjWarehouseId(warehouseOptions[0]?.id ?? "");
@@ -929,9 +975,9 @@ export default function WarehouseInventoryPage() {
   async function submitAdjust() {
     setAdjError("");
     setAdjSuccess("");
-    if (!adjProduct) { setAdjError("Vui lòng chọn sản phẩm."); return; }
+    if (!adjProductId) { setAdjError("Vui lòng chọn sản phẩm."); return; }
     if (adjQty < 1) { setAdjError("Số lượng phải lớn hơn 0."); return; }
-    const stock = stockLevels.find((s) => s.productCode === adjProduct);
+    const stock = stockLevels.find((s) => s.id === adjProductId);
     if (!stock) { setAdjError("Không tìm thấy sản phẩm."); return; }
     if ((adjType === "OUT" || adjType === "ADJUST") && adjQty > stock.onHand) {
       setAdjError(`Không thể xuất/điều chỉnh ${adjQty} khi tồn kho chỉ còn ${stock.onHand} ${stock.unit}.`);
@@ -961,6 +1007,14 @@ export default function WarehouseInventoryPage() {
       setAdjError(error instanceof Error ? error.message : "Không thể ghi giao dịch.");
     }
   }
+  const adjustmentProducts = stockLevels.filter((stock) => Number(stock.id) > 0);
+  const filteredAdjustmentProducts = adjustmentProducts
+    .filter((stock) => {
+      const query = adjProductSearch.trim().toLocaleLowerCase();
+      return !query || `${stock.productCode} ${stock.productName}`.toLocaleLowerCase().includes(query);
+    })
+    .slice(0, 30);
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -1627,12 +1681,45 @@ export default function WarehouseInventoryPage() {
           )}
           <label className="block">
             <span className="text-xs text-gray-500">Sản phẩm</span>
-            <select value={adjProduct} onChange={(e) => setAdjProduct(e.target.value)} className="mt-1 w-full px-3 py-2 text-sm bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500">
-              <option value="">-- Chọn sản phẩm --</option>
-              {Array.from(new Map(stockLevels.map((s) => [s.productCode, s])).values()).map((s) => (
-                <option key={s.productCode} value={s.productCode}>{s.productName} ({s.productCode}) - Tồn: {formatNumber(s.onHand)} {s.unit}</option>
-              ))}
-            </select>
+            <input
+              type="search"
+              value={adjProductSearch}
+              onFocus={() => setAdjProductOptionsOpen(true)}
+              onChange={(event) => {
+                setAdjProductSearch(event.target.value);
+                setAdjProductId("");
+                setAdjProductOptionsOpen(true);
+              }}
+              placeholder="Tìm theo mã hoặc tên sản phẩm..."
+              autoComplete="off"
+              className="mt-1 w-full rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
+            />
+            {adjProductOptionsOpen && (
+              <div className="mt-1 max-h-56 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-sm">
+                {filteredAdjustmentProducts.length > 0 ? filteredAdjustmentProducts.map((stock) => (
+                  <button
+                    key={stock.id}
+                    type="button"
+                    onClick={() => {
+                      setAdjProductId(stock.id);
+                      setAdjProductSearch(`${stock.productCode} - ${stock.productName}`);
+                      setAdjProductOptionsOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between gap-3 border-b border-gray-100 px-3 py-2 text-left text-xs last:border-b-0 hover:bg-sky-50"
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate font-semibold text-gray-800">{stock.productName}</span>
+                      <span className="block text-[10px] text-gray-500">{stock.productCode}</span>
+                    </span>
+                    <span className="shrink-0 text-right text-[10px] text-gray-600">
+                      Tồn: {formatNumber(stock.onHand)} {stock.unit}
+                    </span>
+                  </button>
+                )) : (
+                  <p className="px-3 py-2 text-xs text-gray-500">Không tìm thấy sản phẩm phù hợp.</p>
+                )}
+              </div>
+            )}
           </label>
           <label className="block">
             <span className="text-xs text-gray-500">Loại giao dịch</span>
@@ -1667,6 +1754,7 @@ export default function WarehouseInventoryPage() {
           <label className="block">
               <span className="text-xs text-gray-500">Hạn sử dụng</span>
               <input type="date" value={adjExpiryDate} onChange={(e) => setAdjExpiryDate(e.target.value)} className="mt-1 w-full px-3 py-2 text-sm bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500" />
+              <span className="mt-1 block text-[10px] text-gray-500">Cùng sản phẩm, kho, vị trí và HSD sẽ cộng vào cùng lô; HSD khác sẽ được ghi thành lô riêng.</span>
           </label>
           <label className="block">
             <span className="text-xs text-gray-500">Ghi chú</span>

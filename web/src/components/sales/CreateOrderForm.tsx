@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { CheckCircle2, AlertTriangle, Loader2, RefreshCw, Search, ShoppingCart, Trash2, X } from "lucide-react";
 import Badge from "@/components/ui/Badge";
 import { API_URL, apiFetch } from "@/lib/api";
-import { formatCustomerCode, formatVNDFull, formatNumber } from "@/lib/format";
+import { formatCustomerCode, formatVNDFull, formatNumber, formatUnitPrice, splitCartons } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 interface SystemCustomer {
@@ -845,7 +845,7 @@ export default function CreateOrderForm({
       : 1;
     if (line.quantity < minimumQuantity) return null;
     const value = line.quantity * line.price;
-    const cartons = Math.floor(line.quantity / Math.max(1, line.boxesPerCarton));
+    const cartons = splitCartons(line.quantity, line.boxesPerCarton).cartons;
     let best: PromotionRewardCalculation | null = null;
     for (const rule of promotion.rules) {
       const quantityRule = rule.trigger_type === "QUANTITY" || rule.trigger_type === "CARTON";
@@ -953,7 +953,7 @@ export default function CreateOrderForm({
         boxes: product.boxesPerCarton > 1 ? 0 : 1,
         quantity: product.boxesPerCarton > 1 ? 0 : 1,
         promoQuantity: 0,
-        price: defaultUnitPricePerBaseUnit(product.basePrice, product.unit, product.boxesPerCarton),
+        price: product.basePrice,
         discountAmount: 0,
         promotionId: null,
       },
@@ -995,8 +995,7 @@ export default function CreateOrderForm({
     const line = lines[idx];
     if (!line) return;
     const safeQuantity = Math.max(0, Math.floor(quantity));
-    const cartons = line.boxesPerCarton > 1 ? Math.floor(safeQuantity / line.boxesPerCarton) : 0;
-    const boxes = line.boxesPerCarton > 1 ? safeQuantity % line.boxesPerCarton : safeQuantity;
+    const { cartons, looseBoxes: boxes } = splitCartons(safeQuantity, line.boxesPerCarton);
     updateLine(idx, { cartons, boxes });
   }
 
@@ -1188,11 +1187,18 @@ export default function CreateOrderForm({
             <div className="relative min-w-0 text-[10px] font-semibold text-slate-600 sm:col-span-2">
               Khách hàng
               {selectedCustomer ? (
-                <div className="mt-0.5 flex min-h-7 items-center gap-2 rounded border border-slate-300 bg-white px-2 text-xs">
+                <div className="mt-0.5 flex min-h-7 items-center gap-2 rounded border border-slate-300 bg-white px-2 py-1 text-xs">
                   <span className="shrink-0 font-semibold" title={selectedCustomer.code}>
                     {formatCustomerCode(selectedCustomer.code)}
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-slate-700">{selectedCustomer.name}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-slate-700">{selectedCustomer.name}</span>
+                    {selectedCustomer.storeName && (
+                      <span className="block truncate text-[10px] font-normal text-slate-500">
+                        Cửa hàng: {selectedCustomer.storeName}
+                      </span>
+                    )}
+                  </span>
                   <button
                     type="button"
                     onClick={() => { clearCustomer(); setCustomerOpen(true); }}
@@ -1615,7 +1621,11 @@ export default function CreateOrderForm({
                           <span className="block truncate text-xs font-semibold text-slate-800">{product.sku} · {product.name}</span>
                           <span className="block truncate text-[10px] text-slate-500">{product.unit || "—"} · {product.supplier || "Không rõ hãng"}</span>
                           <span className="block truncate text-[10px] text-slate-500">
-                            Mã NPP: {product.nppCode} · Quy cách: {formatNumber(product.boxesPerCarton)} đơn vị/thùng · Tồn khả dụng: {stockLoading ? "đang tải" : stockError ? "lỗi tải" : stock == null ? "—" : `${formatNumber(stock)} ${product.unit || "đơn vị"}`}
+                            Mã NPP: {product.nppCode} ·{" "}
+                            {product.boxesPerCarton > 1
+                              ? `Quy cách: ${formatNumber(product.boxesPerCarton)} đơn vị/thùng`
+                              : <span className="font-semibold text-amber-700">⚠ Chưa ĐK quy cách</span>}
+                            {" "}· Tồn khả dụng: {stockLoading ? "đang tải" : stockError ? "lỗi tải" : stock == null ? "—" : `${formatNumber(stock)} ${product.unit || "đơn vị"}`}
                           </span>
                         </span>
                         <span className="shrink-0 text-xs font-medium text-slate-700">{formatVNDFull(product.basePrice)}</span>
@@ -1642,7 +1652,7 @@ export default function CreateOrderForm({
                   <tr>
                     <th className="w-8 px-2 py-2 text-center">TT</th>
                     <th className="min-w-[180px] px-2 py-2">Tên SP</th>
-                    <th className="w-[168px] px-2 py-2 text-center" title="Nhập số thùng và số hộp lẻ">Thùng / Hộp</th>
+                    <th className="w-[168px] px-2 py-2 text-center" title="Sản phẩm có quy cách sẽ tách ô Thùng và Hộp; sản phẩm chưa đăng ký quy cách chỉ nhập số lượng theo đơn vị">Thùng / Hộp</th>
                     <th className="w-[92px] px-2 py-2 text-right">Đơn giá</th>
                     <th className="w-[100px] px-2 py-2 text-right">Thành tiền</th>
                     <th className="w-[88px] px-2 py-2 text-right">Chiết khấu</th>
@@ -1695,27 +1705,40 @@ export default function CreateOrderForm({
                               </label>
                             </div>
                           ) : (
-                            <input
-                              aria-label={`Số lượng ${line.productCode}`}
-                              type="number"
-                              min={0}
-                              step={1}
-                              value={line.quantity}
-                              onChange={(event) => updateLineQuantity(index, Number(event.target.value) || 0)}
-                              className={cn("w-full rounded border px-1.5 py-1 text-center text-[11px] focus:outline-none focus:ring-1 focus:ring-sky-500", over ? "border-red-300 bg-red-50 text-red-700" : "border-slate-300 bg-white")}
-                            />
+                            <div>
+                              <input
+                                aria-label={`Số lượng ${line.unit || "đơn vị"} ${line.productCode}`}
+                                type="number"
+                                min={0}
+                                step={1}
+                                value={line.quantity}
+                                onChange={(event) => updateLineQuantity(index, Number(event.target.value) || 0)}
+                                className={cn("w-full rounded border px-1.5 py-1 text-center text-[11px] focus:outline-none focus:ring-1 focus:ring-sky-500", over ? "border-red-300 bg-red-50 text-red-700" : "border-slate-300 bg-white")}
+                              />
+                              <div className="mt-0.5 text-center text-[9px] font-semibold text-amber-700" role="note">
+                                ⚠ Chưa ĐK quy cách
+                              </div>
+                            </div>
                           )}
                         </td>
                         <td className="px-2 py-1.5">
                           <input
                             aria-label={`Đơn giá ${line.productCode}`}
-                            type="number"
+                            type={isEditMode ? "number" : "text"}
                             min={0}
                             step="any"
-                            value={line.price}
+                            value={isEditMode ? line.price : formatUnitPrice(line.price, 2)}
+                            readOnly={!isEditMode}
                             onChange={(event) => updateLine(index, { price: Math.max(0, Number(event.target.value) || 0) })}
-                            className="w-full rounded border border-slate-300 px-1.5 py-1 text-right text-[11px] focus:border-sky-500 focus:outline-none"
-                            title="Đơn giá theo 1 đơn vị lẻ (gói/hộp/vỉ)"
+                            className={cn(
+                              "w-full rounded border px-1.5 py-1 text-right text-[11px] focus:border-sky-500 focus:outline-none",
+                              isEditMode
+                                ? "border-slate-300"
+                                : "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-700",
+                            )}
+                            title={isEditMode
+                              ? "Đơn giá theo 1 đơn vị lẻ (gói/hộp/vỉ)"
+                              : "Đơn giá DMS theo 1 đơn vị lẻ; không thể chỉnh sửa khi tạo đơn"}
                           />
                           {line.boxesPerCarton > 1 && (
                             <div className="mt-0.5 text-right text-[9px] tabular-nums text-slate-400">

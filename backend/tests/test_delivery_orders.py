@@ -10,6 +10,7 @@ from app.models.customer import Customer, Store
 from app.models.employee import Employee
 from app.models.inventory import (
     DeliveryOrder,
+    DeliveryRequestOrder,
     InventoryLot,
     Warehouse,
     WarehouseLocation,
@@ -54,22 +55,34 @@ def db():
         wh = Warehouse(code="WH-DO", name="Kho Chinh", location="HCM")
         cat = ProductCategory(code="CAT1", name="Sua")
         unit = ProductUnit(code="HOP", name="Hop")
-        store = Store(code="ST-01", name="Tap Hoa Minh Anh", address="123 Le Loi")
+        store = Store(code="ST-01", name="Tap Hoa Minh Anh", address="123 Le Loi", route="ROUTE-01")
         emp = Employee(code="NV-GH1", name="Le Van Giao", position="Delivery", phone="0909999999", status="active")
         session.add_all([wh, cat, unit, store, emp])
         session.flush()
 
         loc = WarehouseLocation(warehouse_id=wh.id, code="A-01", name="Ke A1", is_active=True)
         cust = Customer(code="KH01", name="Tap Hoa Minh Anh", type="RETAIL", store_id=store.id, status="active")
+        inv_p1 = InvoiceProduct(code="XHD-SP01", name="Sua Tuoi XHD 1L", unit_name="Hop", supplier="Vinamilk")
         inv_p2 = InvoiceProduct(code="XHD-SP02", name="Sua Chua XHD 100g", unit_name="Hop", supplier="Nazzy")
-        session.add(inv_p2)
+        session.add_all([inv_p1, inv_p2])
         session.flush()
 
-        p1 = Product(sku="SP01", name="Sua Tuoi 1L", supplier="Vinamilk", category_id=cat.id, unit_id=unit.id, boxes_per_carton=12)
+        p1 = Product(sku="SP01", name="Sua Tuoi 1L", supplier="Vinamilk", category_id=cat.id, unit_id=unit.id, boxes_per_carton=12, invoice_product_id=inv_p1.id)
         p2 = Product(sku="SP02", name="Sua Chua 100g", supplier="Nazzy", category_id=cat.id, unit_id=unit.id, boxes_per_carton=48, invoice_product_id=inv_p2.id)
         session.add_all([loc, cust, p1, p2])
         session.flush()
 
+        session.add(DistributorProduct(
+            distributor_sku="SP01",
+            distributor_product_name="Sua Tuoi 1L DMS",
+            invoice_product_id=inv_p1.id,
+            invoice_product_code=inv_p1.code,
+            invoice_product_name=inv_p1.name,
+            conversion_num=1,
+            conversion_den=1,
+            supplier="Vinamilk",
+            boxes_per_carton=12,
+        ))
         session.add(DistributorProduct(
             distributor_sku="SP02",
             distributor_product_name="Sua Chua 100g DMS",
@@ -79,6 +92,7 @@ def db():
             conversion_num=1,
             conversion_den=1,
             supplier="Nazzy",
+            boxes_per_carton=48,
         ))
 
         g1 = ProductGroup(name="Sua Tuoi 1L", representative_product_id=p1.id)
@@ -232,11 +246,18 @@ def test_create_merge_unmerge_split_and_dispatch_delivery_orders(db):
     refreshed_do2 = session.get(DeliveryOrder, do2.id)
     assert refreshed_do2.status == "IN_TRANSIT"
     assert refreshed_do2.delivery_request_id == dispatched["delivery_request_id"]
+    source_order = session.query(DeliveryRequestOrder).filter_by(
+        delivery_request_id=dispatched["delivery_request_id"],
+        order_number="SO-002",
+    ).one()
+    assert source_order.delivery_status == "IN_TRANSIT"
 
     # 7. Cập nhật trạng thái giao thành công
     done = update_delivery_order_status(session, do2.id, status="DELIVERED", performed_by="nv_gh1")
     assert done.status == "DELIVERED"
     assert done.delivered_at is not None
+    session.refresh(source_order)
+    assert source_order.delivery_status == "DELIVERED"
 
 
 def test_merge_suggestions_include_product_details_per_delivery_order(db):
@@ -440,9 +461,9 @@ def test_auto_create_do_guardrails_merge_all_and_cancel_draft(db):
     assert len(dos_other_route) == 0
 
 
-def test_dispatch_blocks_product_without_packaging_specification(db):
+def test_dispatch_warns_about_product_without_packaging_specification(db):
     session, ctx = db
-    product = session.query(Product).filter(Product.sku == "SP02").one()
+    product = session.query(DistributorProduct).filter(DistributorProduct.distributor_sku == "SP02").one()
     product.boxes_per_carton = 1
     session.commit()
     dos = create_dos_from_orders(
@@ -464,16 +485,16 @@ def test_dispatch_blocks_product_without_packaging_specification(db):
         warehouse_id=ctx["wh"].id,
         employee_id=ctx["emp"].id,
     )
-    assert preview["can_submit"] is False
-    assert any("quy cách" in error for error in preview["errors"])
+    assert preview["can_submit"] is True
+    assert any("quy cách" in warning for warning in preview["warnings"])
 
-    with pytest.raises(ValueError, match="quy cách"):
-        dispatch_dos_to_delivery_request(
-            session,
-            delivery_order_ids=[dos[0].id],
-            warehouse_id=ctx["wh"].id,
-            employee_id=ctx["emp"].id,
-        )
+    result = dispatch_dos_to_delivery_request(
+        session,
+        delivery_order_ids=[dos[0].id],
+        warehouse_id=ctx["wh"].id,
+        employee_id=ctx["emp"].id,
+    )
+    assert result["assigned_do_count"] == 1
 
 
 def test_dispatch_requires_assigned_delivery_employee(db):
@@ -530,6 +551,58 @@ def test_dispatch_requires_assigned_delivery_employee(db):
     assert dispatched["assigned_do_count"] == 1
     assert dispatched["submitted_to_warehouse"] is True
     assert dispatched["delivery_request_status"] == "SUBMITTED"
+
+
+def test_dispatch_requires_store_route_and_splits_requests_by_route(db):
+    session, ctx = db
+    dos = create_dos_from_orders(
+        session,
+        order_numbers=["SO-001", "SO-002"],
+        auto_merge_by_store=False,
+        created_by="admin",
+    )
+    bulk_assign_employee_to_dos(
+        session,
+        delivery_order_ids=[do.id for do in dos],
+        employee_id=ctx["emp"].id,
+        performed_by="admin",
+    )
+
+    ctx["store"].route = None
+    session.commit()
+    preview = preview_dispatch_dos(
+        session,
+        delivery_order_ids=[dos[0].id],
+        warehouse_id=ctx["wh"].id,
+        employee_id=ctx["emp"].id,
+    )
+    assert preview["can_submit"] is False
+    assert any("chưa có tuyến theo cửa hàng" in error for error in preview["errors"])
+    with pytest.raises(ValueError, match="chưa có tuyến theo cửa hàng"):
+        dispatch_dos_to_delivery_request(
+            session,
+            delivery_order_ids=[dos[0].id],
+            warehouse_id=ctx["wh"].id,
+            employee_id=ctx["emp"].id,
+        )
+
+    ctx["store"].route = "ROUTE-01"
+    second_store = Store(
+        code="ST-02",
+        name="Cua hang thu hai",
+        route="ROUTE-02",
+    )
+    session.add(second_store)
+    session.flush()
+    dos[1].store = second_store
+    session.commit()
+    with pytest.raises(ValueError, match="cùng một tuyến"):
+        dispatch_dos_to_delivery_request(
+            session,
+            delivery_order_ids=[do.id for do in dos],
+            warehouse_id=ctx["wh"].id,
+            employee_id=ctx["emp"].id,
+        )
 
 
 def test_merge_delivery_orders_respects_date_filter_and_date_range(db):

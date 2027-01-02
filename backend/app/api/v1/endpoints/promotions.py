@@ -223,9 +223,9 @@ def _replace_details(db: Session, promotion: Promotion, payload: PromotionInput)
 
 @router.get("", response_model=list[PromotionOutput])
 def list_promotions(
-    distributor_id: int | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    distributor_id: int | None = None,
 ):
     effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
     stmt = (
@@ -248,9 +248,9 @@ def available_promotions(
     on_date: date | None = None,
     customer_code: str | None = None,
     employee_code: str | None = None,
-    distributor_id: int | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    distributor_id: int | None = None,
 ):
     effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
     target_date = on_date or date.today()
@@ -302,9 +302,10 @@ def create_promotion(
     payload: PromotionInput,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    distributor_id: int | None = None,
 ):
     _require_admin(current_user)
-    effective_dist_id = resolve_distributor_scope(current_user, None)
+    effective_dist_id = resolve_distributor_scope(current_user, distributor_id)
     promotion = Promotion(
         distributor_id=effective_dist_id,
         code=_new_code(),

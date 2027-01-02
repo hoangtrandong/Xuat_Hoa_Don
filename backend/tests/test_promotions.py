@@ -21,7 +21,7 @@ from app.api.v1.endpoints.promotions import (
 from app.core.database import Base
 from app.models.customer import Customer, Store
 from app.models.employee import Employee
-from app.models.product import Product, ProductCategory, ProductUnit
+from app.models.product import DistributorProduct
 from app.models.promotion import Promotion, PromotionItem, PromotionRule
 from app.schemas.promotion import PromotionInput, PromotionRuleInput, RewardProductInput
 
@@ -31,11 +31,13 @@ def db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     with Session(engine) as session:
-        category = ProductCategory(code="CAT", name="Category")
-        unit = ProductUnit(code="BOX", name="Box")
-        session.add_all([category, unit])
-        session.flush()
-        product = Product(sku="PROMO-01", name="Product", category_id=category.id, unit_id=unit.id, supplier="Supplier A")
+        product = DistributorProduct(
+            distributor_sku="PROMO-01",
+            distributor_product_name="Product",
+            unit="HOP",
+            boxes_per_carton=12,
+            supplier="Supplier A",
+        )
         session.add(product)
         session.commit()
         yield session, product.id
@@ -211,11 +213,11 @@ def test_promotion_rejects_unsupported_total_amount_modes(db):
 def test_promotion_form_metadata_and_reward_product_round_trip(db):
     session, product_id = db
     admin = SimpleNamespace(username="admin", roles=[])
-    reward_product = Product(
-        sku="PROMO-REWARD-02",
-        name="Second reward product",
-        category_id=session.get(Product, product_id).category_id,
-        unit_id=session.get(Product, product_id).unit_id,
+    reward_product = DistributorProduct(
+        distributor_sku="PROMO-REWARD-02",
+        distributor_product_name="Second reward product",
+        unit="HOP",
+        boxes_per_carton=12,
         supplier="Supplier A",
     )
     session.add(reward_product)
@@ -248,23 +250,65 @@ def test_promotion_form_metadata_and_reward_product_round_trip(db):
     assert clone.rules[0].max_quantity == 5
 
 
+def test_promotion_reward_product_name_and_unit_round_trip(db):
+    session, _ = db
+    admin = SimpleNamespace(username="admin", roles=[])
+    qualifying_product = DistributorProduct(
+        distributor_sku="DMS-QUALIFY",
+        distributor_product_name="Sản phẩm mua",
+        unit="HOP",
+        boxes_per_carton=12,
+    )
+    reward_product = DistributorProduct(
+        distributor_sku="DMS-GIFT",
+        distributor_product_name="Sản phẩm khuyến mại",
+        unit="HOP",
+        boxes_per_carton=24,
+    )
+    session.add_all([qualifying_product, reward_product])
+    session.commit()
+
+    payload = PromotionInput(
+        name="Tặng hàng theo thùng",
+        start_date=datetime(2026, 11, 1),
+        end_date=datetime(2026, 11, 30, 23, 59, 59),
+        product_ids=[qualifying_product.id],
+        rules=[
+            PromotionRuleInput(
+                trigger_type="QUANTITY",
+                min_quantity=2,
+                quantity_unit="CARTON",
+                reward_type="FREE_QUANTITY",
+                reward_value=1,
+                reward_product_details=[[
+                    RewardProductInput(product_id=reward_product.id, quantity=2, unit="CARTON"),
+                ]],
+            ),
+        ],
+    )
+    created = create_promotion(payload, session, admin)
+
+    reward = created.rules[0].reward_product_details[0][0]
+    assert reward.product_id == reward_product.id
+    assert reward.quantity == 2
+    assert reward.unit == "CARTON"
+
+
 def test_promotion_reward_product_and_or_groups_round_trip_and_clone(db):
     session, product_id = db
     admin = SimpleNamespace(username="admin", roles=[])
-    category_id = session.get(Product, product_id).category_id
-    unit_id = session.get(Product, product_id).unit_id
-    alternative = Product(
-        sku="PROMO-ALT",
-        name="Alternative reward",
-        category_id=category_id,
-        unit_id=unit_id,
+    alternative = DistributorProduct(
+        distributor_sku="PROMO-ALT",
+        distributor_product_name="Alternative reward",
+        unit="HOP",
+        boxes_per_carton=12,
         supplier="Supplier A",
     )
-    additional = Product(
-        sku="PROMO-AND",
-        name="Additional reward",
-        category_id=category_id,
-        unit_id=unit_id,
+    additional = DistributorProduct(
+        distributor_sku="PROMO-AND",
+        distributor_product_name="Additional reward",
+        unit="HOP",
+        boxes_per_carton=12,
         supplier="Supplier A",
     )
     session.add_all([alternative, additional])

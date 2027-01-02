@@ -811,6 +811,13 @@ def transition(
             ).all():
                 linked_do.status = "IN_TRANSIT"
                 linked_do.updated_at = now
+            for order in db.scalars(
+                select(DeliveryRequestOrder).where(
+                    DeliveryRequestOrder.delivery_request_id == request.id,
+                    DeliveryRequestOrder.delivery_status == "PENDING",
+                )
+            ).all():
+                order.delivery_status = "IN_TRANSIT"
         db.commit()
         return get(db, request_id)
     except Exception:

@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import Boolean, Date, DateTime, Float, Index, Integer, JSON, String, Text
+from sqlalchemy import Boolean, Date, DateTime, Float, Index, Integer, JSON, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -48,6 +48,33 @@ class VinamilkOrderSnapshot(Base):
     credit_approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     credit_excess_amount: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
     raw_payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class VinamilkOrderLineEdit(Base):
+    __tablename__ = "vinamilk_order_line_edits"
+    __table_args__ = (
+        Index("ix_vnm_order_line_edits_order_created", "order_number", "created_at"),
+        Index("ix_vnm_order_line_edits_line_id", "source_line_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    distributor_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    order_number: Mapped[str] = mapped_column(String(120), index=True)
+    source_line_id: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(20))
+    old_product_code: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    new_product_code: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    old_product_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    new_product_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    quantity: Mapped[int] = mapped_column(Integer, default=0)
+    old_unit_price: Mapped[float | None] = mapped_column(Numeric(14, 2), nullable=True)
+    new_unit_price: Mapped[float | None] = mapped_column(Numeric(14, 2), nullable=True)
+    old_amount: Mapped[float | None] = mapped_column(Numeric(14, 2), nullable=True)
+    new_amount: Mapped[float | None] = mapped_column(Numeric(14, 2), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    performed_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    details: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
 class VinamilkSyncRun(Base):

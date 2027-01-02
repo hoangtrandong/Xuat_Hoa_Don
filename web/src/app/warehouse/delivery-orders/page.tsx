@@ -503,7 +503,8 @@ export default function DeliveryOrdersPage() {
   }, [dateFrom, dateTo, dateField, includeBacklog, debouncedOrderNumber, effectiveDistributorId]);
 
   useEffect(() => {
-    void loadData();
+    const timer = window.setTimeout(() => void loadData(), 0);
+    return () => window.clearTimeout(timer);
   }, [loadData]);
 
   useEffect(() => {
@@ -2033,8 +2034,10 @@ export default function DeliveryOrdersPage() {
 
       {/* Modal Xếp DO lên Xe & Tạo Phiếu Xuất Kho */}
       <DispatchDeliveryOrdersModal
+        key={dispatchDOs.map((deliveryOrder) => deliveryOrder.id).join(",") || "closed"}
         selectedDOs={dispatchDOs}
         onClose={() => setDispatchDOs([])}
+        onOrdersChanged={() => void loadData()}
         onDispatched={(drCode, count, submittedToWarehouse) => {
           setToast(
             submittedToWarehouse

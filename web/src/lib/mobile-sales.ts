@@ -1,5 +1,6 @@
 // src/lib/mobile-sales.ts
 // Shared types, promotion calculation, and offline draft persistence for DMS Mobile Sales App (/m)
+import { splitCartons } from "@/lib/format";
 
 export interface MobileCustomer {
   id: number;
@@ -185,7 +186,7 @@ export function getMobilePromotionReward(
   if (line.quantity < minimumQuantity) return null;
 
   const value = line.quantity * line.price;
-  const cartons = Math.floor(line.quantity / Math.max(1, line.boxesPerCarton));
+  const cartons = splitCartons(line.quantity, line.boxesPerCarton).cartons;
   let best: MobilePromotionRewardCalculation | null = null;
 
   for (const rule of promotion.rules) {

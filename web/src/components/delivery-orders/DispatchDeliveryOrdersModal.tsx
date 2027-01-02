@@ -74,10 +74,41 @@ interface DispatchPreview {
   warnings: string[];
 }
 
+interface ReplacementProductOption {
+  product_code: string;
+  product_name: string;
+  unit: string;
+  supplier: string;
+  unit_price: number | null;
+  price_list_name: string | null;
+}
+
+interface EditableShortageLine {
+  key: string;
+  snapshotLineId: number | null;
+  orderNumber: string;
+  productCode: string;
+  productName: string;
+  saleQuantity: number;
+  currentAmount: number;
+  currentGross: number;
+  currentDiscount: number;
+  deliveryOrderIds: number[];
+}
+
+interface UpdatedDeliveryOrderLines {
+  id: number;
+  total_qty: number;
+  total_amount: number;
+  updated_items?: Array<Partial<DeliveryOrderRecord["items"][number]> & { id: number }>;
+  removed_item_ids?: number[];
+}
+
 interface DispatchDeliveryOrdersModalProps {
   selectedDOs: DeliveryOrderRecord[];
   onClose: () => void;
   onDispatched: (drCode: string, count: number, submittedToWarehouse?: boolean) => void;
+  onOrdersChanged: () => void;
 }
 
 const inputCls =
@@ -94,28 +125,93 @@ export default function DispatchDeliveryOrdersModal({
   selectedDOs,
   onClose,
   onDispatched,
+  onOrdersChanged,
 }: DispatchDeliveryOrdersModalProps) {
   const [warehouses, setWarehouses] = useState<WarehouseOpt[]>([]);
+  const [workingDOs, setWorkingDOs] = useState(selectedDOs);
 
   const [warehouseId, setWarehouseId] = useState<string>("");
-  const [employeeId, setEmployeeId] = useState<string>("");
-  const [routeCode, setRouteCode] = useState("");
+  const assignedEmployee = selectedDOs.find((deliveryOrder) => deliveryOrder.employee_id);
+  const employeeId = assignedEmployee?.employee_id ? String(assignedEmployee.employee_id) : "";
   const [note, setNote] = useState("");
   const [submitToWarehouse, setSubmitToWarehouse] = useState(true);
 
   const [preview, setPreview] = useState<DispatchPreview | null>(null);
   const [droppedIds, setDroppedIds] = useState<number[]>([]);
   const [checkingFefo, setCheckingFefo] = useState(false);
+  const [lineEditTarget, setLineEditTarget] = useState<EditableShortageLine | null>(null);
+  const [productSearch, setProductSearch] = useState("");
+  const [replacementOptions, setReplacementOptions] = useState<ReplacementProductOption[]>([]);
+  const [selectedReplacement, setSelectedReplacement] = useState<ReplacementProductOption | null>(null);
+  const [loadingReplacementOptions, setLoadingReplacementOptions] = useState(false);
+  const [updatingOrderLine, setUpdatingOrderLine] = useState(false);
 
   const activeDOs = useMemo(
-    () => selectedDOs.filter((d) => !droppedIds.includes(d.id)),
-    [selectedDOs, droppedIds]
+    () => workingDOs.filter((d) => !droppedIds.includes(d.id)),
+    [workingDOs, droppedIds]
   );
 
   const unassignedDOs = useMemo(
     () => activeDOs.filter((d) => !d.employee_id),
     [activeDOs]
   );
+
+  const missingRouteDOs = useMemo(
+    () => activeDOs.filter((d) => !(d.store_route || "").trim()),
+    [activeDOs]
+  );
+
+  const routeGroups = useMemo(() => {
+    const groups = new Map<string, { routeCode: string; deliveryOrderIds: number[] }>();
+    for (const deliveryOrder of activeDOs) {
+      const routeCode = (deliveryOrder.store_route || "").trim();
+      if (!routeCode) continue;
+      const key = routeCode.toLocaleUpperCase();
+      const group = groups.get(key) || { routeCode, deliveryOrderIds: [] };
+      group.deliveryOrderIds.push(deliveryOrder.id);
+      groups.set(key, group);
+    }
+    return Array.from(groups.values());
+  }, [activeDOs]);
+
+  const shortageLines = useMemo(() => {
+    const shortSkus = new Set(
+      (preview?.items || [])
+        .filter((item) => item.shortage_quantity > 0)
+        .flatMap((item) => (item.source_dms_skus || []).map((sku) => sku.trim().toUpperCase()))
+    );
+    if (shortSkus.size === 0) return [];
+    const grouped = new Map<string, EditableShortageLine>();
+    for (const deliveryOrder of activeDOs) {
+      for (const item of deliveryOrder.items || []) {
+        if (!shortSkus.has((item.sku || "").trim().toUpperCase())) continue;
+        const key = item.source_order_line_id
+          ? `${item.source_order_number || ""}:${item.source_order_line_id}`
+          : `unlinked:${item.id}`;
+        const line = grouped.get(key) || {
+          key,
+          snapshotLineId: item.source_order_line_id ?? null,
+          orderNumber: item.source_order_number || "",
+          productCode: item.sku,
+          productName: item.product_name,
+          saleQuantity: 0,
+          currentAmount: 0,
+          currentGross: 0,
+          currentDiscount: 0,
+          deliveryOrderIds: [],
+        };
+        line.saleQuantity += Number(item.sale_qty ?? item.quantity ?? 0);
+        line.currentAmount += Number(item.amount || 0);
+        line.currentGross += Number(item.unit_price || 0) * Number(item.sale_qty ?? item.quantity ?? 0);
+        line.currentDiscount += Number(item.discount_amount || 0);
+        if (!line.deliveryOrderIds.includes(deliveryOrder.id)) {
+          line.deliveryOrderIds.push(deliveryOrder.id);
+        }
+        grouped.set(key, line);
+      }
+    }
+    return Array.from(grouped.values());
+  }, [preview, activeDOs]);
 
   const assignedDriverLabels = useMemo(() => {
     const map = new Map<number, string>();
@@ -179,25 +275,6 @@ export default function DispatchDeliveryOrdersModal({
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (selectedDOs.length === 0) return;
-    setError("");
-    setPreview(null);
-    setDroppedIds([]);
-    setSubmitToWarehouse(true);
-    const routes = Array.from(
-      new Set(
-        selectedDOs
-          .map((d) => (d.store_route || "").trim())
-          .filter(Boolean)
-      )
-    );
-    setRouteCode(routes.length > 0 ? routes.join(", ").slice(0, 60) : "");
-    const firstAssigned = selectedDOs.find((d) => d.employee_id);
-    if (firstAssigned?.employee_id) {
-      setEmployeeId(String(firstAssigned.employee_id));
-    } else {
-      setEmployeeId("");
-    }
     async function loadOptions() {
       try {
         const whRes = await apiFetch(`${API_URL}/inventory/warehouses/`);
@@ -213,7 +290,7 @@ export default function DispatchDeliveryOrdersModal({
       }
     }
     void loadOptions();
-  }, [selectedDOs.length]);
+  }, []);
 
   const runStockAndFefoCheck = useCallback(async () => {
     if (activeDOs.length === 0 || !warehouseId) {
@@ -245,10 +322,131 @@ export default function DispatchDeliveryOrdersModal({
     }
   }, [activeDOs, warehouseId, employeeId]);
 
+  async function searchReplacementProducts() {
+    if (!lineEditTarget?.snapshotLineId || !lineEditTarget.orderNumber) return;
+    setLoadingReplacementOptions(true);
+    setError("");
+    setSelectedReplacement(null);
+    try {
+      const params = new URLSearchParams({
+        order_number: lineEditTarget.orderNumber,
+        line_id: String(lineEditTarget.snapshotLineId),
+        limit: "30",
+      });
+      if (productSearch.trim()) params.set("search", productSearch.trim());
+      const response = await apiFetch(
+        `${API_URL}/sync/vinamilk-orders/product-options?${params.toString()}`
+      );
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail ?? "Không thể tải danh sách sản phẩm thay thế.");
+      setReplacementOptions(data.products || []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không thể tải danh sách sản phẩm thay thế.");
+    } finally {
+      setLoadingReplacementOptions(false);
+    }
+  }
+
+  function applyUpdatedDeliveryOrders(updates: UpdatedDeliveryOrderLines[]) {
+    setWorkingDOs((previous) => previous.map((deliveryOrder) => {
+      const update = updates.find((entry) => entry.id === deliveryOrder.id);
+      if (!update) return deliveryOrder;
+      const updatedItems = new Map((update.updated_items || []).map((item) => [item.id, item]));
+      const removedItemIds = new Set(update.removed_item_ids || []);
+      return {
+        ...deliveryOrder,
+        total_qty: update.total_qty,
+        total_amount: update.total_amount,
+        items: deliveryOrder.items
+          .filter((item) => !removedItemIds.has(item.id))
+          .map((item) => {
+            const changed = updatedItems.get(item.id);
+            return changed ? { ...item, ...changed } : item;
+          }),
+      };
+    }));
+  }
+
+  async function replaceShortageLine() {
+    if (
+      !lineEditTarget?.snapshotLineId ||
+      selectedReplacement?.unit_price === null ||
+      selectedReplacement?.unit_price === undefined
+    ) return;
+    const oldGross = lineEditTarget.currentGross;
+    const discountRatio = oldGross > 0
+      ? Math.min(1, lineEditTarget.currentDiscount / oldGross)
+      : 0;
+    const newGross = selectedReplacement.unit_price * lineEditTarget.saleQuantity;
+    const newTotal = Math.max(0, newGross - newGross * discountRatio);
+    const confirmed = window.confirm(
+      `Thay ${lineEditTarget.productCode} bằng ${selectedReplacement.product_code}?\n` +
+      `Giá: ${formatVNDFull(oldGross / Math.max(1, lineEditTarget.saleQuantity))} → ${formatVNDFull(selectedReplacement.unit_price)}\n` +
+      `Tổng dòng: ${formatVNDFull(lineEditTarget.currentAmount)} → ${formatVNDFull(newTotal)}\n` +
+      `Bảng giá: ${selectedReplacement.price_list_name || "—"}`
+    );
+    if (!confirmed) return;
+    setUpdatingOrderLine(true);
+    setError("");
+    try {
+      const base = `${API_URL}/sync/vinamilk-orders/${encodeURIComponent(lineEditTarget.orderNumber)}/lines/${lineEditTarget.snapshotLineId}/product`;
+      const response = await apiFetch(base, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          new_product_code: selectedReplacement.product_code,
+          expected_unit_price: selectedReplacement.unit_price,
+          reason: "Thay thế do thiếu tồn kho",
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail ?? "Không thể thay thế sản phẩm.");
+      applyUpdatedDeliveryOrders(data.updated_dos || []);
+      onOrdersChanged();
+      setLineEditTarget(null);
+      setReplacementOptions([]);
+      setSelectedReplacement(null);
+      setProductSearch("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không thể thay thế sản phẩm.");
+    } finally {
+      setUpdatingOrderLine(false);
+    }
+  }
+
+  async function removeShortageLine() {
+    if (!lineEditTarget?.snapshotLineId) return;
+    const confirmed = window.confirm(
+      `Xóa ${lineEditTarget.productCode} khỏi đơn ${lineEditTarget.orderNumber} và các DO nháp liên quan?`
+    );
+    if (!confirmed) return;
+    setUpdatingOrderLine(true);
+    setError("");
+    try {
+      const base = `${API_URL}/sync/vinamilk-orders/${encodeURIComponent(lineEditTarget.orderNumber)}/lines/${lineEditTarget.snapshotLineId}`;
+      const response = await apiFetch(`${base}?reason=${encodeURIComponent("Xóa do thiếu tồn kho")}`, {
+        method: "DELETE",
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail ?? "Không thể xóa dòng sản phẩm.");
+      applyUpdatedDeliveryOrders(data.updated_dos || []);
+      onOrdersChanged();
+      setLineEditTarget(null);
+      setReplacementOptions([]);
+      setSelectedReplacement(null);
+      setProductSearch("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không thể xóa dòng sản phẩm.");
+    } finally {
+      setUpdatingOrderLine(false);
+    }
+  }
+
   useEffect(() => {
     if (activeDOs.length === 0 || !warehouseId) return;
-    void runStockAndFefoCheck();
-  }, [activeDOs.length, warehouseId, employeeId, runStockAndFefoCheck]);
+    const timer = window.setTimeout(() => void runStockAndFefoCheck(), 0);
+    return () => window.clearTimeout(timer);
+  }, [activeDOs, warehouseId, employeeId, runStockAndFefoCheck]);
 
   if (selectedDOs.length === 0) return null;
 
@@ -264,6 +462,12 @@ export default function DispatchDeliveryOrdersModal({
       );
       return;
     }
+    if (missingRouteDOs.length > 0) {
+      setError(
+        `Có ${missingRouteDOs.length} DO chưa có tuyến được gán cho cửa hàng. Vui lòng cập nhật tuyến cửa hàng trước khi tạo phiếu xuất kho.`
+      );
+      return;
+    }
     if (!warehouseId) {
       setError("Vui lòng chọn Kho xuất hàng.");
       return;
@@ -274,31 +478,51 @@ export default function DispatchDeliveryOrdersModal({
     }
     setSubmitting(true);
     setError("");
+    const successfulRequests: Array<{ code: string; count: number }> = [];
+    const failedRoutes: string[] = [];
     try {
-      const res = await apiFetch(`${API_URL}/delivery-orders/dispatch-to-request`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          delivery_order_ids: activeDOs.map((d) => d.id),
-          warehouse_id: Number(warehouseId),
-          employee_id: employeeId ? Number(employeeId) : undefined,
-          route_code: routeCode.trim() || undefined,
-          note: note.trim() || undefined,
-          submit_to_warehouse: submitToWarehouse,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.detail ?? "Không thể gửi yêu cầu xuất kho.");
+      for (const group of routeGroups) {
+        try {
+          const res = await apiFetch(`${API_URL}/delivery-orders/dispatch-to-request`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              delivery_order_ids: group.deliveryOrderIds,
+              warehouse_id: Number(warehouseId),
+              employee_id: employeeId ? Number(employeeId) : undefined,
+              route_code: group.routeCode,
+              note: note.trim() || undefined,
+              submit_to_warehouse: submitToWarehouse,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.detail ?? `Không thể tạo phiếu cho tuyến ${group.routeCode}.`);
+          }
+          successfulRequests.push({
+            code: `${data.delivery_request_code} (${group.routeCode})`,
+            count: Number(data.assigned_do_count || group.deliveryOrderIds.length),
+          });
+        } catch (err) {
+          failedRoutes.push(
+            `${group.routeCode}: ${err instanceof Error ? err.message : "Lỗi gửi yêu cầu xuất kho."}`
+          );
+        }
       }
+      if (successfulRequests.length === 0) {
+        setError(failedRoutes.join(" | ") || "Không thể tạo Phiếu Xuất Kho.");
+        return;
+      }
+      const codes = successfulRequests.map((request) => request.code).join(", ");
+      const partialFailure = failedRoutes.length > 0
+        ? `; chưa tạo được: ${failedRoutes.join(" | ")}`
+        : "";
       onDispatched(
-        data.delivery_request_code,
-        data.assigned_do_count,
-        Boolean(data.submitted_to_warehouse)
+        `${codes}${partialFailure}`,
+        successfulRequests.reduce((total, request) => total + request.count, 0),
+        submitToWarehouse
       );
       onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Lỗi gửi yêu cầu xuất kho.");
     } finally {
       setSubmitting(false);
     }
@@ -353,6 +577,18 @@ export default function DispatchDeliveryOrdersModal({
             </div>
           )}
 
+          {missingRouteDOs.length > 0 && (
+            <div className="flex items-center gap-2 rounded border border-red-300 bg-red-50 px-2.5 py-2 text-xs font-medium text-red-700">
+              <AlertTriangle size={14} className="shrink-0" />
+              <span>
+                Không thể tạo Phiếu Xuất Kho khi cửa hàng chưa được gán tuyến. DO thiếu tuyến:{" "}
+                <strong>{missingRouteDOs.slice(0, 5).map((d) => d.code).join(", ")}
+                  {missingRouteDOs.length > 5 ? ` (+${missingRouteDOs.length - 5} lệnh khác)` : ""}
+                </strong>
+              </span>
+            </div>
+          )}
+
           {/* Summary */}
           <div className="grid grid-cols-2 gap-2 rounded border border-sky-200 bg-sky-50/50 px-3 py-2 text-xs sm:grid-cols-4">
             <div>
@@ -400,15 +636,18 @@ export default function DispatchDeliveryOrdersModal({
 
             <div>
               <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
-                2. Mã tuyến / Khu vực
+                2. Tuyến theo cửa hàng
               </label>
-              <input
-                type="text"
-                value={routeCode}
-                onChange={(e) => setRouteCode(e.target.value)}
-                placeholder="VD: TUYEN-Q7-SANG"
-                className={inputCls}
-              />
+              <div className={`${inputCls} min-h-[30px] bg-slate-50`}>
+                {routeGroups.length > 0
+                  ? routeGroups.map((group) => `${group.routeCode} (${group.deliveryOrderIds.length} DO)`).join(" · ")
+                  : "Chưa có tuyến được gán"}
+              </div>
+              {routeGroups.length > 1 && (
+                <p className="mt-1 text-[10px] text-sky-700">
+                  Hệ thống sẽ kiểm tra FEFO một lần và tạo {routeGroups.length} phiếu riêng theo tuyến.
+                </p>
+              )}
             </div>
 
             <div>
@@ -670,6 +909,142 @@ export default function DispatchDeliveryOrdersModal({
             </div>
           </div>
 
+          {shortageLines.length > 0 && (
+            <section className="overflow-hidden border border-amber-300 bg-amber-50/50">
+              <div className="border-b border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-bold uppercase text-amber-900">
+                Xử lý dòng hàng thiếu tồn · cập nhật đồng bộ đơn hàng và DO nháp
+              </div>
+              <div className="divide-y divide-amber-100">
+                {shortageLines.map((line) => (
+                  <div key={line.key} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[11px]">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-800">
+                        <span className="font-mono">{line.productCode}</span> · {line.productName}
+                      </div>
+                      <div className="text-[10px] text-slate-600">
+                        Đơn {line.orderNumber || "—"} · SL bán {formatNumber(line.saleQuantity)} ·
+                        {" "}Tổng {formatVNDFull(line.currentAmount)} ·
+                        {" "}DO: {line.deliveryOrderIds.map((id) => activeDOs.find((d) => d.id === id)?.code || `#${id}`).join(", ")}
+                      </div>
+                      {!line.snapshotLineId && (
+                        <div className="text-[10px] font-semibold text-red-700">
+                          Dòng DO cũ chưa liên kết được với dòng đơn hàng; không thể sửa an toàn.
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!line.snapshotLineId || updatingOrderLine}
+                      onClick={() => {
+                        setLineEditTarget(line);
+                        setProductSearch("");
+                        setReplacementOptions([]);
+                        setSelectedReplacement(null);
+                        setError("");
+                      }}
+                      className="rounded border border-amber-400 bg-white px-2.5 py-1 text-[10px] font-semibold text-amber-900 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Thay thế / bỏ hàng
+                    </button>
+                  </div>
+                ))}
+              </div>
+              {lineEditTarget && (
+                <div className="space-y-2 border-t border-amber-200 bg-white px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[11px] font-bold text-slate-800">
+                      Điều chỉnh {lineEditTarget.productCode} · Đơn {lineEditTarget.orderNumber}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setLineEditTarget(null)}
+                      className="rounded p-1 text-slate-500 hover:bg-slate-100"
+                      aria-label="Đóng điều chỉnh dòng hàng"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="search"
+                      value={productSearch}
+                      onChange={(event) => setProductSearch(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void searchReplacementProducts();
+                        }
+                      }}
+                      placeholder="Tìm mã hoặc tên sản phẩm thay thế..."
+                      className={`${inputCls} max-w-lg`}
+                    />
+                    <button
+                      type="button"
+                      disabled={loadingReplacementOptions || updatingOrderLine}
+                      onClick={() => void searchReplacementProducts()}
+                      className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+                    >
+                      {loadingReplacementOptions ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+                      Tìm sản phẩm
+                    </button>
+                  </div>
+                  {replacementOptions.length > 0 && (
+                    <div className="max-h-36 overflow-y-auto rounded border border-slate-200">
+                      {replacementOptions.map((option) => (
+                        <button
+                          key={option.product_code}
+                          type="button"
+                          onClick={() => setSelectedReplacement(option)}
+                          className={`flex w-full items-center justify-between gap-3 border-b border-slate-100 px-2.5 py-1.5 text-left text-[10px] last:border-b-0 hover:bg-sky-50 ${
+                            selectedReplacement?.product_code === option.product_code ? "bg-sky-50 ring-1 ring-inset ring-sky-300" : ""
+                          }`}
+                        >
+                          <span>
+                            <strong className="font-mono">{option.product_code}</strong> · {option.product_name}
+                            <span className="ml-1 text-slate-500">{option.unit ? `(${option.unit})` : ""}</span>
+                          </span>
+                          <span className="shrink-0 text-right">
+                            {option.unit_price === null
+                              ? <span className="font-semibold text-red-700">Chưa có bảng giá</span>
+                              : <>{formatVNDFull(option.unit_price)} · {option.price_list_name}</>}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] text-slate-500">
+                      Giá lấy từ bảng giá hiệu lực theo hạng/loại khách hàng; chỉ xác nhận sau khi hiển thị chênh lệch.
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={updatingOrderLine || !lineEditTarget.snapshotLineId}
+                        onClick={() => void removeShortageLine()}
+                        className="rounded bg-red-700 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-red-800 disabled:opacity-50"
+                      >
+                        Bỏ dòng khỏi đơn
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          updatingOrderLine ||
+                          !selectedReplacement ||
+                          selectedReplacement.unit_price === null
+                        }
+                        onClick={() => void replaceShortageLine()}
+                        className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                      >
+                        {updatingOrderLine && <Loader2 size={12} className="animate-spin" />}
+                        Xác nhận thay thế
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
           <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700">
             <input
               type="checkbox"
@@ -704,6 +1079,8 @@ export default function DispatchDeliveryOrdersModal({
                 submitting ||
                 checkingFefo ||
                 !warehouseId ||
+                missingRouteDOs.length > 0 ||
+                routeGroups.length === 0 ||
                 unassignedDOs.length > 0 ||
                 activeDOs.length === 0 ||
                 (submitToWarehouse && (!preview || !preview.can_submit))

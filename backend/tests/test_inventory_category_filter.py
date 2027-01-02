@@ -27,8 +27,13 @@ def test_stock_level_schema_category_fields():
         reserved=10,
         available=90,
         reorder_level=20,
+        expiry_breakdown=[
+            {"expiry_date": "2027-01-31T00:00:00", "quantity": 60},
+            {"expiry_date": "2027-02-28T00:00:00", "quantity": 40},
+        ],
     )
     data = item.model_dump()
     assert data["category_id"] == 3
     assert data["category_name"] == "Beverages"
     assert data["category"] == "Beverages"
+    assert [row["quantity"] for row in data["expiry_breakdown"]] == [60, 40]

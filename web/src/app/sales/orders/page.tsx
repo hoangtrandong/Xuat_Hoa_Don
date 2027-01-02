@@ -2902,6 +2902,7 @@ return Array.from(map.values());
     "Đã nhận - đang xuất kho",
     "Đã xuất một phần",
     "Đã xuất kho",
+    "Đang giao hàng",
     "Đã hủy yêu cầu",
     ...serverDeliveryStatuses,
   ]));
@@ -2945,7 +2946,7 @@ return Array.from(map.values());
       ),
     },
     ...remoteColumns.filter((column) => [
-      "Ngày tạo", "Nhà phân phối", "Nguồn đồng bộ", "Nhà cung cấp", "Mã KH", "Tên KH",
+      "Ngày tạo", "Nhà phân phối", "Nguồn đồng bộ", "Nhà cung cấp", "Mã KH", "Tên KH", "Cửa Hàng",
     ].includes(column.title)),
     {
       key: "Mã NVBH",
@@ -4299,6 +4300,7 @@ return Array.from(map.values());
             const first = detailOrderLines[0];
             const customerCode = displayRemoteValue(first["Mã KH"]).trim();
             const customerName = displayRemoteValue(first["Tên KH"]).trim();
+            const storeName = displayRemoteValue(first["Cửa Hàng"]).trim();
             const customerAddress = displayRemoteValue(first["Địa chỉ"]).trim();
             const createdDate = displayRemoteValue(first["Ngày tạo"]).trim();
             const deliveryDate = displayRemoteValue(first["Ngày giao"]).trim();
@@ -4353,6 +4355,10 @@ return Array.from(map.values());
                           : ""}
                         {customerName || "—"}
                       </span>
+                    </div>
+                    <div>
+                      <span className="block text-[11px] font-semibold text-slate-500">Cửa hàng</span>
+                      <span className="font-medium text-slate-800">{storeName || "—"}</span>
                     </div>
                     <div>
                       <span className="block text-[11px] font-semibold text-slate-500">Nhà phân phối</span>
@@ -4464,6 +4470,9 @@ return Array.from(map.values());
                                           productCode: code,
                                           productName: name,
                                           distributorCode: displayRemoteValue(line["_distributor_code"]).trim(),
+                                          currentPrice: numericValue(price),
+                                          currentAmount: numericValue(value),
+                                          quantity: numericValue(qty),
                                         })
                                       }
                                       className="rounded border border-sky-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 hover:bg-sky-50"

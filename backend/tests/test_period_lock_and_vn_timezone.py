@@ -5,7 +5,7 @@ from datetime import date, datetime, timezone
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -19,7 +19,7 @@ from app.crud import sales as sales_crud
 from app.models.accounting_period import AccountingPeriod
 from app.models.customer import Customer, Store
 from app.models.employee import Employee
-from app.models.inventory import Warehouse
+from app.models.inventory import InventoryLot, Warehouse, WarehouseLocation
 from app.models.multi_tenant_invoice import Distributor
 from app.models.product import DistributorProduct
 from app.schemas.bank_receipt import BankReceiptCreate
@@ -166,6 +166,63 @@ def test_backdated_bank_receipt_and_inventory_blocked_by_locked_month(period_db)
             created_by="admin_a",
         )
     assert exc_inv.value.status_code == 423
+
+
+def test_inventory_additions_keep_different_expiry_dates_in_separate_lots(period_db):
+    db = period_db["db"]
+    warehouse = period_db["wh_a"]
+    product = period_db["prod_a"]
+    location = WarehouseLocation(warehouse_id=warehouse.id, code="A-01", is_active=True)
+    db.add(location)
+    db.flush()
+    expiry_a = datetime(2027, 1, 31)
+    expiry_b = datetime(2027, 2, 28)
+
+    first = inventory_crud.adjust_stock(
+        db,
+        StockAdjust(
+            warehouse_id=warehouse.id,
+            product_id=product.id,
+            type="IN",
+            quantity=10,
+            location_id=location.id,
+            expiry_date=expiry_a,
+        ),
+    )
+    second = inventory_crud.adjust_stock(
+        db,
+        StockAdjust(
+            warehouse_id=warehouse.id,
+            product_id=product.id,
+            type="IN",
+            quantity=7,
+            location_id=location.id,
+            expiry_date=expiry_b,
+        ),
+    )
+    same_expiry = inventory_crud.adjust_stock(
+        db,
+        StockAdjust(
+            warehouse_id=warehouse.id,
+            product_id=product.id,
+            type="IN",
+            quantity=3,
+            location_id=location.id,
+            expiry_date=expiry_a,
+        ),
+    )
+
+    lots = db.scalars(
+        select(InventoryLot)
+        .where(InventoryLot.product_id == product.id)
+        .order_by(InventoryLot.expiry_date)
+    ).all()
+    assert first.lot_id == same_expiry.lot_id
+    assert second.lot_id != first.lot_id
+    assert [(lot.expiry_date, lot.quantity_on_hand) for lot in lots] == [
+        (expiry_a, 13),
+        (expiry_b, 7),
+    ]
 
 
 def test_current_month_lock_blocks_cash_receipt_payment_and_sales_order(period_db):

@@ -417,6 +417,33 @@ def get_stock_levels(
     directory = NppDirectory(db)
     visible_rows = [row for row in rows if not directory.is_secondary(row.product_id)]
     ip_by_product = resolve_invoice_products_map(db, {row.product_id for row in visible_rows})
+    expiry_stmt = (
+        select(
+            InventoryLot.product_id,
+            InventoryLot.expiry_date,
+            func.sum(InventoryLot.quantity_on_hand).label("quantity"),
+        )
+        .join(WarehouseLocation, WarehouseLocation.id == InventoryLot.location_id)
+        .where(
+            InventoryLot.product_id.in_({row.product_id for row in visible_rows}),
+            InventoryLot.quantity_on_hand > 0,
+            WarehouseLocation.is_active.is_(True),
+        )
+        .group_by(InventoryLot.product_id, InventoryLot.expiry_date)
+        .order_by(InventoryLot.expiry_date.asc().nulls_last())
+    )
+    if distributor_id is not None:
+        expiry_stmt = expiry_stmt.join(Warehouse, Warehouse.id == InventoryLot.warehouse_id).where(
+            Warehouse.distributor_id == distributor_id
+        )
+    if warehouse_id is not None:
+        expiry_stmt = expiry_stmt.where(InventoryLot.warehouse_id == warehouse_id)
+    expiry_by_product: dict[int, list[dict]] = {}
+    for expiry_row in db.execute(expiry_stmt).all():
+        expiry_by_product.setdefault(expiry_row.product_id, []).append({
+            "expiry_date": expiry_row.expiry_date,
+            "quantity": int(expiry_row.quantity or 0),
+        })
 
     grouped_by_ip: dict[int, dict] = {}
     unmapped_levels: list[StockLevel] = []
@@ -446,6 +473,7 @@ def get_stock_levels(
                     "reorder_level": row.reorder_level or 20,
                     "lot_count": lot_count,
                     "earliest_expiry": row.earliest_expiry,
+                    "expiry_breakdown": list(expiry_by_product.get(row.product_id, [])),
                     "locations": set(loc_tokens),
                 }
             else:
@@ -454,6 +482,18 @@ def get_stock_levels(
                 bucket["locked_quantity"] += locked
                 bucket["lot_count"] += lot_count
                 bucket["locations"].update(loc_tokens)
+                for expiry_item in expiry_by_product.get(row.product_id, []):
+                    existing_expiry = next(
+                        (
+                            item for item in bucket["expiry_breakdown"]
+                            if item["expiry_date"] == expiry_item["expiry_date"]
+                        ),
+                        None,
+                    )
+                    if existing_expiry:
+                        existing_expiry["quantity"] += expiry_item["quantity"]
+                    else:
+                        bucket["expiry_breakdown"].append(expiry_item.copy())
                 if row.earliest_expiry is not None:
                     if bucket["earliest_expiry"] is None or row.earliest_expiry < bucket["earliest_expiry"]:
                         bucket["earliest_expiry"] = row.earliest_expiry
@@ -481,6 +521,7 @@ def get_stock_levels(
                 reorder_level=row.reorder_level or 20,
                 lot_count=lot_count,
                 earliest_expiry=row.earliest_expiry,
+                expiry_breakdown=expiry_by_product.get(row.product_id, []),
                 locations=row.locations,
             ))
 
@@ -506,6 +547,7 @@ def get_stock_levels(
                     "reorder_level": 20,
                     "lot_count": 0,
                     "earliest_expiry": None,
+                    "expiry_breakdown": [],
                     "locations": set(),
                 }
 
@@ -513,6 +555,12 @@ def get_stock_levels(
     for b in grouped_by_ip.values():
         available = max(0, b["on_hand"] - b["locked_quantity"] - b["reserved"])
         locs = ", ".join(sorted(b["locations"])) if b["locations"] else None
+        b["expiry_breakdown"].sort(
+            key=lambda item: (
+                item["expiry_date"] is None,
+                item["expiry_date"].isoformat() if item["expiry_date"] is not None else "",
+            )
+        )
         levels.append(StockLevel(
             product_id=b["product_id"],
             product_code=b["product_code"],
@@ -531,6 +579,7 @@ def get_stock_levels(
             reorder_level=b["reorder_level"],
             lot_count=b["lot_count"],
             earliest_expiry=b["earliest_expiry"],
+            expiry_breakdown=b["expiry_breakdown"],
             locations=locs,
         ))
 

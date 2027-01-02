@@ -864,6 +864,7 @@ def _apply_return_settlement(
             else now
         )
         db.add(DebtLedgerEntry(
+            distributor_id=ret.distributor_id or dr.distributor_id or emp.distributor_id,
             party_type=party_type,
             party_id=party_id,
             entry_type="RETURN",
@@ -1003,15 +1004,16 @@ def create_delivery_return(
         if total_amount <= 0:
             total_amount = calculated_items_total
 
-    if total_amount <= 0 and target_order:
+    if total_amount <= 0 and target_order and not prepared_items:
         total_amount = float(target_order.amount)
 
-    if total_amount <= 0:
+    if total_amount <= 0 and not prepared_items:
         raise ValueError("Giá trị hàng trả về phải lớn hơn 0.")
 
     ret = DeliveryReturn(
         code=_code("RET"),
         delivery_request_id=delivery_request_id,
+        distributor_id=dr.distributor_id or emp.distributor_id,
         employee_id=employee_id,
         order_id=order_id,
         return_type=(return_type or "STANDARD").upper(),
@@ -1205,7 +1207,11 @@ def receive_delivery_return(
         unit_price = float(item.unit_price or 0)
         if unit_price <= 0 and item.quantity > 0:
             unit_price = float(item.amount or 0) / item.quantity
-        actual_amt = round(actual_qty * unit_price, 2)
+        actual_amt = (
+            round(float(item.amount or 0) * actual_qty / item.quantity, 2)
+            if item.quantity > 0 and float(item.amount or 0) > 0
+            else round(actual_qty * unit_price, 2)
+        )
         total_actual_amount += actual_amt
 
         shortage_qty = max(0, int(item.quantity) - int(actual_qty))
@@ -1472,6 +1478,45 @@ def cancel_delivery_return(
     ret.rejected_by = cancelled_by
     ret.rejected_at = now
     ret.reject_reason = (reason or "").strip() or "Hủy yêu cầu trả hàng"
+
+    if ret.return_type == "ORDER_REPLACEMENT":
+        replacement_entries = db.scalars(
+            select(DebtLedgerEntry).where(
+                DebtLedgerEntry.source_id == ret.id,
+                DebtLedgerEntry.source_type.in_(
+                    ("ORDER_REPLACEMENT_OLD", "ORDER_REPLACEMENT_NEW", "ORDER_REPLACEMENT_HOLD")
+                ),
+                DebtLedgerEntry.party_type == "EMPLOYEE",
+                DebtLedgerEntry.party_id == ret.employee_id,
+            )
+        ).all()
+        for entry in replacement_entries:
+            cancel_source = f"{entry.source_type}_CANCEL"
+            already_reversed = db.scalar(
+                select(DebtLedgerEntry.id).where(
+                    DebtLedgerEntry.source_id == ret.id,
+                    DebtLedgerEntry.source_type == cancel_source,
+                    DebtLedgerEntry.party_type == entry.party_type,
+                    DebtLedgerEntry.party_id == entry.party_id,
+                    DebtLedgerEntry.entry_type == "ADJUSTMENT",
+                )
+            )
+            if already_reversed is not None:
+                continue
+            db.add(DebtLedgerEntry(
+                distributor_id=ret.distributor_id,
+                party_type=entry.party_type,
+                party_id=entry.party_id,
+                entry_type="ADJUSTMENT",
+                amount=-float(entry.amount or 0),
+                source_type=cancel_source,
+                source_id=ret.id,
+                source_code=ret.code,
+                document_date=now,
+                note=f"Đảo bút toán thay thế do hủy phiếu {ret.code}",
+                created_by=cancelled_by,
+                created_at=now,
+            ))
 
     if ret.return_type == "ORDER_REPLACEMENT" and ret.replacement_order_number:
         from app.models.vinamilk import VinamilkOrderReplacement, VinamilkOrderSnapshot

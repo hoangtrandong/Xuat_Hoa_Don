@@ -347,6 +347,10 @@ export default function WarehouseReceiveReturnModal({
                   <ArrowRight size={11} />
                   <span>{record.replacement_order_number}</span>
                 </div>
+              ) : record.return_type === "DELIVERY_FAILED" ? (
+                <div className="text-xs font-semibold text-rose-700 dark:text-rose-400">
+                  Giao thất bại
+                </div>
               ) : (
                 <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                   Trả hàng chuyến xe

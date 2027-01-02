@@ -242,6 +242,22 @@ def test_order_replacement_partial_return_and_warehouse_receive(db):
     assert ret.replacement_order_number == "SO-NEW-002"
     assert float(ret.amount) == 170000.0
     assert len(ret.items) == 2
+    replacement_entries = session.scalars(
+        select(DebtLedgerEntry).where(
+            DebtLedgerEntry.source_id == ret.id,
+            DebtLedgerEntry.source_type.in_(
+                ("ORDER_REPLACEMENT_OLD", "ORDER_REPLACEMENT_NEW", "ORDER_REPLACEMENT_HOLD")
+            ),
+        )
+    ).all()
+    assert {
+        entry.source_type: float(entry.amount)
+        for entry in replacement_entries
+    } == {
+        "ORDER_REPLACEMENT_OLD": -290000.0,
+        "ORDER_REPLACEMENT_NEW": 120000.0,
+        "ORDER_REPLACEMENT_HOLD": 170000.0,
+    }
 
     # Đơn cũ chuyển ngay sang Giao 1 phần, liên kết thay thế có loại PARTIAL_RETURN (đơn mới hiển thị Đã giao)
     session.refresh(dro)
@@ -298,6 +314,35 @@ def test_cancel_pending_replacement_return_cleans_up_link(db):
     session.refresh(dro)
     assert dro.delivery_status == "PENDING"
     assert get_employee_balance(session, ctx["emp"].id) == 290000.0
+    reversal_entries = session.scalars(
+        select(DebtLedgerEntry).where(
+            DebtLedgerEntry.source_id == ret.id,
+            DebtLedgerEntry.source_type.like("%_CANCEL"),
+        )
+    ).all()
+    assert len(reversal_entries) == 3
+
+
+def test_replacement_credits_only_quantity_accepted_by_warehouse(db):
+    session, ctx = db
+    ret = create_replacement_return(session, ctx["dro"].id, "SO-NEW-002", created_by="nv_sale")
+    first_item = ret.items[0]
+
+    receive_delivery_return(
+        session,
+        return_id=ret.id,
+        received_by="thu_kho_1",
+        items_payload=[
+            {
+                "item_id": first_item.id,
+                "actual_received_qty": first_item.quantity - 1,
+                "item_condition": "GOOD",
+            }
+        ],
+        restore_stock=True,
+    )
+
+    assert get_employee_balance(session, ctx["emp"].id) == 130000.0
 
 
 def test_multiple_new_orders_replacement_keeps_separate_and_returns_diff(db):

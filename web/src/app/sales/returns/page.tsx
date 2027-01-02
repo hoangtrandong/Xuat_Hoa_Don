@@ -26,7 +26,13 @@ import WarehouseReceiveReturnModal, {
 import { API_URL, apiFetch } from "@/lib/api";
 import { formatDateTime, formatNumber, formatVNDFull } from "@/lib/format";
 
-type TabFilter = "ALL" | "PENDING_WAREHOUSE" | "COMPLETED" | "ORDER_REPLACEMENT" | "CANCELLED";
+type TabFilter =
+  | "ALL"
+  | "PENDING_WAREHOUSE"
+  | "COMPLETED"
+  | "ORDER_REPLACEMENT"
+  | "DELIVERY_FAILED"
+  | "CANCELLED";
 
 export default function SalesReturnsPage() {
   const [returns, setReturns] = useState<DeliveryReturnRecord[]>([]);
@@ -119,6 +125,7 @@ export default function SalesReturnsPage() {
       )
         return false;
       if (activeTab === "ORDER_REPLACEMENT" && r.return_type !== "ORDER_REPLACEMENT") return false;
+      if (activeTab === "DELIVERY_FAILED" && r.return_type !== "DELIVERY_FAILED") return false;
       if (activeTab === "CANCELLED" && r.status !== "CANCELLED") return false;
 
       if (!q) return true;
@@ -126,6 +133,7 @@ export default function SalesReturnsPage() {
         (r.code || "").toLowerCase().includes(q) ||
         (r.order_number || "").toLowerCase().includes(q) ||
         (r.replacement_order_number || "").toLowerCase().includes(q) ||
+        (r.note || "").toLowerCase().includes(q) ||
         (r.delivery_request_code || "").toLowerCase().includes(q) ||
         (r.employee_code || "").toLowerCase().includes(q) ||
         (r.employee_name || "").toLowerCase().includes(q) ||
@@ -232,6 +240,10 @@ export default function SalesReturnsPage() {
                 key: "ORDER_REPLACEMENT",
                 label: `Thay thế đơn DMS (${returns.filter((r) => r.return_type === "ORDER_REPLACEMENT").length})`,
               },
+              {
+                key: "DELIVERY_FAILED",
+                label: `Giao thất bại (${returns.filter((r) => r.return_type === "DELIVERY_FAILED").length})`,
+              },
               { key: "CANCELLED", label: "Đã hủy" },
             ] as { key: TabFilter; label: string }[]
           ).map((tab) => (
@@ -321,6 +333,16 @@ export default function SalesReturnsPage() {
                               <ArrowRight size={11} className="text-sky-600" />
                               <span className="text-sky-700">{ret.replacement_order_number}</span>
                             </div>
+                          </div>
+                        ) : ret.return_type === "DELIVERY_FAILED" ? (
+                          <div>
+                            <span className="inline-block rounded bg-rose-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-rose-700">
+                              Giao thất bại
+                            </span>
+                            <div className="mt-0.5 font-medium text-slate-700">
+                              {ret.order_number || "—"}
+                            </div>
+                            <div className="text-[10px] text-slate-500">{ret.note}</div>
                           </div>
                         ) : (
                           <div>

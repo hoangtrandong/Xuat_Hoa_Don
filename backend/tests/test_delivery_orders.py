@@ -6,8 +6,10 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
 from app.crud.delivery_request import transition
+from app.crud.debt_ledger import get_employee_balance, receive_delivery_return
 from app.models.customer import Customer, Store
 from app.models.employee import Employee
+from app.models.finance import DeliveryReturn
 from app.models.inventory import (
     DeliveryOrder,
     DeliveryRequestOrder,
@@ -258,6 +260,122 @@ def test_create_merge_unmerge_split_and_dispatch_delivery_orders(db):
     assert done.delivered_at is not None
     session.refresh(source_order)
     assert source_order.delivery_status == "DELIVERED"
+
+
+def test_failed_delivery_creates_idempotent_pending_warehouse_return(db):
+    session, ctx = db
+    do_obj = create_dos_from_orders(
+        session,
+        order_numbers=["SO-001"],
+        auto_merge_by_store=False,
+        created_by="admin",
+    )[0]
+    bulk_assign_employee_to_dos(
+        session,
+        delivery_order_ids=[do_obj.id],
+        employee_id=ctx["emp"].id,
+        performed_by="admin",
+    )
+    dispatch = dispatch_dos_to_delivery_request(
+        session,
+        delivery_order_ids=[do_obj.id],
+        warehouse_id=ctx["wh"].id,
+        employee_id=ctx["emp"].id,
+        created_by="admin",
+        submit_to_warehouse=True,
+    )
+    transition(session, dispatch["delivery_request_id"], "receive")
+    transition(session, dispatch["delivery_request_id"], "complete")
+
+    failed = update_delivery_order_status(
+        session,
+        do_obj.id,
+        status="FAILED",
+        fail_reason="Cua hang dong cua",
+        performed_by="nv_gh1",
+    )
+    assert failed.status == "FAILED"
+
+    returns = session.query(DeliveryReturn).filter_by(
+        delivery_request_id=dispatch["delivery_request_id"],
+        return_type="DELIVERY_FAILED",
+    ).all()
+    assert len(returns) == 1
+    ret = returns[0]
+    assert ret.status == "PENDING_WAREHOUSE"
+    assert f"[DO-ID:{do_obj.id}]" in ret.note
+    assert len(ret.items) == 1
+    assert ret.items[0].quantity == 12
+    assert ret.items[0].item_condition == "GOOD"
+
+    balance_before_receive = get_employee_balance(session, ctx["emp"].id)
+    update_delivery_order_status(
+        session,
+        do_obj.id,
+        status="FAILED",
+        fail_reason="Cua hang dong cua",
+        performed_by="nv_gh1",
+    )
+    assert session.query(DeliveryReturn).filter_by(
+        delivery_request_id=dispatch["delivery_request_id"],
+        return_type="DELIVERY_FAILED",
+    ).count() == 1
+    assert get_employee_balance(session, ctx["emp"].id) == balance_before_receive
+
+    receive_delivery_return(session, ret.id, received_by="thu_kho_1", restore_stock=True)
+    assert get_employee_balance(session, ctx["emp"].id) == 0
+
+
+def test_failed_master_delivery_creates_a_return_for_each_source_order(db):
+    session, ctx = db
+    leaf_dos = create_dos_from_orders(
+        session,
+        order_numbers=["SO-001", "SO-002"],
+        auto_merge_by_store=False,
+        created_by="admin",
+    )
+    master = merge_delivery_orders(
+        session,
+        [do_obj.id for do_obj in leaf_dos],
+        performed_by="admin",
+    )
+    bulk_assign_employee_to_dos(
+        session,
+        delivery_order_ids=[master.id],
+        employee_id=ctx["emp"].id,
+        performed_by="admin",
+    )
+    dispatch = dispatch_dos_to_delivery_request(
+        session,
+        delivery_order_ids=[master.id],
+        warehouse_id=ctx["wh"].id,
+        employee_id=ctx["emp"].id,
+        created_by="admin",
+        submit_to_warehouse=True,
+    )
+    transition(session, dispatch["delivery_request_id"], "receive")
+    transition(session, dispatch["delivery_request_id"], "complete")
+
+    update_delivery_order_status(
+        session,
+        master.id,
+        status="FAILED",
+        fail_reason="Khach hang tu choi nhan",
+        performed_by="nv_gh1",
+    )
+
+    failed_returns = session.query(DeliveryReturn).filter_by(
+        delivery_request_id=dispatch["delivery_request_id"],
+        return_type="DELIVERY_FAILED",
+    ).all()
+    assert len(failed_returns) == 2
+    return_qty_by_order = {
+        session.get(DeliveryRequestOrder, ret.order_id).order_number: sum(
+            item.quantity for item in ret.items
+        )
+        for ret in failed_returns
+    }
+    assert return_qty_by_order == {"SO-001": 12, "SO-002": 20}
 
 
 def test_merge_suggestions_include_product_details_per_delivery_order(db):

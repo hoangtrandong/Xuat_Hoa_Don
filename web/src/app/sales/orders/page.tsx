@@ -4985,7 +4985,7 @@ return Array.from(map.values());
             <div className="rounded-lg border-2 border-sky-400 bg-sky-50 p-3 space-y-2 dark:border-sky-500/60 dark:bg-sky-950/40">
               <p className="text-xs leading-relaxed text-sky-950 dark:text-sky-100">
                 <strong>Quy trình chính — NVBH đã đánh lại đơn mới trên DMS?</strong>{" "}
-                Chọn đơn cũ (đã xuất kho) và đơn mới (NVBH vừa đánh lại) → hệ thống tự hủy DO nháp của đơn mới, đối chiếu chênh lệch từng SKU, tự sinh phiếu trả kho chờ Thủ kho nhận và khớp giảm công nợ NVGH (0đ lệch CK).
+                Chọn đơn cũ (đã xuất kho) và đơn mới (NVBH vừa đánh lại) → hệ thống tự hủy DO nháp của đơn mới, đối chiếu chênh lệch từng SKU và tạo phiếu trả kho chờ xác nhận. Công nợ đơn mới được ghi nhận; khoản chênh lệch chỉ giảm khi kho xác nhận đủ hàng tốt.
               </p>
               <button
                 type="button"

@@ -15,17 +15,20 @@ logger = logging.getLogger(__name__)
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.quantity import split_carton_qty
 from app.crud import delivery_request as dr_crud
 from app.crud.delivery_request import _fefo_picks
 from app.crud.npp import NppDirectory, canonical_product_id
 from app.models.customer import Customer, Store
 from app.models.employee import Employee
+from app.models.finance import DeliveryReturn
 from app.models.inventory import (
     DeliveryOrder,
     DeliveryOrderItem,
     DeliveryOrderSource,
     DeliveryRequest,
     DeliveryRequestOrder,
+    DeliveryRequestOrderItem,
     Warehouse,
 )
 from app.models.product import DistributorProduct, InvoiceProduct
@@ -2094,6 +2097,155 @@ _DR_STATUS_VI: dict[str, str] = {
 }
 
 
+def _create_failed_delivery_returns(
+    db: Session,
+    do_obj: DeliveryOrder,
+    fail_reason: str,
+    performed_by: str | None,
+) -> None:
+    from app.crud.debt_ledger import create_delivery_return
+
+    source_tag = f"[DO-ID:{do_obj.id}]"
+    existing_do_return = db.scalar(
+        select(DeliveryReturn.id).where(
+            DeliveryReturn.return_type == "DELIVERY_FAILED",
+            DeliveryReturn.delivery_request_id == do_obj.delivery_request_id,
+            DeliveryReturn.note.contains(source_tag),
+            DeliveryReturn.status.in_(("PENDING_WAREHOUSE", "WAREHOUSE_RECEIVED", "APPROVED")),
+        )
+    )
+    if existing_do_return is not None:
+        return
+
+    order_rows = db.scalars(
+        select(DeliveryRequestOrder).where(
+            DeliveryRequestOrder.delivery_request_id == do_obj.delivery_request_id
+        )
+    ).all()
+    rows_by_number = {row.order_number.strip().upper(): row for row in order_rows}
+    sources_by_number = {
+        source.order_number.strip().upper(): source
+        for source in do_obj.sources
+        if source.order_number and source.order_number.strip()
+    }
+    if not sources_by_number:
+        raise ValueError("DO giao thất bại chưa liên kết đơn hàng để tạo phiếu trả kho.")
+
+    items_by_order: dict[str, list[DeliveryOrderItem]] = defaultdict(list)
+    sole_order_number = next(iter(sources_by_number)) if len(sources_by_number) == 1 else None
+    for item in do_obj.items:
+        order_number = (item.source_order_number or "").strip().upper() or sole_order_number
+        if not order_number or order_number not in sources_by_number:
+            raise ValueError(
+                f"Không xác định được đơn nguồn của sản phẩm {item.sku} trong DO {do_obj.code}; "
+                "không thể tạo phiếu trả kho an toàn."
+            )
+        items_by_order[order_number].append(item)
+
+    if not items_by_order:
+        raise ValueError(f"DO {do_obj.code} không có dòng hàng để tạo phiếu trả kho.")
+
+    created_count = 0
+    for order_number, source in sources_by_number.items():
+        order_row = (
+            db.get(DeliveryRequestOrder, source.delivery_request_order_id)
+            if source.delivery_request_order_id
+            else rows_by_number.get(order_number)
+        )
+        if not order_row:
+            raise ValueError(f"Không tìm thấy đơn {order_number} trong phiếu xuất kho.")
+        if (
+            order_row.delivery_request_id != do_obj.delivery_request_id
+            or order_row.order_number.strip().upper() != order_number
+        ):
+            raise ValueError(f"Liên kết đơn {order_number} trong DO không khớp phiếu xuất kho.")
+
+        pending_return = db.scalar(
+            select(DeliveryReturn.id).where(
+                DeliveryReturn.order_id == order_row.id,
+                DeliveryReturn.status == "PENDING_WAREHOUSE",
+            )
+        )
+        if pending_return is not None:
+            raise ValueError(
+                f"Đơn {order_number} đang có phiếu trả chờ kho xác nhận; "
+                "hãy xử lý phiếu đó trước khi đánh dấu giao thất bại."
+            )
+
+        grouped: dict[int, dict[str, Any]] = {}
+        for item in items_by_order.get(order_number, []):
+            product_id = canonical_product_id(db, item.product_id)
+            bucket = grouped.setdefault(product_id, {
+                "quantity": 0,
+                "amount": 0.0,
+                "boxes_per_carton": max(1, int(item.boxes_per_carton or 1)),
+            })
+            bucket["quantity"] += int(item.quantity or 0)
+            bucket["amount"] += float(item.amount or 0)
+
+        order_items = db.scalars(
+            select(DeliveryRequestOrderItem).where(
+                DeliveryRequestOrderItem.delivery_request_order_id == order_row.id
+            )
+        ).all()
+        remaining_by_product: dict[int, int] = defaultdict(int)
+        for order_item in order_items:
+            product_id = canonical_product_id(db, order_item.product_id)
+            remaining_by_product[product_id] += max(
+                0, int(order_item.ordered_qty or 0) - int(order_item.returned_qty or 0)
+            )
+
+        return_items: list[dict[str, Any]] = []
+        for product_id, bucket in grouped.items():
+            do_qty = int(bucket["quantity"])
+            return_qty = min(do_qty, remaining_by_product.get(product_id, 0))
+            if return_qty <= 0:
+                continue
+            return_amount = round(float(bucket["amount"]) * return_qty / do_qty, 2) if do_qty else 0.0
+            cartons, loose_boxes = split_carton_qty(return_qty, bucket["boxes_per_carton"])
+            return_items.append({
+                "product_id": product_id,
+                "quantity": return_qty,
+                "cartons": cartons,
+                "loose_boxes": loose_boxes,
+                "unit_price": round(return_amount / return_qty, 2),
+                "amount": return_amount,
+                "reason": f"Giao thất bại DO {do_obj.code}",
+                "item_condition": "GOOD",
+            })
+
+        if not return_items:
+            continue
+
+        return_employee_id = order_row.employee_id or do_obj.employee_id
+        if not return_employee_id:
+            raise ValueError(f"Đơn {order_number} chưa được gán nhân viên giao hàng.")
+
+        total_amount = round(sum(item["amount"] for item in return_items), 2)
+        create_delivery_return(
+            db=db,
+            delivery_request_id=do_obj.delivery_request_id,
+            employee_id=return_employee_id,
+            amount=total_amount,
+            order_id=order_row.id,
+            items=return_items,
+            restore_stock=True,
+            note=f"{source_tag} Giao thất bại DO {do_obj.code}: {fail_reason}"[:255],
+            created_by=performed_by or "Hệ thống",
+            auto_receive=False,
+            settlement_party_type="EMPLOYEE",
+            settlement_party_id=return_employee_id,
+            return_type="DELIVERY_FAILED",
+            commit=False,
+        )
+        created_count += 1
+
+    if created_count == 0:
+        raise ValueError(
+            f"Không còn số lượng hàng hợp lệ để trả kho cho DO giao thất bại {do_obj.code}."
+        )
+
+
 def update_delivery_order_status(
     db: Session,
     do_id: int,
@@ -2146,6 +2298,15 @@ def update_delivery_order_status(
             )
     if new_status == "FAILED" and not (fail_reason or "").strip():
         raise ValueError("Vui lòng nhập lý do giao hàng thất bại.")
+
+    previous_status = do_obj.status
+    if new_status == "FAILED" and previous_status != "FAILED":
+        _create_failed_delivery_returns(
+            db,
+            do_obj,
+            fail_reason.strip(),
+            performed_by,
+        )
 
     now = datetime.utcnow()
     do_obj.status = new_status

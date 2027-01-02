@@ -13,7 +13,7 @@ from app.core.quantity import split_carton_qty
 from app.crud.debt_ledger import create_delivery_return
 from app.crud.npp import NppDirectory, canonical_product_id
 from app.models.employee import Employee
-from app.models.finance import DeliveryReturn, DeliveryReturnItem
+from app.models.finance import DebtLedgerEntry, DeliveryReturn, DeliveryReturnItem
 from app.models.inventory import (
     DeliveryOrder,
     DeliveryOrderSource,
@@ -887,8 +887,32 @@ def create_replacement_return(
         settlement_party_id=locked_old.employee_id,
         return_type="ORDER_REPLACEMENT",
         replacement_order_number=replacement_label,
-        commit=True,
+        commit=False,
     )
+    old_amount = round(float(preview["old_amount"] or 0), 2)
+    new_amount = round(float(preview["new_amount"] or 0), 2)
+    pending_return_amount = round(float(preview["return_amount"] or 0), 2)
+    for source_type, amount, description in (
+        ("ORDER_REPLACEMENT_OLD", -old_amount, "Đảo công nợ đơn cũ"),
+        ("ORDER_REPLACEMENT_NEW", new_amount, "Ghi công nợ đơn thay thế"),
+        ("ORDER_REPLACEMENT_HOLD", pending_return_amount, "Tạm giữ chênh lệch chờ kho nhận hàng trả"),
+    ):
+        if abs(amount) <= 0.005:
+            continue
+        db.add(DebtLedgerEntry(
+            distributor_id=ret.distributor_id,
+            party_type="EMPLOYEE",
+            party_id=locked_old.employee_id,
+            entry_type="ADJUSTMENT",
+            amount=amount,
+            source_type=source_type,
+            source_id=ret.id,
+            source_code=ret.code,
+            document_date=datetime.utcnow(),
+            note=f"{description} · {ret.code}",
+            created_by=created_by,
+        ))
+    db.commit()
 
     # Eager-load relationships for response serialization
     return db.scalar(
